@@ -31,7 +31,7 @@ class GenerationSettings(_Strict):
     words_per_chapter: int = Field(default=1000, gt=0)
     temperature: float = Field(default=0.7, ge=0)
     min_p: float = Field(default=0.1, ge=0, le=1)
-    max_tokens: int = Field(default=4000, gt=0)
+    max_tokens: int = Field(default=8000, gt=0)
     min_response_chars: int = Field(default=500, ge=0)
     content_retries: int = Field(default=5, ge=1)
     http_retries: int = Field(default=3, ge=0)

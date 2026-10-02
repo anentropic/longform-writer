@@ -1,6 +1,6 @@
 # longform-writer
 
-A local web app for long-form creative writing with LLMs. It follows the multi-step method of [EQ-Bench's longform writing benchmark](https://github.com/EQ-bench/longform-writing-bench), without the judging. The model plans the story, critiques its own plan for "LLM-isms", revises it, builds out the characters, and then writes the story one chapter at a time. Every step happens in one growing conversation.
+A local web app for long-form creative writing with LLMs. It follows the multi-step method of [EQ-Bench's longform writing benchmark](https://eqbench.com/creative_writing_longform.html) (or the [GitHub repo](https://github.com/EQ-bench/longform-writing-bench)), without the judging. The model plans the story, critiques its own plan for "LLM-isms", revises it, builds out the characters, and then writes the story one chapter at a time. Every step happens in one growing conversation.
 
 Built with Pydantic AI (via OpenRouter), Gradio, YAML config and SQLite.
 
@@ -47,13 +47,23 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 
 When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs or resumes.
 
-Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A response that is too short (`min_response_chars`) is retried. Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 and 404 errors fail immediately.
+Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retried (up to `content_retries` times) when the response:
+
+- is shorter than `min_response_chars`,
+- was cut off by `max_tokens`, or
+- contains no text at all because the model used the whole budget on reasoning.
+
+Each failed attempt's reason and token usage are recorded and shown in the Library's steps table.
+
+Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 and 404 errors fail immediately.
 
 ## Configuration
 
 ### `config.yaml`
 
 - `models`: the model presets shown in the UI, keyed by OpenRouter model code. Each value holds extra model settings sent with every request to that model, for example `openrouter_reasoning: {enabled: false}` or `openrouter_provider: {...}`. You can also type any model code into the UI.
+
+  Reasoning tokens count towards `max_tokens`. A reasoning model left on its default effort can spend the whole budget thinking and return little or no text, so the presets turn reasoning off where the model allows it, and otherwise use `effort: low`. A model code you type in yourself gets OpenRouter's defaults, so add an entry for it here if it reasons.
 - `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, retries).
 - `pipeline`: the ordered steps, keyed by step name. An empty value uses defaults. Each step can optionally set:
   - `prompt`: which prompt file to use (default: the step name)

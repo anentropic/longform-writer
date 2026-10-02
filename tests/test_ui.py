@@ -88,3 +88,16 @@ def test_delete_removes_exports_and_forced_render_clears_library(
     # the empty library's fingerprint is "", which must not suppress a forced render
     fingerprint, table, ids, detail, *_ = handler(app, "force_render")(None)
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
+
+
+def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
+    create_run(repo, workspace)
+    repo.set_status("run1", "running")
+    repo.start_step("run1", 1)
+    repo.record_failed_attempt("run1", 1, note="attempt 1: no text: max_tokens used up")
+    render = handler(build_app(workspace, repo, jobs), "force_render")
+
+    header, steps = render("run1")[4], render("run1")[-1]
+    assert "Working on: *Brainstorm* (run/model) · attempt 2 · started" in header
+    assert "⚠️ Last retry: attempt 1: no text: max_tokens used up" in header
+    assert steps["data"][0][-1] == "attempt 1: no text: max_tokens used up"

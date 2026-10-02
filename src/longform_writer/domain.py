@@ -50,6 +50,8 @@ class StepRecord:
     output_tokens: int | None
     started_at: datetime | None
     finished_at: datetime | None
+    # why each failed attempt failed, oldest first
+    notes: list[str] = field(default_factory=list[str])
 
 
 @dataclass(frozen=True)

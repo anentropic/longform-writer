@@ -1,13 +1,16 @@
 """Tests for SQLite persistence."""
 
-from datetime import UTC, datetime, timedelta
+import sqlite3
 from typing import TYPE_CHECKING
+
+from longform_writer.db import Repository
 
 from .conftest import create_run, make_steps
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from longform_writer.config import Workspace
-    from longform_writer.db import Repository
     from longform_writer.domain import RunStatus
 
 
@@ -27,23 +30,45 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
 
 def test_complete_step_updates_progress(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
-    start = datetime(2026, 1, 1, tzinfo=UTC)
-    repo.complete_step(
-        "run1",
-        1,
-        output="Brainstormed.",
-        attempts=2,
-        input_tokens=10,
-        output_tokens=20,
-        started_at=start,
-        finished_at=start + timedelta(seconds=5),
-    )
+    repo.start_step("run1", 1)
+    started = repo.get_steps("run1")[0].started_at
+    assert started is not None
+
+    repo.complete_step("run1", 1, output="Brainstormed.", input_tokens=10, output_tokens=20)
     first = repo.get_steps("run1")[0]
-    assert (first.status, first.output, first.attempts) == ("done", "Brainstormed.", 2)
+    assert (first.status, first.output, first.attempts) == ("done", "Brainstormed.", 1)
     assert (first.input_tokens, first.output_tokens) == (10, 20)
-    assert first.finished_at == start + timedelta(seconds=5)
+    assert first.started_at == started
+    assert first.finished_at is not None and first.finished_at >= started
     run = repo.get_run("run1")
     assert run is not None and run.steps_done == 1
+
+
+def test_failed_attempts_accumulate_notes_and_tokens(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.record_failed_attempt("run1", 1, note="attempt 1: no text", output_tokens=4000)
+    repo.record_failed_attempt("run1", 1, note="attempt 2: too short", input_tokens=5)
+    pending = repo.get_steps("run1")[0]
+    assert (pending.status, pending.attempts) == ("pending", 2)
+    assert pending.notes == ["attempt 1: no text", "attempt 2: too short"]
+
+    repo.complete_step("run1", 1, output="Done.", input_tokens=10, output_tokens=20)
+    done = repo.get_steps("run1")[0]
+    assert (done.attempts, done.input_tokens, done.output_tokens) == (3, 15, 4020)
+    assert len(done.notes) == 2
+
+
+def test_migrates_v1_database(tmp_path: Path, workspace: Workspace):
+    path = tmp_path / "old.db"
+    create_run(Repository(path), workspace)
+    with sqlite3.connect(path) as conn:  # turn it back into a v1 database
+        conn.execute("ALTER TABLE steps DROP COLUMN notes")
+        conn.execute("PRAGMA user_version = 1")
+
+    repo = Repository(path)
+    assert repo.get_steps("run1")[0].notes == []
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
 
 
 def test_status_timestamps(repo: Repository, workspace: Workspace):
