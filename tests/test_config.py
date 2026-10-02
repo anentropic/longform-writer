@@ -1,0 +1,130 @@
+"""Tests for config, prompt and genre loading and cross-validation."""
+
+from typing import TYPE_CHECKING
+
+import pytest
+
+from longform_writer.config import ConfigError, load_workspace
+from longform_writer.genres import load_genres
+
+from .conftest import MINIMAL_CONFIG, MINIMAL_PROMPTS, REPO_ROOT, write_workspace
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from longform_writer.config import Workspace
+
+
+def test_shipped_workspace_loads():
+    workspace = load_workspace(REPO_ROOT / "config.yaml")
+    assert [s.name for s in workspace.config.steps] == [
+        "brainstorm",
+        "plan",
+        "critique",
+        "final_plan",
+        "characters",
+        "chapters",
+    ]
+    assert workspace.config.default_model in workspace.config.models
+    assert "Space Western" in workspace.genres
+
+
+def test_empty_step_values_mean_defaults(workspace: Workspace):
+    brainstorm = workspace.config.steps[0]
+    assert brainstorm.prompt_names == ("brainstorm",)
+    assert brainstorm.label == "Brainstorm"
+    assert brainstorm.config.model is None
+    assert workspace.config.models["test/default"] == {}
+
+
+def test_chapters_step_uses_default_chapter_prompts(workspace: Workspace):
+    chapters = workspace.config.steps[-1]
+    assert chapters.is_chapters
+    assert chapters.prompt_names == ("chapter_first", "chapter", "chapter_last")
+
+
+def test_relative_paths_resolve_against_config_dir(tmp_path: Path):
+    workspace = load_workspace(write_workspace(tmp_path))
+    assert workspace.config.prompts_dir == tmp_path / "prompts"
+    assert workspace.config.database_path == tmp_path / "data" / "longform.db"
+
+
+def test_missing_prompt_file_is_reported(tmp_path: Path):
+    prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != "plan"}
+    with pytest.raises(ConfigError, match=r"step 'plan': prompt file 'plan'.md not found"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+
+def test_unknown_placeholder_is_reported(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Plan for {protagonist}."}
+    with pytest.raises(ConfigError, match=r"unknown placeholder \{protagonist\}"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+
+def test_chapter_number_only_allowed_in_chapter_prompts(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Plan chapter {chapter_number}."}
+    with pytest.raises(ConfigError, match=r"unknown placeholder \{chapter_number\}"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+
+def test_unbalanced_braces_are_reported(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Use JSON like {this"}
+    with pytest.raises(ConfigError, match="malformed placeholder"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+
+@pytest.mark.parametrize(
+    "pipeline",
+    [
+        "pipeline:\n  brainstorm:\n",
+        "pipeline:\n  brainstorm:\n  a:\n    type: chapters\n  b:\n    type: chapters\n",
+    ],
+)
+def test_pipeline_requires_exactly_one_chapters_step(tmp_path: Path, pipeline: str):
+    config = MINIMAL_CONFIG.split("pipeline:")[0] + pipeline
+    with pytest.raises(ConfigError, match="exactly one `type: chapters` step"):
+        load_workspace(write_workspace(tmp_path, config=config))
+
+
+def test_unknown_step_key_is_rejected(tmp_path: Path):
+    config = MINIMAL_CONFIG.replace("    temperature: 0.3", "    temprature: 0.3")
+    with pytest.raises(ConfigError, match="temprature"):
+        load_workspace(write_workspace(tmp_path, config=config))
+
+
+def test_guidance_for_unknown_prompt_is_reported(tmp_path: Path):
+    genres = "Noir:\n  epilogue: Something.\n"
+    with pytest.raises(ConfigError, match="guidance for 'epilogue'"):
+        load_workspace(write_workspace(tmp_path, genres=genres))
+
+
+def test_guidance_for_prompt_without_slot_is_reported(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan."}
+    genres = "Noir:\n  plan: Be bleak.\n"
+    with pytest.raises(ConfigError, match=r"no \{genre_guidance\} slot"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
+
+
+def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path):
+    config = MINIMAL_CONFIG + "  titles:\n    prompt: title_maker\n    label: Titles\n"
+    prompts = {**MINIMAL_PROMPTS, "title_maker": "Title each chapter."}
+    workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
+    titles = workspace.config.steps[-1]
+    assert titles.prompt_names == ("title_maker",)
+    assert titles.label == "Titles"
+
+
+class TestLoadGenres:
+    def test_keeps_order_and_drops_blank_guidance(self, tmp_path: Path):
+        path = tmp_path / "genres.yaml"
+        path.write_text("Zeta:\n  brainstorm: z\n  plan: '  '\nAlpha:\nMid:\n  plan: m\n")
+        genres = load_genres(path)
+        assert list(genres) == ["Zeta", "Alpha", "Mid"]
+        assert genres["Zeta"] == {"brainstorm": "z"}
+        assert genres["Alpha"] == {}
+
+    def test_rejects_non_string_guidance(self, tmp_path: Path):
+        path = tmp_path / "genres.yaml"
+        path.write_text("Noir:\n  brainstorm: [a, b]\n")
+        with pytest.raises(ValueError, match="Invalid genres file"):
+            load_genres(path)

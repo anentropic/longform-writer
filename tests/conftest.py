@@ -1,1 +1,160 @@
 """Shared pytest fixtures for longform_writer test suite."""
+
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart, models
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from longform_writer.config import load_workspace
+from longform_writer.db import Repository
+from longform_writer.domain import NewRun
+from longform_writer.pipeline import plan_steps
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from longform_writer.config import Workspace
+    from longform_writer.domain import PlannedStep
+
+os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
+models.ALLOW_MODEL_REQUESTS = False
+
+REPO_ROOT = Path(__file__).parent.parent
+
+MINIMAL_CONFIG = """\
+models:
+  test/default:
+  test/other:
+    openrouter_reasoning: {effort: low}
+default_model: test/default
+generation:
+  n_chapters: 3
+  min_response_chars: 5
+  content_retries: 3
+  http_retries: 2
+  retry_backoff_seconds: 1
+pipeline:
+  brainstorm:
+  plan:
+    model: test/other
+    temperature: 0.3
+  chapters:
+    type: chapters
+"""
+
+MINIMAL_PROMPTS = {
+    "brainstorm": "Genre: {genre_name}\n\n{genre_guidance}\n\nPrompt: {story_prompt}\n"
+    "Plan {n_chapters} chapters of {words_per_chapter} words.",
+    "plan": "Make the plan.\n\n{genre_guidance}",
+    "chapter_first": "Write chapter 1.\n\n{genre_guidance}",
+    "chapter": "Write chapter {chapter_number}.\n\n{genre_guidance}",
+    "chapter_last": "Finish with chapter {chapter_number}.\n\n{genre_guidance}",
+}
+
+MINIMAL_GENRES = """\
+Noir:
+  brainstorm: Rain and regret.
+  chapter_last: End badly.
+Plain:
+"""
+
+
+def write_workspace(
+    root: Path,
+    *,
+    config: str = MINIMAL_CONFIG,
+    prompts: dict[str, str] | None = None,
+    genres: str = MINIMAL_GENRES,
+) -> Path:
+    """Write a config dir to `root` and return the config.yaml path."""
+    (root / "prompts").mkdir(parents=True, exist_ok=True)
+    for name, text in (MINIMAL_PROMPTS if prompts is None else prompts).items():
+        (root / "prompts" / f"{name}.md").write_text(text)
+    (root / "genres.yaml").write_text(genres)
+    config_path = root / "config.yaml"
+    config_path.write_text(config)
+    return config_path
+
+
+def make_steps(
+    workspace: Workspace,
+    *,
+    genre: str = "Noir",
+    overrides: dict[str, str] | None = None,
+    n_chapters: int | None = None,
+) -> list[PlannedStep]:
+    settings = workspace.config.generation
+    if n_chapters is not None:
+        settings = settings.model_copy(update={"n_chapters": n_chapters})
+    return plan_steps(
+        workspace,
+        genre_name=genre,
+        story_prompt="  A detective who is also the victim.  ",
+        default_model="run/model",
+        settings=settings,
+        model_overrides=overrides,
+    )
+
+
+def create_run(repo: Repository, workspace: Workspace, run_id: str = "run1") -> str:
+    steps = make_steps(workspace)
+    repo.create_run(
+        NewRun(
+            id=run_id,
+            default_model="run/model",
+            genre_name="Noir",
+            genre_guidance=workspace.genres["Noir"],
+            story_prompt="A detective who is also the victim.",
+            settings=workspace.config.generation,
+        ),
+        steps,
+    )
+    return run_id
+
+
+@pytest.fixture
+def anyio_backend() -> str:
+    return "asyncio"
+
+
+@pytest.fixture
+def workspace(tmp_path: Path) -> Workspace:
+    return load_workspace(write_workspace(tmp_path))
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Repository:
+    return Repository(tmp_path / "data" / "test.db")
+
+
+@dataclass
+class FakeLLM:
+    """Model factory producing FunctionModels that record every call."""
+
+    calls: list[tuple[str, list[ModelMessage]]] = field(default_factory=list)
+    reply: Callable[[str, str], str] = lambda model_id, prompt: f"[{model_id}] {prompt}"
+
+    def __call__(self, model_id: str) -> FunctionModel:
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            self.calls.append((model_id, messages))
+            return ModelResponse(parts=[TextPart(self.reply(model_id, last_prompt(messages)))])
+
+        return FunctionModel(respond, model_name=model_id)
+
+
+def last_prompt(messages: list[ModelMessage]) -> str:
+    request = messages[-1]
+    assert isinstance(request, ModelRequest)
+    part = request.parts[-1]
+    assert isinstance(part, UserPromptPart)
+    assert isinstance(part.content, str)
+    return part.content
+
+
+@pytest.fixture
+def fake_llm() -> FakeLLM:
+    return FakeLLM()

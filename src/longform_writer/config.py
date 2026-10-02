@@ -1,0 +1,207 @@
+"""Application config: YAML loading, validation and cross-checks against prompts and genres."""
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Self, cast
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from longform_writer.genres import load_genres
+from longform_writer.prompts import GUIDANCE_SLOT, load_prompts, validate_template
+
+
+class ConfigError(ValueError):
+    """Raised when config, prompts or genres are invalid or inconsistent."""
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ServerSettings(_Strict):
+    host: str = "127.0.0.1"
+    port: int = 7860
+
+
+class GenerationSettings(_Strict):
+    """Run-wide generation defaults; the effective values are snapshotted on each run."""
+
+    n_chapters: int = Field(default=8, ge=2)
+    words_per_chapter: int = Field(default=1000, gt=0)
+    temperature: float = Field(default=0.7, ge=0)
+    min_p: float = Field(default=0.1, ge=0, le=1)
+    max_tokens: int = Field(default=4000, gt=0)
+    min_response_chars: int = Field(default=500, ge=0)
+    content_retries: int = Field(default=5, ge=1)
+    http_retries: int = Field(default=3, ge=0)
+    retry_backoff_seconds: float = Field(default=5, ge=0)
+
+
+class ChapterPrompts(_Strict):
+    first: str = "chapter_first"
+    middle: str = "chapter"
+    last: str = "chapter_last"
+
+
+class StepConfig(_Strict):
+    """One entry of the `pipeline` map; an empty YAML value means all defaults."""
+
+    type: Literal["prompt", "chapters"] = "prompt"
+    prompt: str | None = None
+    label: str | None = None
+    model: str | None = None
+    temperature: float | None = Field(default=None, ge=0)
+    min_p: float | None = Field(default=None, ge=0, le=1)
+    max_tokens: int | None = Field(default=None, gt=0)
+    min_response_chars: int | None = Field(default=None, ge=0)
+    prompts: ChapterPrompts | None = None
+
+    @model_validator(mode="after")
+    def _check_prompts_field(self) -> Self:
+        if self.type == "prompt" and self.prompts is not None:
+            raise ValueError("`prompts` is only valid on a `type: chapters` step")
+        if self.type == "chapters" and self.prompt is not None:
+            raise ValueError("a `type: chapters` step takes `prompts`, not `prompt`")
+        return self
+
+
+@dataclass(frozen=True)
+class PipelineStep:
+    """A pipeline entry with its defaults resolved."""
+
+    name: str
+    config: StepConfig
+
+    @property
+    def is_chapters(self) -> bool:
+        return self.config.type == "chapters"
+
+    @property
+    def label(self) -> str:
+        if self.config.label:
+            return self.config.label
+        return self.name.replace("_", " ").capitalize()
+
+    @property
+    def prompt_names(self) -> tuple[str, ...]:
+        if self.is_chapters:
+            chapter_prompts = self.config.prompts or ChapterPrompts()
+            return (chapter_prompts.first, chapter_prompts.middle, chapter_prompts.last)
+        return (self.config.prompt or self.name,)
+
+
+class AppConfig(_Strict):
+    database_path: Path = Path("data/longform.db")
+    exports_dir: Path = Path("data/exports")
+    genres_file: Path = Path("genres.yaml")
+    prompts_dir: Path = Path("prompts")
+    api_key_env: str = "OPENROUTER_API_KEY"
+    max_concurrent_runs: int = Field(default=2, ge=1)
+    server: ServerSettings = ServerSettings()
+    models: dict[str, dict[str, Any]] = Field(min_length=1)
+    default_model: str
+    generation: GenerationSettings = GenerationSettings()
+    pipeline: dict[str, StepConfig] = Field(min_length=1)
+
+    @field_validator("models", "pipeline", mode="before")
+    @classmethod
+    def _empty_values_to_defaults(cls, value: object) -> object:
+        # `brainstorm:` with no value parses as None; treat it as "all defaults"
+        if isinstance(value, dict):
+            items = cast("dict[str, object]", value)
+            empty: dict[str, object] = {}
+            return {k: empty.copy() if v is None else v for k, v in items.items()}
+        return value
+
+    @model_validator(mode="after")
+    def _check_pipeline(self) -> Self:
+        chapter_steps = [name for name, step in self.pipeline.items() if step.type == "chapters"]
+        if len(chapter_steps) != 1:
+            raise ValueError(
+                f"pipeline must contain exactly one `type: chapters` step, found {chapter_steps}"
+            )
+        return self
+
+    @property
+    def steps(self) -> list[PipelineStep]:
+        return [PipelineStep(name, step) for name, step in self.pipeline.items()]
+
+    def resolve_paths(self, base: Path) -> AppConfig:
+        """Return a copy with relative paths resolved against `base` (the config file's dir)."""
+        return self.model_copy(
+            update={
+                field: base / path
+                for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
+                if not (path := getattr(self, field)).is_absolute()
+            }
+        )
+
+
+@dataclass(frozen=True)
+class Workspace:
+    """Everything loaded from disk that defines how stories are generated."""
+
+    config: AppConfig
+    prompts: dict[str, str]
+    genres: dict[str, dict[str, str]]
+
+
+def load_config(path: Path) -> AppConfig:
+    try:
+        raw = yaml.safe_load(path.read_text())
+    except (OSError, yaml.YAMLError) as e:
+        raise ConfigError(f"Cannot read config {path}: {e}") from e
+    try:
+        config = AppConfig.model_validate(raw)
+    except ValueError as e:
+        raise ConfigError(f"Invalid config {path}:\n{e}") from e
+    return config.resolve_paths(path.parent)
+
+
+def load_workspace(config_path: Path) -> Workspace:
+    config = load_config(config_path)
+    try:
+        prompts = load_prompts(config.prompts_dir)
+        genres = load_genres(config.genres_file)
+    except (OSError, ValueError) as e:
+        raise ConfigError(str(e)) from e
+    validate_workspace(config, prompts, genres)
+    return Workspace(config=config, prompts=prompts, genres=genres)
+
+
+def validate_workspace(
+    config: AppConfig, prompts: dict[str, str], genres: dict[str, dict[str, str]]
+) -> None:
+    """Cross-check the pipeline, prompt templates and genre guidance; raise on any problem."""
+    errors: list[str] = []
+    used_prompts: set[str] = set()
+    for step in config.steps:
+        for prompt_name in step.prompt_names:
+            used_prompts.add(prompt_name)
+            if prompt_name not in prompts:
+                errors.append(
+                    f"step {step.name!r}: prompt file {prompt_name!r}.md not found "
+                    f"in {config.prompts_dir}"
+                )
+                continue
+            errors.extend(
+                f"prompt {prompt_name!r}: {problem}"
+                for problem in validate_template(prompts[prompt_name], chapter=step.is_chapters)
+            )
+    for genre_name, guidance in genres.items():
+        for prompt_name in guidance:
+            if prompt_name not in used_prompts:
+                errors.append(
+                    f"genre {genre_name!r}: guidance for {prompt_name!r}, which is not a prompt "
+                    "used by the pipeline"
+                )
+            elif GUIDANCE_SLOT not in prompts.get(prompt_name, ""):
+                errors.append(
+                    f"genre {genre_name!r}: guidance for {prompt_name!r}, but that prompt has no "
+                    f"{GUIDANCE_SLOT} slot"
+                )
+    if not genres:
+        errors.append("no genres defined")
+    if errors:
+        raise ConfigError("Invalid configuration:\n" + "\n".join(f"- {e}" for e in errors))

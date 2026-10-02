@@ -1,0 +1,273 @@
+"""Tests for step planning, history replay and the generation loop."""
+
+import asyncio
+from typing import TYPE_CHECKING
+
+import pytest
+from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from longform_writer.config import load_workspace
+from longform_writer.domain import PlannedStep, StepRecord
+from longform_writer.pipeline import (
+    StepFailedError,
+    build_history,
+    clean_output,
+    generate_run,
+)
+
+from .conftest import (
+    MINIMAL_CONFIG,
+    MINIMAL_PROMPTS,
+    FakeLLM,
+    create_run,
+    last_prompt,
+    make_steps,
+    write_workspace,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from longform_writer.config import Workspace
+    from longform_writer.db import Repository
+
+
+class TestPlanSteps:
+    def test_expands_chapters_with_first_middle_last_prompts(self, workspace: Workspace):
+        steps = make_steps(workspace, n_chapters=4)
+        assert [(s.index, s.name, s.kind, s.label, s.prompt_name) for s in steps] == [
+            (1, "brainstorm", "prompt", "Brainstorm", "brainstorm"),
+            (2, "plan", "prompt", "Plan", "plan"),
+            (3, "chapters", "chapter", "Chapter 1", "chapter_first"),
+            (4, "chapters", "chapter", "Chapter 2", "chapter"),
+            (5, "chapters", "chapter", "Chapter 3", "chapter"),
+            (6, "chapters", "chapter", "Chapter 4", "chapter_last"),
+        ]
+        assert [s.chapter_number for s in steps[2:]] == [1, 2, 3, 4]
+        assert steps[4].prompt == "Write chapter 3."
+
+    def test_two_chapters_use_first_and_last(self, workspace: Workspace):
+        steps = make_steps(workspace, n_chapters=2)
+        assert [s.prompt_name for s in steps if s.kind == "chapter"] == [
+            "chapter_first",
+            "chapter_last",
+        ]
+
+    def test_substitutes_genre_story_and_settings(self, workspace: Workspace):
+        brainstorm = make_steps(workspace)[0].prompt
+        assert brainstorm.startswith("Genre: Noir\n\nGenre guidance (Noir):\nRain and regret.")
+        assert "Prompt: A detective who is also the victim.\n" in brainstorm
+        assert "Plan 3 chapters of 1000 words." in brainstorm
+
+    def test_empty_guidance_slot_leaves_no_trace(self, workspace: Workspace):
+        steps = make_steps(workspace, genre="Plain")
+        assert steps[0].prompt.startswith("Genre: Plain\n\nPrompt:")
+        assert steps[1].prompt == "Make the plan."
+        assert all("Genre guidance" not in s.prompt for s in steps)
+
+    def test_guidance_targets_individual_chapter_prompts(self, workspace: Workspace):
+        steps = make_steps(workspace)
+        assert steps[-1].prompt == "Finish with chapter 3.\n\nGenre guidance (Noir):\nEnd badly."
+        assert "Genre guidance" not in steps[-2].prompt
+
+    def test_model_priority_override_then_config_then_default(self, workspace: Workspace):
+        steps = make_steps(workspace, overrides={"brainstorm": "ui/override"})
+        models = {s.name: s.model_id for s in steps}
+        assert models == {
+            "brainstorm": "ui/override",
+            "plan": "test/other",  # from step config
+            "chapters": "run/model",
+        }
+
+    def test_override_applies_to_all_chapters(self, workspace: Workspace):
+        steps = make_steps(workspace, overrides={"plan": "ui/plan", "chapters": "ui/chapters"})
+        assert steps[1].model_id == "ui/plan"
+        assert {s.model_id for s in steps if s.kind == "chapter"} == {"ui/chapters"}
+
+    def test_step_settings_override_run_settings(self, workspace: Workspace):
+        brainstorm, plan, *_ = make_steps(workspace)
+        assert brainstorm.settings.temperature == 0.7
+        assert plan.settings.temperature == 0.3
+        assert plan.settings.max_tokens == 4000
+        assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
+        assert brainstorm.settings.extras == {}
+
+    def test_custom_step_after_chapters(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "  titles:\n    min_response_chars: 1\n"
+        prompts = {**MINIMAL_PROMPTS, "titles": "Title the {n_chapters} chapters."}
+        workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
+        last = make_steps(workspace)[-1]
+        assert (last.index, last.name, last.kind, last.prompt) == (
+            6,
+            "titles",
+            "prompt",
+            "Title the 3 chapters.",
+        )
+        assert last.settings.min_response_chars == 1
+
+
+def record(step: PlannedStep, output: str | None) -> StepRecord:
+    return StepRecord(
+        step=step,
+        status="pending" if output is None else "done",
+        output=output,
+        attempts=1,
+        input_tokens=None,
+        output_tokens=None,
+        started_at=None,
+        finished_at=None,
+    )
+
+
+class TestBuildHistory:
+    def test_alternates_prompts_and_outputs_before_step(self, workspace: Workspace):
+        steps = make_steps(workspace)
+        records = [record(s, f"out {s.index}") for s in steps[:2]] + [record(steps[2], None)]
+        history = build_history(records, upto=3)
+        assert len(history) == 4
+        assert [type(m) for m in history] == [ModelRequest, ModelResponse] * 2
+        response = history[3]
+        assert isinstance(response, ModelResponse)
+        assert response.parts == [TextPart("out 2")]
+
+    def test_missing_earlier_output_is_an_error(self, workspace: Workspace):
+        steps = make_steps(workspace)
+        records = [record(steps[0], None), record(steps[1], None)]
+        with pytest.raises(StepFailedError, match="earlier step 1 has no output"):
+            build_history(records, upto=2)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("<think>hmm</think>\nStory.", "Story."),
+        ("<THINKING>a\nb</THINKING>Story.", "Story."),
+        ("<reasoning>x</reasoning> Story. <reasoning>y</reasoning>", "Story."),
+        ("[thinking]x[/thinking]Story.", "Story."),
+        ("{thinking}x{/thinking}Story.", "Story."),
+        ("leaked reasoning</think>\n\nStory.", "Story."),
+        ("  Story with <b>tags</b>.  ", "Story with <b>tags</b>."),
+    ],
+)
+def test_clean_output(raw: str, expected: str):
+    assert clean_output(raw) == expected
+
+
+async def no_sleep(_: float) -> None:
+    return None
+
+
+@pytest.mark.anyio
+class TestGenerateRun:
+    async def test_completes_all_steps_with_full_history(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, fake_llm)
+
+        run = repo.get_run(run_id)
+        assert run is not None
+        assert (run.status, run.steps_done, run.steps_total) == ("completed", 5, 5)
+        steps = repo.get_steps(run_id)
+        assert steps[1].output == "[test/other] Make the plan."
+        assert all(s.attempts == 1 and s.input_tokens for s in steps)
+        assert [model for model, _ in fake_llm.calls] == ["run/model", "test/other"] + [
+            "run/model"
+        ] * 3
+        # last call replays 4 completed turns (8 messages) plus the new prompt
+        _, final_messages = fake_llm.calls[-1]
+        assert len(final_messages) == 9
+        assert last_prompt(final_messages).startswith("Finish with chapter 3.")
+
+    async def test_short_responses_are_retried(self, repo: Repository, workspace: Workspace):
+        replies = iter(["no", "nope", "A proper response."])
+        llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p)
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, llm)
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert (brainstorm.output, brainstorm.attempts) == ("A proper response.", 3)
+
+    async def test_fails_when_retries_exhausted(self, repo: Repository, workspace: Workspace):
+        llm = FakeLLM(reply=lambda _m, p: "tiny" if p.startswith("Make") else p)
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, llm)
+
+        run = repo.get_run(run_id)
+        assert run is not None
+        assert run.status == "failed"
+        assert run.error is not None and "response too short" in run.error
+        assert run.steps_done == 1
+
+    async def test_resume_skips_completed_steps(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        failing = FakeLLM(reply=lambda _m, p: "x" if p.startswith("Write chapter 1") else p)
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, failing)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed" and run.steps_done == 2
+
+        await generate_run(run_id, repo, fake_llm)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"
+        assert len(fake_llm.calls) == 3  # only the three chapters
+        _, first_resumed = fake_llm.calls[0]
+        assert len(first_resumed) == 5  # brainstorm + plan replayed from the DB
+
+    async def test_transient_http_errors_are_retried(self, repo: Repository, workspace: Workspace):
+        errors = [503, 429]
+        delays: list[float] = []
+
+        def flaky(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if errors:
+                raise ModelHTTPError(errors.pop(0), "test/model")
+            return ModelResponse(parts=[TextPart(last_prompt(messages))])
+
+        async def record_sleep(delay: float) -> None:
+            delays.append(delay)
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(flaky), sleep=record_sleep)
+
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"
+        assert delays == [1, 4]  # backoff 1 * 2**0, then 1 * 2**1 doubled for 429
+
+    async def test_auth_errors_are_not_retried(self, repo: Repository, workspace: Workspace):
+        calls = 0
+
+        def unauthorised(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            nonlocal calls
+            calls += 1
+            raise ModelHTTPError(401, "test/model")
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(unauthorised), sleep=no_sleep)
+
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed"
+        assert run.error is not None and "401" in run.error
+        assert calls == 1
+
+    async def test_cancellation_marks_run_cancelled(self, repo: Repository, workspace: Workspace):
+        started = asyncio.Event()
+
+        async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if last_prompt(messages).startswith("Make"):
+                started.set()
+                await asyncio.Event().wait()
+            return ModelResponse(parts=[TextPart(last_prompt(messages))])
+
+        run_id = create_run(repo, workspace)
+        task = asyncio.create_task(generate_run(run_id, repo, lambda _: FunctionModel(hang)))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        run = repo.get_run(run_id)
+        assert run is not None
+        assert (run.status, run.steps_done) == ("cancelled", 1)
