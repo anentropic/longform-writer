@@ -222,7 +222,7 @@ async def _run_step(
         input_tokens += usage.input_tokens
         output_tokens += usage.output_tokens
         output = clean_output(result.output)
-        if len(output) > step.settings.min_response_chars:
+        if len(output) >= step.settings.min_response_chars:
             repo.complete_step(
                 run_id,
                 step.index,
@@ -235,7 +235,8 @@ async def _run_step(
             )
             return
         problem = (
-            f"response too short ({len(output)} chars, need > {step.settings.min_response_chars})"
+            f"response too short ({len(output)} chars, "
+            f"need at least {step.settings.min_response_chars})"
         )
     raise StepFailedError(
         f"Step {step.index} ({step.label}) failed after {settings.content_retries} attempts: "

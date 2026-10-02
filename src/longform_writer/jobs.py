@@ -11,6 +11,7 @@ from longform_writer.pipeline import generate_run
 
 if TYPE_CHECKING:
     from longform_writer.db import Repository
+    from longform_writer.domain import RunStatus
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ class JobManager:
             return True
         if future is not None and future.cancel():
             # never started, so the pipeline never got the chance to record this
-            self._repo.set_status(run_id, "cancelled")
+            self._repo.set_status(run_id, self._stopped_status())
             return True
         return False
 
@@ -81,6 +82,10 @@ class JobManager:
         self._loop.call_soon_threadsafe(self._loop.stop)
         self._thread.join(timeout=5)
 
+    def _stopped_status(self) -> RunStatus:
+        """Status for a run stopped before finishing: shutdown leaves it resumable."""
+        return "interrupted" if self._shutting_down else "cancelled"
+
     def _is_active(self, run_id: str) -> bool:
         future = self._futures.get(run_id)
         return future is not None and not future.done()
@@ -100,7 +105,7 @@ class JobManager:
                 await generate_run(run_id, self._repo, self._model_factory)
         except asyncio.CancelledError:
             # also covers cancellation while still queued on the semaphore
-            self._repo.set_status(run_id, "interrupted" if self._shutting_down else "cancelled")
+            self._repo.set_status(run_id, self._stopped_status())
             raise
         except Exception:
             logger.exception("Job for run %s crashed", run_id)

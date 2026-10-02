@@ -70,3 +70,21 @@ def test_render_skips_when_nothing_changed(
     first = handler(app, "force_render")("run1")
     second = handler(app, "render")("run1", first[0])
     assert all(update == gr.update() for update in second)
+
+
+def test_delete_removes_exports_and_forced_render_clears_library(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    create_run(repo, workspace)
+    app = build_app(workspace, repo, jobs)
+    handler(app, "force_render")("run1")
+    exports_dir = workspace.config.exports_dir / "run1"
+    assert exports_dir.is_dir()
+
+    handler(app, "delete")("run1")
+    assert repo.get_run("run1") is None
+    assert not exports_dir.exists()
+
+    # the empty library's fingerprint is "", which must not suppress a forced render
+    fingerprint, table, ids, detail, *_ = handler(app, "force_render")(None)
+    assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)

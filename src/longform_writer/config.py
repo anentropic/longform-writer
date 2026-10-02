@@ -156,7 +156,8 @@ def load_config(path: Path) -> AppConfig:
         config = AppConfig.model_validate(raw)
     except ValueError as e:
         raise ConfigError(f"Invalid config {path}:\n{e}") from e
-    return config.resolve_paths(path.parent)
+    # absolute, since exports_dir goes to Gradio's allowed_paths
+    return config.resolve_paths(path.resolve().parent)
 
 
 def load_workspace(config_path: Path) -> Workspace:

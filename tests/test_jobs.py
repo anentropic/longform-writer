@@ -126,3 +126,16 @@ def test_shutdown_leaves_runs_interrupted(repo: Repository, workspace: Workspace
     assert llm.blocked.wait(5)
     jobs.shutdown()
     assert status(repo, "run1") == "interrupted"
+
+
+def test_shutdown_leaves_queued_runs_interrupted(repo: Repository, workspace: Workspace):
+    llm = BlockingLLM()
+    jobs = JobManager(repo, llm, max_concurrent=1)
+    create_run(repo, workspace, "first")
+    create_run(repo, workspace, "queued")
+    jobs.submit("first")
+    assert llm.blocked.wait(5)
+    jobs.submit("queued")
+    jobs.shutdown()
+    assert status(repo, "first") == "interrupted"
+    assert status(repo, "queued") == "interrupted"
