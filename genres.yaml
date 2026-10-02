@@ -1,0 +1,101 @@
+# Genre catalogue: genre name -> prompt name -> guidance text.
+#
+# Every field is optional. A field's text is injected into the matching prompt file's
+# {genre_guidance} slot, so guidance can target any stage of the pipeline:
+#   brainstorm, plan, critique, final_plan, characters, chapter_first, chapter, chapter_last
+#   (plus the names of any prompts you add).
+
+Mythology-Inspired:
+  brainstorm: |
+    A story that draws on a real mythological tradition (Greek, Norse, Yoruba, Hindu,
+    Mesopotamian, Celtic, or another) and brings it into contact with a different setting,
+    era or register. Gods, spirits and heroes should keep their mythic logic: bargains are
+    binding, names have power, hospitality is sacred, hubris is punished. The pleasure is
+    in the collision between that logic and the world it lands in.
+  critique: |
+    Avoid the encyclopaedic info-dump of who's who in the pantheon, and avoid making the
+    gods simply quirky humans with superpowers. Mythic figures should feel old, strange and
+    a little dangerous even when they're funny.
+
+Sci-Fi First Contact:
+  brainstorm: |
+    Humanity meets something genuinely non-human. The interest is in the gap in
+    understanding: biology, perception, language and intent that don't map onto ours.
+    Ground it in specific human vantage points (a scientist, a fisherman, a translator, a
+    child) rather than the view from the war room.
+  critique: |
+    Watch for aliens that are humans in costume, tidy universal-translator solutions, and
+    the reflexive "humanity's best qualities save the day" ending. Ambiguity about what the
+    other wants is a feature, not a problem to resolve.
+
+Darkly Comic British YA:
+  brainstorm: |
+    Teen protagonists in a recognisably British setting (estate, sixth-form, seaside town,
+    commuter village) facing something genuinely dark, told with dry, deadpan, often
+    self-deprecating humour. The comedy comes from voice and from characters
+    underreacting or overreacting in specifically teenage ways; the darkness should land.
+  characters: |
+    Give them authentic British teen voices: specific slang, class markers, group-chat
+    rhythms, without becoming a parody. Adults are mostly absent, useless or part of the
+    problem.
+
+Space Western:
+  brainstorm: |
+    Frontier justice among dust-blown colonies at the edge of settled space. Western
+    archetypes (the drifter, the homesteader, the company man, the lawman out of his depth)
+    transposed to a hard, sparse future where help is weeks away and the landscape is the
+    real antagonist. Lean, laconic prose; moral ambiguity; violence that costs something.
+  critique: |
+    Avoid cowboy-in-space pastiche (spurs, saloons, "pardner") and gee-whiz technology.
+    The tech should be worn, repaired, and taken for granted.
+  chapter_last: |
+    Endings in this genre are earned and rarely clean: someone rides out, someone stays,
+    and the frontier stays the frontier.
+
+Possession Horror:
+  brainstorm: |
+    Something gets inside someone. The horror is intimate: the slow wrongness noticed by
+    those closest to the possessed, the erosion of trust, the question of how much of the
+    person is still there. Draw on dread and ambiguity more than spectacle.
+  critique: |
+    Avoid the stock exorcism playbook (priest, Latin, levitating bed) unless subverted, and
+    avoid explaining the entity too fully. What is left unseen is scarier.
+  chapter: |
+    Escalate through small, specific wrongnesses — a habit gone, a word mispronounced,
+    a pet that won't enter a room — before anything overt.
+
+Pulp Revenge Tale:
+  brainstorm: |
+    A wronged protagonist, a list of names, and a straight line through them. Fast,
+    punchy, propulsive; vivid villains; set pieces that escalate. Pulp energy, but the
+    revenge should cost the avenger something real.
+  chapter: |
+    Keep chapters lean and kinetic. End each one on momentum or a hook.
+
+Queer Neo-Noir Romance:
+  brainstorm: |
+    A romance between queer characters woven through a noir plot: rain-slick city, moral
+    compromise, a crime that implicates everyone, desire as both refuge and risk. The
+    romance and the mystery should be braided, each raising the stakes of the other.
+  critique: |
+    Avoid tragic-queer tropes and avoid making the queerness the only interesting thing
+    about the characters. Noir cynicism shouldn't flatten the tenderness.
+
+Cozy-Horror Post-Apocalyptic Survival:
+  brainstorm: |
+    After the end of the world, small domestic comforts persist: tea, a cat, a vegetable
+    patch, a found family. Underneath, something is deeply wrong. The tone balances genuine
+    warmth with creeping unease, and the cozy elements should matter to the horror rather
+    than just decorate it.
+  chapter_last: |
+    Don't resolve the horror fully. Leave the warmth and the wrongness both standing.
+
+Classic Sci-Fi:
+  brainstorm: |
+    Golden-age science fiction in the mode of Asimov, Clarke or Le Guin: big ideas
+    explored through clear, unfussy prose; plots driven by problems, puzzles and
+    consequences; competent characters reasoning their way through. The central
+    speculative idea should be rigorously followed through.
+  critique: |
+    Avoid modern grimdark cynicism and pastiche. Let the idea do the work, and let the
+    resolution turn on reasoning rather than luck or force.

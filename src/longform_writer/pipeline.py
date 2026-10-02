@@ -1,0 +1,267 @@
+"""Multi-step story generation: plan the steps, replay history, call the model, persist results."""
+
+import asyncio
+import logging
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING
+
+from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
+
+from longform_writer.domain import PlannedStep, StepKind, StepRecord, StepSettings
+from longform_writer.llm import make_model_settings, writer_agent
+from longform_writer.prompts import guidance_block, render_prompt
+
+if TYPE_CHECKING:
+    from pydantic_ai import AgentRunResult
+
+    from longform_writer.config import GenerationSettings, PipelineStep, Workspace
+    from longform_writer.db import Repository
+    from longform_writer.llm import ModelFactory
+
+logger = logging.getLogger(__name__)
+
+type Sleep = Callable[[float], Awaitable[None]]
+
+# HTTP statuses where retrying the same request can't help
+_FATAL_HTTP_STATUSES = frozenset({400, 401, 402, 403, 404})
+
+_THINKING_BLOCKS = re.compile(
+    r"<(think|thinking|reasoning)>.*?</\1>|\[(thinking)\].*?\[/thinking\]"
+    r"|\{(thinking)\}.*?\{/thinking\}",
+    re.IGNORECASE | re.DOTALL,
+)
+_UNOPENED_THINK = re.compile(r"^.*?</think>", re.IGNORECASE | re.DOTALL)
+
+
+class StepFailedError(RuntimeError):
+    pass
+
+
+def plan_steps(
+    workspace: Workspace,
+    *,
+    genre_name: str,
+    story_prompt: str,
+    default_model: str,
+    settings: GenerationSettings,
+    model_overrides: Mapping[str, str] | None = None,
+) -> list[PlannedStep]:
+    """
+    Expand the configured pipeline into concrete steps with rendered prompts and models.
+
+    Model priority per step: run override (keyed by step name) > step config > run default.
+    """
+    config = workspace.config
+    guidance = workspace.genres[genre_name]
+    overrides = model_overrides or {}
+    common = {
+        "story_prompt": story_prompt.strip(),
+        "genre_name": genre_name,
+        "n_chapters": settings.n_chapters,
+        "words_per_chapter": settings.words_per_chapter,
+    }
+
+    planned: list[PlannedStep] = []
+
+    def add(
+        pipeline_step: PipelineStep,
+        prompt_name: str,
+        *,
+        kind: StepKind,
+        label: str,
+        chapter_number: int | None = None,
+    ) -> None:
+        step_config = pipeline_step.config
+        model_id = (overrides.get(pipeline_step.name) or step_config.model or default_model).strip()
+        values: dict[str, object] = {
+            **common,
+            "genre_guidance": guidance_block(genre_name, guidance.get(prompt_name)),
+        }
+        if chapter_number is not None:
+            values["chapter_number"] = chapter_number
+        planned.append(
+            PlannedStep(
+                index=len(planned) + 1,
+                name=pipeline_step.name,
+                kind=kind,
+                label=label,
+                chapter_number=chapter_number,
+                prompt_name=prompt_name,
+                prompt=render_prompt(workspace.prompts[prompt_name], **values),
+                model_id=model_id,
+                settings=StepSettings(
+                    temperature=_first(step_config.temperature, settings.temperature),
+                    min_p=_first(step_config.min_p, settings.min_p),
+                    max_tokens=_first(step_config.max_tokens, settings.max_tokens),
+                    min_response_chars=_first(
+                        step_config.min_response_chars, settings.min_response_chars
+                    ),
+                    extras=dict(config.models.get(model_id, {})),
+                ),
+            )
+        )
+
+    for pipeline_step in config.steps:
+        if not pipeline_step.is_chapters:
+            (prompt_name,) = pipeline_step.prompt_names
+            add(pipeline_step, prompt_name, kind="prompt", label=pipeline_step.label)
+            continue
+        first, middle, last = pipeline_step.prompt_names
+        for number in range(1, settings.n_chapters + 1):
+            if number == 1:
+                prompt_name = first
+            elif number == settings.n_chapters:
+                prompt_name = last
+            else:
+                prompt_name = middle
+            add(
+                pipeline_step,
+                prompt_name,
+                kind="chapter",
+                label=f"Chapter {number}",
+                chapter_number=number,
+            )
+    return planned
+
+
+def _first[T](override: T | None, default: T) -> T:
+    return default if override is None else override
+
+
+def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
+    """Replay completed steps before index `upto` as alternating user/assistant turns."""
+    history: list[ModelMessage] = []
+    for record in steps:
+        if record.step.index >= upto:
+            break
+        if record.status != "done" or record.output is None:
+            raise StepFailedError(
+                f"Cannot run step {upto}: earlier step {record.step.index} has no output"
+            )
+        history.append(ModelRequest(parts=[UserPromptPart(content=record.step.prompt)]))
+        history.append(ModelResponse(parts=[TextPart(content=record.output)]))
+    return history
+
+
+def clean_output(text: str) -> str:
+    """Strip inline reasoning blocks some models emit in their text output."""
+    text = _THINKING_BLOCKS.sub("", text)
+    if "</think>" in text.lower():
+        text = _UNOPENED_THINK.sub("", text, count=1)
+    return text.strip()
+
+
+async def generate_run(
+    run_id: str,
+    repo: Repository,
+    model_factory: ModelFactory,
+    *,
+    sleep: Sleep = asyncio.sleep,
+) -> None:
+    """
+    Run every pending step of a run in order, persisting each as it completes.
+
+    Safe to call again on a failed/cancelled/interrupted run: completed steps are skipped.
+    """
+    run = repo.get_run(run_id)
+    if run is None:
+        raise KeyError(run_id)
+    repo.set_status(run_id, "running")
+    try:
+        steps = repo.get_steps(run_id)
+        for record in steps:
+            if record.status == "done":
+                continue
+            history = build_history(repo.get_steps(run_id), record.step.index)
+            await _run_step(repo, run_id, record.step, history, model_factory, run.settings, sleep)
+    except asyncio.CancelledError:
+        repo.set_status(run_id, "cancelled")
+        raise
+    except Exception as e:
+        logger.exception("Run %s failed", run_id)
+        repo.set_status(run_id, "failed", error=f"{type(e).__name__}: {e}")
+        return
+    repo.set_status(run_id, "completed")
+
+
+async def _run_step(
+    repo: Repository,
+    run_id: str,
+    step: PlannedStep,
+    history: list[ModelMessage],
+    model_factory: ModelFactory,
+    settings: GenerationSettings,
+    sleep: Sleep,
+) -> None:
+    started_at = datetime.now(UTC)
+    model = model_factory(step.model_id)
+    model_settings = make_model_settings(step.settings)
+    input_tokens = output_tokens = 0
+    problem = "no attempts made"
+
+    for attempt in range(1, settings.content_retries + 1):
+        logger.info("Run %s step %d (%s) attempt %d", run_id, step.index, step.label, attempt)
+        try:
+            result = await _call_with_http_retries(
+                lambda: writer_agent.run(
+                    step.prompt,
+                    model=model,
+                    message_history=history,
+                    model_settings=model_settings,
+                ),
+                settings,
+                sleep,
+            )
+        except UnexpectedModelBehavior as e:
+            problem = f"unexpected model behaviour: {e}"
+            continue
+        usage = result.usage
+        input_tokens += usage.input_tokens
+        output_tokens += usage.output_tokens
+        output = clean_output(result.output)
+        if len(output) > step.settings.min_response_chars:
+            repo.complete_step(
+                run_id,
+                step.index,
+                output=output,
+                attempts=attempt,
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                started_at=started_at,
+                finished_at=datetime.now(UTC),
+            )
+            return
+        problem = (
+            f"response too short ({len(output)} chars, need > {step.settings.min_response_chars})"
+        )
+    raise StepFailedError(
+        f"Step {step.index} ({step.label}) failed after {settings.content_retries} attempts: "
+        f"{problem}"
+    )
+
+
+async def _call_with_http_retries(
+    call: Callable[[], Awaitable[AgentRunResult[str]]],
+    settings: GenerationSettings,
+    sleep: Sleep,
+) -> AgentRunResult[str]:
+    for attempt in range(settings.http_retries + 1):
+        try:
+            return await call()
+        except ModelHTTPError as e:
+            if e.status_code in _FATAL_HTTP_STATUSES or attempt == settings.http_retries:
+                raise
+            delay = settings.retry_backoff_seconds * 2**attempt
+            if e.status_code == 429:
+                delay *= 2
+            logger.warning("HTTP %d from %s, retrying in %.0fs", e.status_code, e.model_name, delay)
+        except ModelAPIError as e:
+            if attempt == settings.http_retries:
+                raise
+            delay = settings.retry_backoff_seconds * 2**attempt
+            logger.warning("API error (%s), retrying in %.0fs", e, delay)
+        await sleep(delay)
+    raise AssertionError("unreachable")
