@@ -27,7 +27,7 @@ def validate_template(template: str, *, chapter: bool) -> list[str]:
     """Return a list of problems with the template's placeholders (empty if valid)."""
     allowed = CHAPTER_PLACEHOLDERS if chapter else COMMON_PLACEHOLDERS
     try:
-        fields = [name for _, name, _, _ in Formatter().parse(template) if name is not None]
+        fields = _field_names(template)
     except ValueError as e:
         return [f"malformed placeholder ({e}); write literal braces as {{{{ and }}}}"]
     return [
@@ -35,6 +35,17 @@ def validate_template(template: str, *, chapter: bool) -> list[str]:
         for name in dict.fromkeys(fields)
         if name not in allowed
     ]
+
+
+def _field_names(template: str) -> list[str]:
+    """All replacement field names, including ones nested in format specs like `{a:{b}}`."""
+    names: list[str] = []
+    for _, name, spec, _ in Formatter().parse(template):
+        if name is not None:
+            names.append(name)
+        if spec:
+            names.extend(_field_names(spec))
+    return names
 
 
 def guidance_block(genre_name: str, guidance: str | None) -> str:

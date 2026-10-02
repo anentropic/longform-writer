@@ -181,6 +181,17 @@ class TestGenerateRun:
         assert len(final_messages) == 9
         assert last_prompt(final_messages).startswith("Finish with chapter 3.")
 
+    async def test_response_of_exactly_min_length_is_accepted(
+        self, repo: Repository, workspace: Workspace
+    ):
+        # the fixture's min_response_chars is 5
+        llm = FakeLLM(reply=lambda _m, p: "12345" if p.startswith("Genre") else p)
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, llm)
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert (brainstorm.output, brainstorm.attempts) == ("12345", 1)
+
     async def test_short_responses_are_retried(self, repo: Repository, workspace: Workspace):
         replies = iter(["no", "nope", "A proper response."])
         llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p)

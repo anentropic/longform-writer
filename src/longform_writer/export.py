@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
@@ -100,6 +101,10 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
 def file_stem(run: RunRecord) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", story_title(run).lower()).strip("-")[:40].strip("-")
     return f"{slug or 'story'}-{run.id[:8]}"
+
+
+def delete_exports(run_id: str, exports_dir: Path) -> None:
+    shutil.rmtree(exports_dir / run_id, ignore_errors=True)
 
 
 def write_exports(run: RunRecord, steps: Sequence[StepRecord], exports_dir: Path) -> ExportPaths:

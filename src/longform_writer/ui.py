@@ -1,5 +1,6 @@
 """Gradio web UI: start new runs and browse, monitor and download past ones."""
 
+import threading
 import uuid
 from typing import TYPE_CHECKING, Any, cast
 
@@ -9,6 +10,7 @@ from pydantic import ValidationError
 from longform_writer.config import GenerationSettings
 from longform_writer.domain import ACTIVE_STATUSES, RESUMABLE_STATUSES, NewRun
 from longform_writer.export import (
+    delete_exports,
     models_used,
     planning_markdown,
     story_markdown,
@@ -47,6 +49,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     model_choices = list(config.models)
     genre_names = list(workspace.genres)
     gen = config.generation
+    # export files are served by URL, so writing and deleting them must not interleave
+    exports_lock = threading.Lock()
 
     with gr.Blocks(title="Longform Writer") as app:
         selected_run = gr.State(None)
@@ -212,7 +216,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         # --- Library ---
 
-        def render(run_id: str | None, previous: str) -> list[Any]:
+        def render(run_id: str | None, previous: str | None) -> list[Any]:
+            """Refresh the library; `previous=None` forces it, else unchanged views are skipped."""
             runs = repo.list_runs()
             run = next((r for r in runs if r.id == run_id), None)
             current = _fingerprint(runs, run)
@@ -223,17 +228,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 "data": [_run_row(r) for r in runs],
             }
             ids = [r.id for r in runs]
+            hidden = [
+                current,
+                table,
+                ids,
+                gr.Column(visible=False),
+                *[gr.update()] * (len(view_outputs) - 4),
+            ]
             if run is None:
-                return [
-                    current,
-                    table,
-                    ids,
-                    gr.Column(visible=False),
-                    *[gr.update()] * (len(view_outputs) - 4),
-                ]
+                return hidden
             steps = repo.get_steps(run.id)
             has_story = any(r.step.kind == "chapter" and r.output for r in steps)
-            exports = write_exports(run, steps, config.exports_dir)
+            with exports_lock:
+                # the run may have been deleted since it was listed; don't recreate its files
+                if repo.get_run(run.id) is None:
+                    return hidden
+                exports = write_exports(run, steps, config.exports_dir)
             active = run.status in ACTIVE_STATUSES
             return [
                 current,
@@ -272,7 +282,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         ]
 
         def force_render(run_id: str | None) -> list[Any]:
-            return render(run_id, previous="")
+            return render(run_id, previous=None)
 
         generate.click(
             start_run,
@@ -317,7 +327,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def delete(run_id: str | None) -> None:
             if run_id:
                 jobs.cancel(run_id)
-                repo.delete_run(run_id)
+                with exports_lock:
+                    repo.delete_run(run_id)
+                    delete_exports(run_id, config.exports_dir)
 
         resume_btn.click(resume, inputs=selected_run).then(
             force_render, inputs=selected_run, outputs=view_outputs

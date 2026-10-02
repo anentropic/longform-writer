@@ -1,5 +1,6 @@
 """Tests for config, prompt and genre loading and cross-validation."""
 
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,8 +11,6 @@ from longform_writer.genres import load_genres
 from .conftest import MINIMAL_CONFIG, MINIMAL_PROMPTS, REPO_ROOT, write_workspace
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from longform_writer.config import Workspace
 
 
@@ -49,6 +48,16 @@ def test_relative_paths_resolve_against_config_dir(tmp_path: Path):
     assert workspace.config.database_path == tmp_path / "data" / "longform.db"
 
 
+def test_paths_are_absolute_for_a_relative_config_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    write_workspace(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    config = load_workspace(Path("config.yaml")).config
+    assert config.exports_dir.is_absolute()
+    assert config.exports_dir == tmp_path.resolve() / "data" / "exports"
+
+
 def test_missing_prompt_file_is_reported(tmp_path: Path):
     prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != "plan"}
     with pytest.raises(ConfigError, match=r"step 'plan': prompt file 'plan'.md not found"):
@@ -64,6 +73,12 @@ def test_unknown_placeholder_is_reported(tmp_path: Path):
 def test_chapter_number_only_allowed_in_chapter_prompts(tmp_path: Path):
     prompts = {**MINIMAL_PROMPTS, "plan": "Plan chapter {chapter_number}."}
     with pytest.raises(ConfigError, match=r"unknown placeholder \{chapter_number\}"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+
+def test_placeholder_nested_in_format_spec_is_checked(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Plan {story_prompt:{protagonist}}."}
+    with pytest.raises(ConfigError, match=r"unknown placeholder \{protagonist\}"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
 
 
