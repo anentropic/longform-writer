@@ -88,6 +88,7 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
                 "settings": asdict(r.step.settings),
                 "status": r.status,
                 "attempts": r.attempts,
+                "retry_reasons": r.notes,
                 "input_tokens": r.input_tokens,
                 "output_tokens": r.output_tokens,
                 "started_at": r.started_at.isoformat() if r.started_at else None,

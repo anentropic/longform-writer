@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -58,10 +58,16 @@ CREATE TABLE IF NOT EXISTS steps (
     output_tokens INTEGER,
     started_at TEXT,
     finished_at TEXT,
+    notes TEXT NOT NULL DEFAULT '[]',
     PRIMARY KEY (run_id, step_index)
 );
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
+
+# schema version -> statements upgrading the previous version to it
+_MIGRATIONS = {
+    2: ["ALTER TABLE steps ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'"],
+}
 
 _RUN_SELECT = """
 SELECT runs.*,
@@ -92,6 +98,17 @@ class Repository:
         path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
+            version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+            is_new = (
+                conn.execute(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
+                ).fetchone()[0]
+                == 0
+            )
+            if not is_new:
+                for target in range(version + 1, SCHEMA_VERSION + 1):
+                    for statement in _MIGRATIONS.get(target, []):
+                        conn.execute(statement)
             conn.executescript(_SCHEMA)
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -177,35 +194,60 @@ class Repository:
                 (status, error, now, status, now, status in _TERMINAL_STATUSES, now, run_id),
             )
 
+    def start_step(self, run_id: str, step_index: int) -> None:
+        """Record when a step first started (kept across retries and resumes)."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE steps SET started_at = COALESCE(started_at, ?)
+                WHERE run_id = ? AND step_index = ?""",
+                (now, run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def record_failed_attempt(
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        note: str,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
+    ) -> None:
+        """Count a failed attempt, its token usage, and why it failed."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE steps SET attempts = attempts + 1,
+                    input_tokens = COALESCE(input_tokens, 0) + ?,
+                    output_tokens = COALESCE(output_tokens, 0) + ?,
+                    notes = json_insert(notes, '$[#]', ?)
+                WHERE run_id = ? AND step_index = ?""",
+                (input_tokens, output_tokens, note, run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
     def complete_step(
         self,
         run_id: str,
         step_index: int,
         *,
         output: str,
-        attempts: int,
-        input_tokens: int | None,
-        output_tokens: int | None,
-        started_at: datetime,
-        finished_at: datetime,
+        input_tokens: int = 0,
+        output_tokens: int = 0,
     ) -> None:
+        """Save the successful attempt; counts and tokens add to any failed attempts."""
+        now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
-                """UPDATE steps SET status = 'done', output = ?, attempts = ?,
-                    input_tokens = ?, output_tokens = ?, started_at = ?, finished_at = ?
+                """UPDATE steps SET status = 'done', output = ?, attempts = attempts + 1,
+                    input_tokens = COALESCE(input_tokens, 0) + ?,
+                    output_tokens = COALESCE(output_tokens, 0) + ?,
+                    started_at = COALESCE(started_at, ?), finished_at = ?
                 WHERE run_id = ? AND step_index = ?""",
-                (
-                    output,
-                    attempts,
-                    input_tokens,
-                    output_tokens,
-                    _ts(started_at),
-                    _ts(finished_at),
-                    run_id,
-                    step_index,
-                ),
+                (output, input_tokens, output_tokens, now, now, run_id, step_index),
             )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(finished_at), run_id))
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def delete_run(self, run_id: str) -> None:
         with self._connect() as conn:
@@ -266,4 +308,5 @@ def _step_from_row(row: sqlite3.Row) -> StepRecord:
         output_tokens=row["output_tokens"],
         started_at=_parse_ts(row["started_at"]),
         finished_at=_parse_ts(row["finished_at"]),
+        notes=cast("list[str]", json.loads(row["notes"])),
     )

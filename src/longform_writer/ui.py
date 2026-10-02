@@ -31,7 +31,17 @@ DEFAULT_CHOICE = "(default)"
 REFRESH_SECONDS = 3
 
 RUN_HEADERS = ["Created", "Status", "Progress", "Genre", "Model(s)", "Prompt"]
-STEP_HEADERS = ["#", "Step", "Model", "Status", "Attempts", "In tokens", "Out tokens", "Seconds"]
+STEP_HEADERS = [
+    "#",
+    "Step",
+    "Model",
+    "Status",
+    "Attempts",
+    "In tokens",
+    "Out tokens",
+    "Seconds",
+    "Retry reasons",
+]
 
 _STATUS_ICONS = {
     "pending": "⏳",
@@ -394,6 +404,7 @@ def _step_row(record: StepRecord) -> list[str | int]:
         "" if record.input_tokens is None else str(record.input_tokens),
         "" if record.output_tokens is None else str(record.output_tokens),
         seconds,
+        "\n".join(record.notes),
     ]
 
 
@@ -408,7 +419,15 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         pending = next((r for r in steps if r.status == "pending"), None)
         if pending is not None:
             verb = "Working on" if run.status == "running" else "Queued, next"
-            lines.append(f"{verb}: *{pending.step.label}* ({pending.step.model_id})")
+            current = f"{verb}: *{pending.step.label}* ({pending.step.model_id})"
+            if pending.started_at and run.status == "running":
+                current += (
+                    f" · attempt {pending.attempts + 1} · "
+                    f"started {pending.started_at.astimezone():%H:%M:%S}"
+                )
+            lines.append(current)
+            if pending.notes:
+                lines.append(f"⚠️ Last retry: {pending.notes[-1]}")
     if run.error:
         lines.append(f"**Error:** `{run.error}`")
     s = run.settings

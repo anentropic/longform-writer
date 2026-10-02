@@ -4,10 +4,16 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    UserPromptPart,
+    capture_run_messages,
+)
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
 from longform_writer.domain import PlannedStep, StepKind, StepRecord, StepSettings
@@ -176,7 +182,7 @@ async def generate_run(
             if record.status == "done":
                 continue
             history = build_history(repo.get_steps(run_id), record.step.index)
-            await _run_step(repo, run_id, record.step, history, model_factory, run.settings, sleep)
+            await _run_step(repo, run_id, record, history, model_factory, run.settings, sleep)
     except asyncio.CancelledError:
         repo.set_status(run_id, "cancelled")
         raise
@@ -190,57 +196,109 @@ async def generate_run(
 async def _run_step(
     repo: Repository,
     run_id: str,
-    step: PlannedStep,
+    record: StepRecord,
     history: list[ModelMessage],
     model_factory: ModelFactory,
     settings: GenerationSettings,
     sleep: Sleep,
 ) -> None:
-    started_at = datetime.now(UTC)
+    step = record.step
+    repo.start_step(run_id, step.index)
     model = model_factory(step.model_id)
     model_settings = make_model_settings(step.settings)
-    input_tokens = output_tokens = 0
     problem = "no attempts made"
+    hit_token_limit = False
 
     for attempt in range(1, settings.content_retries + 1):
-        logger.info("Run %s step %d (%s) attempt %d", run_id, step.index, step.label, attempt)
-        try:
-            result = await _call_with_http_retries(
-                lambda: writer_agent.run(
-                    step.prompt,
-                    model=model,
-                    message_history=history,
-                    model_settings=model_settings,
-                ),
-                settings,
-                sleep,
-            )
-        except UnexpectedModelBehavior as e:
-            problem = f"unexpected model behaviour: {e}"
-            continue
-        usage = result.usage
-        input_tokens += usage.input_tokens
-        output_tokens += usage.output_tokens
-        output = clean_output(result.output)
-        if len(output) >= step.settings.min_response_chars:
-            repo.complete_step(
-                run_id,
-                step.index,
-                output=output,
-                attempts=attempt,
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                started_at=started_at,
-                finished_at=datetime.now(UTC),
-            )
-            return
-        problem = (
-            f"response too short ({len(output)} chars, "
-            f"need at least {step.settings.min_response_chars})"
+        number = record.attempts + attempt  # attempts from earlier resumes count too
+        logger.info("Run %s step %d (%s) attempt %d", run_id, step.index, step.label, number)
+        result: AgentRunResult[str] | None = None
+        with capture_run_messages() as messages:
+            try:
+                result = await _call_with_http_retries(
+                    lambda: writer_agent.run(
+                        step.prompt,
+                        model=model,
+                        message_history=history,
+                        model_settings=model_settings,
+                    ),
+                    settings,
+                    sleep,
+                )
+            except UnexpectedModelBehavior as e:
+                problem, limit = _describe_model_failure(e, step)
+                hit_token_limit |= limit
+        # failed attempts cost tokens too (often all reasoning), so count every response
+        input_tokens, output_tokens = _usage(messages)
+
+        if result is not None:
+            output = clean_output(result.output)
+            if result.response.finish_reason == "length":
+                problem = (
+                    f"cut off at max_tokens ({step.settings.max_tokens} tokens) "
+                    f"after {len(output)} chars of text"
+                )
+                hit_token_limit = True
+            elif len(output) < step.settings.min_response_chars:
+                problem = (
+                    f"response too short ({len(output)} chars, "
+                    f"need at least {step.settings.min_response_chars})"
+                )
+            else:
+                repo.complete_step(
+                    run_id,
+                    step.index,
+                    output=output,
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                )
+                return
+
+        logger.warning(
+            "Run %s step %d (%s) attempt %d failed: %s",
+            run_id,
+            step.index,
+            step.label,
+            number,
+            problem,
         )
+        repo.record_failed_attempt(
+            run_id,
+            step.index,
+            note=f"attempt {number}: {problem}",
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+        )
+
+    hint = (
+        f". Reasoning tokens count towards max_tokens: raise max_tokens, or lower the "
+        f"reasoning effort for {step.model_id} in config.yaml"
+        if hit_token_limit
+        else ""
+    )
     raise StepFailedError(
         f"Step {step.index} ({step.label}) failed after {settings.content_retries} attempts: "
-        f"{problem}"
+        f"{problem}{hint}"
+    )
+
+
+def _describe_model_failure(error: UnexpectedModelBehavior, step: PlannedStep) -> tuple[str, bool]:
+    """Summarise a failed model call; the flag says whether it ran out of tokens."""
+    if "token limit" in error.message.lower():
+        return (
+            f"no text: max_tokens ({step.settings.max_tokens}) used up before any text "
+            "was written (likely all reasoning)",
+            True,
+        )
+    return f"unexpected model behaviour: {error.message}", False
+
+
+def _usage(messages: Sequence[ModelMessage]) -> tuple[int, int]:
+    # replayed history responses carry zero usage, so summing everything is safe
+    responses = [m for m in messages if isinstance(m, ModelResponse)]
+    return (
+        sum(r.usage.input_tokens for r in responses),
+        sum(r.usage.output_tokens for r in responses),
     )
 
 

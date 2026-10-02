@@ -4,7 +4,14 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
-from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart
+from pydantic_ai import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    RequestUsage,
+    TextPart,
+    ThinkingPart,
+)
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -90,7 +97,7 @@ class TestPlanSteps:
         brainstorm, plan, *_ = make_steps(workspace)
         assert brainstorm.settings.temperature == 0.7
         assert plan.settings.temperature == 0.3
-        assert plan.settings.max_tokens == 4000
+        assert plan.settings.max_tokens == 8000
         assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
         assert brainstorm.settings.extras == {}
 
@@ -200,6 +207,72 @@ class TestGenerateRun:
 
         brainstorm = repo.get_steps(run_id)[0]
         assert (brainstorm.output, brainstorm.attempts) == ("A proper response.", 3)
+        assert brainstorm.notes == [
+            "attempt 1: response too short (2 chars, need at least 5)",
+            "attempt 2: response too short (4 chars, need at least 5)",
+        ]
+
+    async def test_truncated_responses_are_retried(self, repo: Repository, workspace: Workspace):
+        truncate = [True]
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            prompt = last_prompt(messages)
+            if prompt.startswith("Genre") and truncate:
+                truncate.pop()
+                return ModelResponse(
+                    parts=[TextPart("A long plan that stops mid")],
+                    finish_reason="length",
+                    usage=RequestUsage(input_tokens=100, output_tokens=4000),
+                )
+            return ModelResponse(
+                parts=[TextPart(prompt)], usage=RequestUsage(input_tokens=100, output_tokens=50)
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert brainstorm.output is not None and brainstorm.output.startswith("Genre")
+        assert brainstorm.attempts == 2
+        assert brainstorm.notes == [
+            "attempt 1: cut off at max_tokens (8000 tokens) after 26 chars of text"
+        ]
+        # the failed attempt's tokens are counted, not just the successful one's
+        assert (brainstorm.input_tokens, brainstorm.output_tokens) == (200, 4050)
+
+    async def test_reasoning_only_responses_fail_with_hint(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(
+                parts=[ThinkingPart("Let me think about this at great length...")],
+                finish_reason="length",
+                usage=RequestUsage(input_tokens=100, output_tokens=4000),
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(all_reasoning))
+
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed"
+        assert run.error is not None
+        assert "no text: max_tokens (8000) used up before any text" in run.error
+        assert "lower the reasoning effort for run/model in config.yaml" in run.error
+        brainstorm = repo.get_steps(run_id)[0]
+        assert (brainstorm.attempts, brainstorm.output_tokens) == (3, 12000)
+        assert len(brainstorm.notes) == 3
+
+    async def test_attempt_numbers_continue_across_resumes(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        tiny = FakeLLM(reply=lambda _m, p: "x" if p.startswith("Genre") else p)
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, tiny)
+        await generate_run(run_id, repo, fake_llm)
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert brainstorm.attempts == 4
+        assert brainstorm.notes[-1].startswith("attempt 3: ")
 
     async def test_fails_when_retries_exhausted(self, repo: Repository, workspace: Workspace):
         llm = FakeLLM(reply=lambda _m, p: "tiny" if p.startswith("Make") else p)
