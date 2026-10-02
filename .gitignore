@@ -228,3 +228,8 @@ __marimo__/
 .claude/
 .opencode/
 .agents/
+
+.env
+
+# App data (SQLite DB, exports)
+data/
