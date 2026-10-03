@@ -16,21 +16,25 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Finalise, PlannedStep, StepRecord
+from longform_writer.domain import Finalise, NewRun, PlannedStep, StepRecord
 from longform_writer.pipeline import (
     StepFailedError,
     build_history,
     clean_output,
     generate_run,
     parse_finalise,
+    plan_completion,
 )
 
 from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
+    TITLE_CONFIG,
+    TITLE_PROMPTS,
     TITLE_REPLY,
     FakeLLM,
     create_run,
+    finish_run,
     last_prompt,
     make_steps,
     title_llm,
@@ -461,3 +465,72 @@ class TestTitleStep:
         assert title_step.notes == ["attempt 1: reply is missing `Synopsis:`, `Author's notes:`"]
         run = repo.get_run(run_id)
         assert run is not None and run.title == "The Last Witness"
+
+
+class TestPlanCompletion:
+    def completion(
+        self, repo: Repository, workspace: Workspace, run_id: str = "run1"
+    ) -> tuple[int, list[PlannedStep]]:
+        run = repo.get_run(run_id)
+        assert run is not None
+        return plan_completion(workspace, run, repo.get_steps(run_id))
+
+    def test_adds_trailing_steps_with_the_runs_own_values(
+        self, repo: Repository, workspace: Workspace, title_workspace: Workspace
+    ):
+        # created before the pipeline had a title step, with its own edited guidance
+        repo.create_run(
+            NewRun(
+                id="run1",
+                default_model="run/model",
+                genre_name="Gone",  # no longer in genres.yaml
+                genre_guidance={"title": "Make it punchy."},
+                story_prompt="A prompt.",
+                settings=workspace.config.generation,
+            ),
+            make_steps(workspace),
+        )
+        finish_run(repo)
+
+        start, added = self.completion(repo, title_workspace)
+        assert start == 6
+        assert [(s.index, s.name, s.kind, s.model_id) for s in added] == [
+            (6, "title", "title", "run/model")
+        ]
+        assert added[0].prompt == "Title it.\n\nGenre guidance (Gone):\nMake it punchy."
+
+    def test_redoes_a_title_step_without_synopsis_or_notes(
+        self, repo: Repository, title_workspace: Workspace
+    ):
+        create_run(repo, title_workspace)
+        finish_run(repo)
+        start, added = self.completion(repo, title_workspace)
+        assert (start, [(s.index, s.name) for s in added]) == (6, [(6, "title")])
+
+    def test_nothing_to_add_to_a_finalised_run(self, repo: Repository, title_workspace: Workspace):
+        create_run(repo, title_workspace)
+        repo.complete_step("run1", 6, output=TITLE_REPLY, finalise=EXPECTED_FINALISE)
+        finish_run(repo)
+        assert self.completion(repo, title_workspace) == (7, [])
+
+    def test_unfinished_run_with_nothing_missing(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace)
+        assert self.completion(repo, workspace) == (6, [])
+
+    def test_ignores_steps_added_before_the_runs_last_one(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        create_run(repo, workspace)
+        finish_run(repo)
+        config = TITLE_CONFIG.replace("  chapters:\n", "  outline:\n  chapters:\n")
+        prompts = {**TITLE_PROMPTS, "outline": "Outline it."}
+        later = load_workspace(write_workspace(tmp_path / "later", config=config, prompts=prompts))
+        _start, added = self.completion(repo, later)
+        assert [s.name for s in added] == ["title"]
+
+    def test_keeps_a_title_step_the_pipeline_no_longer_has(
+        self, repo: Repository, title_workspace: Workspace, workspace: Workspace
+    ):
+        create_run(repo, title_workspace)
+        finish_run(repo)
+        assert self.completion(repo, workspace) == (7, [])

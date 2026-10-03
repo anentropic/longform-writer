@@ -5,6 +5,8 @@ The story is finished. Now write the finishing material for it:
 - Synopsis: a summary of the story as written, including the ending. Cover the main events chapter by chapter, how each character's arc resolves, and where the characters and their world stand at the end.
 - Author's notes: notes for an author writing a follow-up. Summarise the background context, story prompt and genre guidance you were given, and the key decisions from the planning: premise, themes, tone and voice, setting and world rules, and the characters. Record what was finally settled on, not ideas that were discarded along the way.
 
+Format the synopsis and author's notes as markdown, with a blank line between paragraphs: for example a short paragraph per chapter in the synopsis, and a bold heading or bullet list per topic in the author's notes.
+
 {genre_guidance}
 
 Reply in exactly this format, with no other text:

@@ -177,29 +177,21 @@ class Repository:
                     run.settings.model_dump_json(),
                 ),
             )
-            conn.executemany(
-                """INSERT INTO steps (run_id, step_index, name, kind, label, chapter_number,
-                    prompt_name, prompt, model_id, settings_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                [
-                    (
-                        run.id,
-                        step.index,
-                        step.name,
-                        step.kind,
-                        step.label,
-                        step.chapter_number,
-                        step.prompt_name,
-                        step.prompt,
-                        step.model_id,
-                        json.dumps(asdict(step.settings)),
-                    )
-                    for step in steps
-                ],
-            )
+            _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
         assert record is not None
         return record
+
+    def replace_steps_from(
+        self, run_id: str, start_index: int, steps: Sequence[PlannedStep]
+    ) -> None:
+        """Swap the run's steps from `start_index` on for `steps` (which number from it)."""
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM steps WHERE run_id = ? AND step_index >= ?", (run_id, start_index)
+            )
+            _insert_steps(conn, run_id, steps)
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
@@ -312,6 +304,29 @@ class Repository:
                 (now, now),
             )
             return cursor.rowcount
+
+
+def _insert_steps(conn: sqlite3.Connection, run_id: str, steps: Sequence[PlannedStep]) -> None:
+    conn.executemany(
+        """INSERT INTO steps (run_id, step_index, name, kind, label, chapter_number,
+            prompt_name, prompt, model_id, settings_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                run_id,
+                step.index,
+                step.name,
+                step.kind,
+                step.label,
+                step.chapter_number,
+                step.prompt_name,
+                step.prompt,
+                step.model_id,
+                json.dumps(asdict(step.settings)),
+            )
+            for step in steps
+        ],
+    )
 
 
 def _save_finalise(conn: sqlite3.Connection, run_id: str, finalise: Finalise) -> None:

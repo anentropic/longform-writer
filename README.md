@@ -33,7 +33,9 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
 - **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
 
-Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Resume** it. Resuming continues from the first unfinished step.
+Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Complete** it, which continues from the first unfinished step.
+
+**Complete** also brings older runs up to the current pipeline. If you've added steps to the end of the pipeline since a run was created, Complete adds them to the run and runs them, with the story so far as context. A Finalise step written before synopses and author's notes existed is also redone. The button names what it will add, e.g. *Complete (+ Finalise)*. Added steps use the run's own settings, genre guidance and background. Only steps after the run's last one can be added: a step inserted earlier in the pipeline can't be fitted into a conversation that has already moved past it.
 
 ## How generation works
 
@@ -49,7 +51,7 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 | Chapters | `chapter_first.md`, `chapter.md`, `chapter_last.md` | One turn per chapter |
 | Finalise | `title.md` | A title, a tweet-length teaser, a synopsis, and author's notes summarising the inputs and planning decisions |
 
-When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs or resumes.
+When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs, except for the steps that **Complete** adds.
 
 Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retried (up to `content_retries` times) when the response:
 
