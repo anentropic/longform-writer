@@ -1151,40 +1151,51 @@ _DIFF_CONTEXT = 150
 
 def edit_diff_html(text: str, edit: StepEdit) -> str:
     """
-    An edit as a word-level diff, with a little of the chapter around it for context.
+    An edit as separate before and after passages, with a little of the chapter around both.
 
-    Deletions are `<del class="diff-del">`, insertions `<ins class="diff-ins">`, and the
-    context `<span class="diff-context">` (styled in CSS); everything is escaped.
+    Words the edit removes are highlighted in the before (`<del class="diff-del">`), words it
+    adds in the after (`<ins class="diff-ins">`); a cut shows `[cut]` in the after. Context
+    is `<span class="diff-context">` (styled in style.css); everything is escaped.
     """
     start = text.find(edit.find)
-    before = after = ""
+    lead = trail = ""
     if start >= 0:
         end = start + len(edit.find)
-        before = text[max(0, start - _DIFF_CONTEXT) : start]
+        lead = text[max(0, start - _DIFF_CONTEXT) : start]
         if start > _DIFF_CONTEXT:
-            before = "…" + before.split(" ", 1)[-1]
-        after = text[end : end + _DIFF_CONTEXT]
+            lead = "…" + lead.split(" ", 1)[-1]
+        trail = text[end : end + _DIFF_CONTEXT]
         if end + _DIFF_CONTEXT < len(text):
-            after = after.rsplit(" ", 1)[0] + "…"
+            trail = trail.rsplit(" ", 1)[0] + "…"
     old, new = _TOKENS.findall(edit.find), _TOKENS.findall(edit.replace)
-    parts: list[str] = []
+    before: list[str] = []
+    after: list[str] = []
     matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
         if op == "equal":
-            parts.append(html.escape("".join(old[i1:i2])))
+            same = html.escape("".join(old[i1:i2]))
+            before.append(same)
+            after.append(same)
             continue
         if i2 > i1:
-            parts.append(f'<del class="diff-del">{html.escape("".join(old[i1:i2]))}</del>')
+            before.append(f'<del class="diff-del">{html.escape("".join(old[i1:i2]))}</del>')
         if j2 > j1:
-            parts.append(f'<ins class="diff-ins">{html.escape("".join(new[j1:j2]))}</ins>')
-    context = '<span class="diff-context">{}</span>'
-    return (
-        '<div class="diff">'
-        + (context.format(html.escape(before)) if before else "")
-        + "".join(parts)
-        + (context.format(html.escape(after)) if after else "")
-        + "</div>"
-    )
+            after.append(f'<ins class="diff-ins">{html.escape("".join(new[j1:j2]))}</ins>')
+    if not edit.replace:
+        after.append('<span class="diff-cut">[cut]</span>')
+    context = (_context_html(lead), _context_html(trail))
+
+    def side(label: str, body: list[str]) -> str:
+        return (
+            f'<div class="diff-side"><div class="diff-label">{label}</div>'
+            f'<div class="diff">{context[0]}{"".join(body)}{context[1]}</div></div>'
+        )
+
+    return f'<div class="diff-pair">{side("Before", before)}{side("After", after)}</div>'
+
+
+def _context_html(text: str) -> str:
+    return f'<span class="diff-context">{html.escape(text)}</span>' if text else ""
 
 
 def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:

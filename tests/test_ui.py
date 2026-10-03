@@ -846,23 +846,34 @@ class TestRevise:
 class TestEditDiffHtml:
     TEXT = "It was late. She let out a breath she didn't know she was holding. The hall was dark."
 
-    def test_marks_changed_words_with_context(self):
+    def test_before_and_after_with_their_changes_marked(self):
         edit = StepEdit(
             "She let out a breath she didn't know she was holding.", "She breathed.", ""
         )
+        lead = '<span class="diff-context">It was late. </span>'
+        trail = '<span class="diff-context"> The hall was dark.</span>'
         assert edit_diff_html(self.TEXT, edit) == (
-            '<div class="diff"><span class="diff-context">It was late. </span>She '
-            '<del class="diff-del">let out a breath she didn&#x27;t know she was holding.</del>'
-            '<ins class="diff-ins">breathed.</ins>'
-            '<span class="diff-context"> The hall was dark.</span></div>'
+            '<div class="diff-pair">'
+            '<div class="diff-side"><div class="diff-label">Before</div><div class="diff">'
+            f'{lead}She <del class="diff-del">let out a breath she didn&#x27;t know she was '
+            f"holding.</del>{trail}</div></div>"
+            '<div class="diff-side"><div class="diff-label">After</div><div class="diff">'
+            f'{lead}She <ins class="diff-ins">breathed.</ins>{trail}</div></div>'
+            "</div>"
         )
+
+    def test_a_cut_is_marked_in_the_after(self):
+        html = edit_diff_html(self.TEXT, StepEdit(" The hall was dark.", "", ""))
+        before, after = html.split('<div class="diff-label">After</div>')
+        assert '<del class="diff-del"> The hall was dark.</del>' in before
+        assert '<span class="diff-cut">[cut]</span>' in after and "hall" not in after
 
     def test_escapes_html_and_trims_long_context(self):
         text = "word " * 100 + "<b>bold</b>" + " word" * 100
         html = edit_diff_html(text, StepEdit("<b>bold</b>", "<i>it</i>", ""))
         assert "<b>" not in html and "&lt;b&gt;" in html and "&lt;i&gt;it" in html
-        assert html.count("…") == 2
-        assert html.index('<span class="diff-context">…word') >= 0
+        assert html.count("…") == 4  # both ends of both passages
+        assert '<span class="diff-context">…word' in html
 
 
 def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, workspace: Workspace):
@@ -901,7 +912,8 @@ class TestPastRounds:
             page, reopen, restore = view_round("run1", 1)
             # shown against the text it was proposed for, with what became of it
             assert "Tense. · ✖️ rejected" in page
-            assert '<del class="diff-del">Write</del><ins class="diff-ins">Wrote</ins>' in page
+            assert '<del class="diff-del">Write</del>' in page
+            assert '<ins class="diff-ins">Wrote</ins>' in page
             assert (reopen.interactive, restore.interactive) == (True, False)
             _page, reopen, restore = view_round("run1", 2)
             assert (reopen.interactive, restore.interactive) == (False, True)
