@@ -1,0 +1,68 @@
+"""Prompt templates: one `<name>.md` file per prompt, filled with `str.format` placeholders."""
+
+import re
+from string import Formatter
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+GUIDANCE_SLOT = "{genre_guidance}"
+
+COMMON_PLACEHOLDERS = frozenset(
+    {"story_prompt", "genre_name", "genre_guidance", "n_chapters", "words_per_chapter"}
+)
+CHAPTER_PLACEHOLDERS = COMMON_PLACEHOLDERS | {"chapter_number"}
+
+_EXCESS_BLANK_LINES = re.compile(r"\n{3,}")
+
+
+def load_prompts(prompts_dir: Path) -> dict[str, str]:
+    if not prompts_dir.is_dir():
+        raise FileNotFoundError(f"Prompts directory not found: {prompts_dir}")
+    return {path.stem: path.read_text() for path in sorted(prompts_dir.glob("*.md"))}
+
+
+def validate_template(template: str, *, chapter: bool) -> list[str]:
+    """Return a list of problems with the template's placeholders (empty if valid)."""
+    allowed = CHAPTER_PLACEHOLDERS if chapter else COMMON_PLACEHOLDERS
+    try:
+        fields = _field_names(template)
+    except ValueError as e:
+        return [f"malformed placeholder ({e}); write literal braces as {{{{ and }}}}"]
+    return [
+        f"unknown placeholder {{{name}}} (allowed: {', '.join(sorted(allowed))})"
+        for name in dict.fromkeys(fields)
+        if name not in allowed
+    ]
+
+
+def _field_names(template: str) -> list[str]:
+    """All replacement field names, including ones nested in format specs like `{a:{b}}`."""
+    names: list[str] = []
+    for _, name, spec, _ in Formatter().parse(template):
+        if name is not None:
+            names.append(name)
+        if spec:
+            names.extend(_field_names(spec))
+    return names
+
+
+def has_guidance_slot(template: str) -> bool:
+    """Whether the template really fills {genre_guidance} (an escaped `{{...}}` doesn't)."""
+    try:
+        return "genre_guidance" in _field_names(template)
+    except ValueError:
+        return False  # malformed; validate_template reports it
+
+
+def guidance_block(genre_name: str, guidance: str | None) -> str:
+    if not guidance or not guidance.strip():
+        return ""
+    return f"Genre guidance ({genre_name}):\n{guidance.strip()}"
+
+
+def render_prompt(template: str, **values: object) -> str:
+    """Fill placeholders, collapsing blank lines left behind by empty slots."""
+    text = template.format(**values)
+    return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
