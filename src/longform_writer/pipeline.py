@@ -441,7 +441,7 @@ async def _process_step(
 
     steps, record = current()
     repo.start_step(run.id, index)
-    if not record.versions:
+    if not record.versions or record.rewrite:
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
     if (

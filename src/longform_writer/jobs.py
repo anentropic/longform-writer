@@ -29,8 +29,9 @@ class JobManager:
         self._semaphore = asyncio.Semaphore(max_concurrent)
         self._futures: dict[str, concurrent.futures.Future[None]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
-        # runs whose job is revision work, which mustn't change the run's status
-        self._revisions: set[str] = set()
+        # runs whose job is revision work (which mustn't change the run's status), with the
+        # cleanup to run if it's cancelled
+        self._revisions: dict[str, Callable[[], None]] = {}
         self._lock = threading.Lock()
         self._shutting_down = False
         self._thread = threading.Thread(
@@ -40,30 +41,41 @@ class JobManager:
 
     def submit(self, run_id: str) -> None:
         """Start (or resume) a run; completed steps are skipped."""
-        self._start(
-            run_id,
-            lambda: generate_run(run_id, self._repo, self._model_factory),
-            set_status=True,
-        )
+        self._start(run_id, lambda: generate_run(run_id, self._repo, self._model_factory))
 
-    def submit_revision(self, run_id: str, work: Callable[[ModelFactory], Awaitable[None]]) -> bool:
+    def submit_revision(
+        self,
+        run_id: str,
+        work: Callable[[ModelFactory], Awaitable[None]],
+        *,
+        on_cancel: Callable[[], None],
+    ) -> bool:
         """
         Run revision work on a finished run (given the model factory), leaving its status alone.
 
-        Returns False if the run already has a job, in which case nothing is started.
+        `on_cancel` runs if the job is cancelled, even before the work starts (the work may
+        also have cleaned up after itself by then, so it should be idempotent). Returns False
+        if the run already has a job, in which case nothing is started.
         """
-        return self._start(run_id, lambda: work(self._model_factory), set_status=False)
+        return self._start(run_id, lambda: work(self._model_factory), on_cancel=on_cancel)
 
-    def _start(self, run_id: str, work: Callable[[], Awaitable[None]], *, set_status: bool) -> bool:
+    def _start(
+        self,
+        run_id: str,
+        work: Callable[[], Awaitable[None]],
+        *,
+        on_cancel: Callable[[], None] | None = None,
+    ) -> bool:
+        """Start a job: a run's (which tracks it in the run's status), or revision work."""
         with self._lock:
             if self._is_active(run_id):
                 return False
-            if set_status:
+            if on_cancel is None:
                 self._repo.set_status(run_id, "pending")
             else:
-                self._revisions.add(run_id)
+                self._revisions[run_id] = on_cancel
             future = asyncio.run_coroutine_threadsafe(
-                self._execute(run_id, work, set_status=set_status), self._loop
+                self._execute(run_id, work, on_cancel), self._loop
             )
             self._futures[run_id] = future
         future.add_done_callback(lambda _: self._forget(run_id, future))
@@ -73,14 +85,17 @@ class JobManager:
         with self._lock:
             task = self._tasks.get(run_id)
             future = self._futures.get(run_id)
+            # read before cancelling: cancelling the future forgets the job synchronously
+            on_cancel = self._revisions.get(run_id)
         if task is not None:
             # cancel the task itself so its cleanup runs before the job counts as done
             self._loop.call_soon_threadsafe(task.cancel)
             return True
         if future is not None and future.cancel():
-            # never started, so the pipeline never got the chance to record this (a revision
-            # round left working is failed at the next startup)
-            if run_id not in self._revisions:
+            # never started, so the job never got the chance to record this
+            if on_cancel is not None:
+                on_cancel()
+            else:
                 self._repo.set_status(run_id, self._stopped_status())
             return True
         return False
@@ -121,10 +136,10 @@ class JobManager:
         with self._lock:
             if self._futures.get(run_id) is future:
                 del self._futures[run_id]
-                self._revisions.discard(run_id)
+                self._revisions.pop(run_id, None)
 
     async def _execute(
-        self, run_id: str, work: Callable[[], Awaitable[None]], *, set_status: bool
+        self, run_id: str, work: Callable[[], Awaitable[None]], on_cancel: Callable[[], None] | None
     ) -> None:
         task = asyncio.current_task()
         assert task is not None
@@ -135,7 +150,9 @@ class JobManager:
                 await work()
         except asyncio.CancelledError:
             # also covers cancellation while still queued on the semaphore
-            if set_status:
+            if on_cancel is not None:
+                on_cancel()
+            else:
                 self._repo.set_status(run_id, self._stopped_status())
             raise
         except Exception:

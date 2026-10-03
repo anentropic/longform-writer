@@ -21,7 +21,9 @@ Private Python application (not a published library). Docs live in README.md onl
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive
-  run, pauses the run as `awaiting_review` with the step in `review`
+  run, pauses the run as `awaiting_review` with the step in `review`. `repo.reopen_step` sets a
+  done step's `rewrite` flag so it's written again in place (Redo Finalise), keeping its
+  versions and the steps after it
 - `build_history` replays a revised step as its accepted output plus a feedback note
   (`FEEDBACK_NOTE`/`FEEDBACK_ACK`), not its drafts
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits

@@ -1,5 +1,6 @@
 """Smoke tests for the Gradio UI."""
 
+import asyncio
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -7,12 +8,20 @@ from typing import TYPE_CHECKING, Any, cast
 import gradio as gr
 import gradio.themes as gr_themes
 import pytest
+from pydantic_ai import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import Finalise, NewRun, StepEdit
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
-from longform_writer.ui import _guidance_slots, build_app, edit_diff_html, resolve_theme
+from longform_writer.ui import (
+    _fingerprint,
+    _guidance_slots,
+    build_app,
+    edit_diff_html,
+    resolve_theme,
+)
 
 from .conftest import (
     MINIMAL_PROMPTS,
@@ -685,7 +694,9 @@ class TestRevise:
             same = revise_tab(handler(app, "force_render")("run1", "run1:1"))
             assert same["key"] == gr.update() and same["ticks"] == gr.update()
 
-            handler(app, "apply_ticked")("run1", [2])
+            with pytest.raises(gr.Error, match="out of date"):
+                handler(app, "apply_ticked")("run1", "run1:0", [1, 2])  # an older round's cards
+            handler(app, "apply_ticked")("run1", "run1:1", [2])
             view = revise_tab(handler(app, "force_render")("run1", "run1:1"))
             assert (view["key"], view["ticks"]) == (None, [])
             assert "[run/model] Penned chapter 2." in view["story"]
@@ -746,7 +757,7 @@ class TestRevise:
             assert view["ticks"] == [1, 2, 3]
             assert view["chat"][0]["content"].startswith("Editor pass (ed/model)")
 
-            handler(app, "reject_all")("run1")
+            handler(app, "reject_all")("run1", "run1:1")
             (current,) = repo.get_rounds("run1")
             assert [e.status for e in current.edits] == ["rejected"] * 3
             assert "CHAPTER" not in revise_tab(handler(app, "force_render")("run1"))["story"]
@@ -760,7 +771,7 @@ class TestRevise:
         try:
             handler(app, "send_revision")("run1", "rev/model", "Past tense.")
             jobs.wait("run1", timeout=10)
-            handler(app, "apply_ticked")("run1", [1, 2])
+            handler(app, "apply_ticked")("run1", "run1:1", [1, 2])
             view = revise_tab(handler(app, "force_render")("run1"))
             assert view["redo"].visible
             assert "**Redo Finalise** updates the title" in view["note"]
@@ -774,6 +785,44 @@ class TestRevise:
             # the second Finalise replayed the edited chapters
             assert "Wrote chapter 1." in str(titles[-1])
             assert not revise_tab(handler(app, "force_render")("run1"))["redo"].visible
+            # rewritten in place: the first Finalise is still in its history
+            title = repo.get_steps("run1")[-1]
+            assert (len(title.versions), title.attempts, title.rewrite) == (2, 2, False)
+        finally:
+            jobs.shutdown()
+
+    def test_a_running_revision_can_be_cancelled(self, repo: Repository, workspace: Workspace):
+        started = threading.Event()
+
+        def factory(model_id: str) -> FunctionModel:
+            async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+                if info.output_tools:  # the Revise chat: hang until cancelled
+                    started.set()
+                    await asyncio.Event().wait()
+                return ModelResponse(parts=[TextPart(last_prompt(messages))])
+
+            return FunctionModel(respond, model_name=model_id)
+
+        jobs = JobManager(repo, factory, max_concurrent=1)
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        try:
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.")
+            assert started.wait(timeout=10)
+            values = handler(app, "force_render")("run1")
+            cancel, delete = values[6], values[7]
+            assert cancel.visible and not delete.visible
+
+            handler(app, "cancel")("run1")
+            jobs.wait("run1", timeout=10)
+            (current,) = repo.get_rounds("run1")
+            assert (current.status, current.error) == ("failed", "cancelled")
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "completed"
+            values = handler(app, "force_render")("run1")
+            assert not values[6].visible and values[7].visible
         finally:
             jobs.shutdown()
 
@@ -814,3 +863,10 @@ class TestEditDiffHtml:
         assert "<b>" not in html and "&lt;b&gt;" in html and "&lt;i&gt;it" in html
         assert html.count("…") == 2
         assert html.index('<span class="diff-context">…word') >= 0
+
+
+def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, workspace: Workspace):
+    # a revision job leaves the run's status and rows alone, but the view still changes
+    create_run(repo, workspace)
+    runs = repo.list_runs()
+    assert _fingerprint(runs, runs[0], active=True) != _fingerprint(runs, runs[0], active=False)

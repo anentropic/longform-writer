@@ -42,7 +42,7 @@ from longform_writer.revise import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Awaitable, Callable, Sequence
 
     from longform_writer.config import PipelineStep, Workspace
     from longform_writer.db import Repository
@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         StepRecord,
     )
     from longform_writer.jobs import JobManager
+    from longform_writer.llm import ModelFactory
 
 DEFAULT_CHOICE = "(default)"
 REFRESH_SECONDS = 3
@@ -496,7 +497,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             runs = repo.list_runs()
             run = next((r for r in runs if r.id == run_id), None)
-            current = _fingerprint(runs, run)
+            current = _fingerprint(runs, run, active=run is not None and jobs.is_active(run.id))
             if current == previous:
                 return [gr.update()] * len(view_outputs)
             table = {
@@ -523,7 +524,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if repo.get_run(run.id) is None:
                     return hidden
                 exports = write_exports(run, steps, config.exports_dir, rounds)
-            active = run.status in ACTIVE_STATUSES
+            # revision jobs leave a run `completed`, but can be cancelled all the same
+            active = run.status in ACTIVE_STATUSES or jobs.is_active(run.id)
             waiting = run.status == "awaiting_review"
             start, added = plan_completion(workspace, run, steps)
             unfinished = any(r.status != "done" for r in steps)
@@ -782,6 +784,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error("Revising is for finished stories, while nothing is running")
             return run
 
+        def submit_round(
+            run_id: str, number: int, work: Callable[[ModelFactory], Awaitable[None]]
+        ) -> None:
+            jobs.submit_revision(
+                run_id,
+                work,
+                on_cancel=lambda: repo.fail_round_if_working(run_id, number, error="cancelled"),
+            )
+
         def no_open_round(run: RunRecord) -> None:
             if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
                 raise gr.Error("Decide on the proposed edits first")
@@ -799,8 +810,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     (model_id or "").strip() or run.default_model,
                     request=message.strip(),
                 )
-                jobs.submit_revision(
-                    run.id, lambda factory: revise_story(repo, workspace, run.id, number, factory)
+                submit_round(
+                    run.id, number, lambda f: revise_story(repo, workspace, run.id, number, f)
                 )
             return ""
 
@@ -811,26 +822,29 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 no_open_round(run)
                 chosen = (model_id or "").strip() or _editor_pass_model(run, config.editor.model)
                 number = repo.start_round(run.id, "editor", chosen)
-                jobs.submit_revision(
-                    run.id, lambda factory: editor_pass(repo, workspace, run.id, number, factory)
+                submit_round(
+                    run.id, number, lambda f: editor_pass(repo, workspace, run.id, number, f)
                 )
 
-        def decide(run_id: str | None, numbers: list[int] | None) -> None:
+        def decide(run_id: str | None, key: str | None, numbers: list[int] | None) -> None:
+            """Decide on the edits of round `key` (the one whose cards are showing)."""
             with review_lock:
                 run = finished_run(run_id)
                 ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
                 if ready is None:
                     raise gr.Error("No edits are waiting for a decision")
+                if key != f"{run.id}:{ready.round}":
+                    raise gr.Error("These edits are out of date: refresh to see the current ones")
                 outcome = apply_decisions(repo, run.id, ready.round, set(numbers or []))
             counts = {s: sum(1 for v in outcome.values() if v == s) for s in set(outcome.values())}
             gr.Info(", ".join(f"{n} {status}" for status, n in sorted(counts.items())))
 
-        def apply_ticked(run_id: str | None, numbers: list[int] | None) -> None:
+        def apply_ticked(run_id: str | None, key: str | None, numbers: list[int] | None) -> None:
             """Apply the ticked proposed edits and reject the rest."""
-            decide(run_id, numbers)
+            decide(run_id, key, numbers)
 
-        def reject_all(run_id: str | None) -> None:
-            decide(run_id, [])
+        def reject_all(run_id: str | None, key: str | None) -> None:
+            decide(run_id, key, [])
 
         def redo_finalise(run_id: str | None) -> None:
             """Rerun the title step, replaying the story as it is now."""
@@ -839,7 +853,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
                 if title is None:
                     raise gr.Error("This run has no Finalise step")
-                repo.replace_steps_from(run.id, title.step.index, [title.step])
+                repo.reopen_step(run.id, title.step.index)
                 jobs.submit(run.id)
 
         def revise_models(run_id: str | None) -> tuple[Any, Any]:
@@ -882,10 +896,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        apply_btn.click(apply_ticked, inputs=[selected_run, ticked]).success(
+        apply_btn.click(apply_ticked, inputs=[selected_run, proposal_key, ticked]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        reject_btn.click(reject_all, inputs=selected_run).success(
+        reject_btn.click(reject_all, inputs=[selected_run, proposal_key]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         redo_finalise_btn.click(redo_finalise, inputs=selected_run).success(
@@ -937,10 +951,11 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
     return list(slots.items())
 
 
-def _fingerprint(runs: list[RunRecord], selected: RunRecord | None) -> str:
+def _fingerprint(runs: list[RunRecord], selected: RunRecord | None, *, active: bool) -> str:
+    """Changes whenever the library view would; `active`: the selected run has a job."""
     parts = [f"{r.id}:{r.status}:{r.steps_done}:{r.title}" for r in runs]
     if selected is not None:
-        parts.append(f"selected={selected.id}:{selected.updated_at.isoformat()}")
+        parts.append(f"selected={selected.id}:{selected.updated_at.isoformat()}:{active}")
     return "|".join(parts)
 
 
