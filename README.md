@@ -10,7 +10,8 @@ Requires [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync --dev
-prek install  # git hooks (uv tool install prek)
+uv tool install prek   # pre-commit runner, installed globally as in CI
+prek install           # git hooks
 cp .env.example .env   # then set OPENROUTER_API_KEY
 ```
 

@@ -8,7 +8,12 @@ import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from longform_writer.genres import Genre, load_genres
-from longform_writer.prompts import GUIDANCE_SLOT, load_prompts, validate_template
+from longform_writer.prompts import (
+    GUIDANCE_SLOT,
+    has_guidance_slot,
+    load_prompts,
+    validate_template,
+)
 
 
 class ConfigError(ValueError):
@@ -212,7 +217,7 @@ def validate_workspace(
                     f"genre {genre_name!r}: guidance for {prompt_name!r}, which is not a prompt "
                     "used by the pipeline"
                 )
-            elif GUIDANCE_SLOT not in prompts.get(prompt_name, ""):
+            elif not has_guidance_slot(prompts.get(prompt_name, "")):
                 errors.append(
                     f"genre {genre_name!r}: guidance for {prompt_name!r}, but that prompt has no "
                     f"{GUIDANCE_SLOT} slot"

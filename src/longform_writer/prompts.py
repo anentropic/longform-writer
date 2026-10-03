@@ -48,6 +48,14 @@ def _field_names(template: str) -> list[str]:
     return names
 
 
+def has_guidance_slot(template: str) -> bool:
+    """Whether the template really fills {genre_guidance} (an escaped `{{...}}` doesn't)."""
+    try:
+        return "genre_guidance" in _field_names(template)
+    except ValueError:
+        return False  # malformed; validate_template reports it
+
+
 def guidance_block(genre_name: str, guidance: str | None) -> str:
     if not guidance or not guidance.strip():
         return ""
