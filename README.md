@@ -99,7 +99,7 @@ Once edits have changed the chapters, **Redo Finalise** regenerates the title, t
 **Past rounds** lists every chat reply and editor pass, with what became of its edits. Pick one to see its edits as diffs against the text they were proposed for, each marked applied, rejected or stale. From there:
 
 - **Reopen unapplied edits** offers a round's rejected (or stale) edits again as tick cards. They're checked against the story as it is now, and any that no longer fit start unticked, with the reason.
-- **Restore to before this round** puts every chapter back to its text from just before that round was applied, undoing it and any later rounds. The restore is saved as new versions, so nothing is lost and you can still reopen or restore other rounds afterwards.
+- **Restore to before this round** puts every chapter back to its text from just before that round was applied, undoing it and any later rounds. The restore is saved as new versions, so nothing is lost and you can still reopen or restore other rounds afterwards. It refuses, changing nothing, if a chapter's text from then wasn't kept: stories revised before version history kept original text lost it.
 
 To compare editor models, run an editor pass with each and **Reject all** every time, so each model edits the same text. Then compare them in Past rounds and reopen the one you like best. Or apply one, read the story, restore, and try the next.
 

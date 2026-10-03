@@ -34,7 +34,9 @@ Private Python application (not a published library). Docs live in README.md onl
   ones as chapter versions. Rounds run via `JobManager.submit_revision`, which leaves the run's
   status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator.
   `reopen_round` offers a decided round's unapplied edits as a new round; `restore_before_round`
-  puts chapters back to their text from before a round's `applied_at` (as `restore` versions).
+  puts chapters back to their text from before a round's `applied_at` (as `restore` versions),
+  or refuses if `text_as_of` finds any chapter's text from then lost. `applied_at` is set only
+  when a round applied something.
   `apply_round`/`restore_chapters` first save a step's output as a version if it has none, so
   pre-version text is never lost
 - The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes

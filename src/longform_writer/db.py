@@ -625,10 +625,12 @@ class Repository:
                     "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
                     (output, run_id, step_index),
                 )
+            # applied_at stays unset if nothing was applied (all rejected or stale), as
+            # migration 7 leaves such rounds: there's nothing to restore from before them
             conn.execute(
                 """UPDATE revision_rounds SET status = 'done', applied_at = ?
                 WHERE run_id = ? AND round = ?""",
-                (now, run_id, round_number),
+                (now if updates else None, run_id, round_number),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
