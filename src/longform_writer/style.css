@@ -1,0 +1,21 @@
+:root {
+  --text-xxs: 11px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-md: 18px;
+  --text-lg: 22px;
+  --text-xl: 30px;
+  --text-xxl: 36px;
+}
+#story-view .prose { font-size: calc(1.5 * var(--text-md)); }
+#story-view .prose h1 { font-size: calc(1.5 * var(--text-xxl)); }
+#story-view .prose h2 { font-size: calc(1.5 * var(--text-xl)); }
+#story-view .prose h3 { font-size: calc(1.5 * var(--text-lg)); }
+#story-view .prose code { font-size: calc(1.5 * var(--text-xs)); }
+.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-md); }
+.diff-context { color: var(--body-text-color-subdued); }
+.diff-del { background: #ffd7d5; color: #82071e; text-decoration: line-through; }
+.diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; }
+.dark .diff-del { background: rgba(248, 81, 73, 0.25); color: #ffa198; }
+.dark .diff-ins { background: rgba(46, 160, 67, 0.25); color: #7ee787; }
+.virtual-row { font-size: calc(0.75 * var(--input-text-size)); }

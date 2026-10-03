@@ -5,6 +5,7 @@ import html
 import re
 import threading
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import gradio as gr
@@ -82,20 +83,8 @@ STEP_HEADERS = [
 ]
 MODE_CHOICES: list[tuple[str, RunMode]] = [("One-shot", "one-shot"), ("Interactive", "interactive")]
 
-# Gradio 6 takes custom CSS at launch(); see cli.main
-CSS = """
-#story-view .prose { font-size: calc(2 * var(--text-md)); }
-#story-view .prose h1 { font-size: calc(2 * var(--text-xxl)); }
-#story-view .prose h2 { font-size: calc(2 * var(--text-xl)); }
-#story-view .prose h3 { font-size: calc(2 * var(--text-lg)); }
-#story-view .prose code { font-size: calc(2 * var(--text-xs)); }
-.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-md); }
-.diff-context { color: var(--body-text-color-subdued); }
-.diff-del { background: #ffd7d5; color: #82071e; text-decoration: line-through; }
-.diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; }
-.dark .diff-del { background: rgba(248, 81, 73, 0.25); color: #ffa198; }
-.dark .diff-ins { background: rgba(46, 160, 67, 0.25); color: #7ee787; }
-"""
+# Gradio 6 takes custom CSS at launch(); see cli.main. Edit style.css to restyle
+CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
