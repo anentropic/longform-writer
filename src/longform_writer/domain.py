@@ -149,7 +149,7 @@ class RevisionRound:
     error: str | None = None
     usage: Usage = Usage()
     edits: list[RevisionEdit] = field(default_factory=list[RevisionEdit])
-    applied_at: datetime | None = None  # when its edits were decided on (and any applied)
+    applied_at: datetime | None = None  # when its edits were applied (None if none were)
     reopened_from: int | None = None  # the round whose unapplied edits this one offers again
 
 

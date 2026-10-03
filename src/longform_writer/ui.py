@@ -1137,7 +1137,8 @@ def _round_html(r: RevisionRound, steps: Sequence[StepRecord]) -> str:
             current_step = e.step_index
             label = record.step.label if record else "?"
             parts.append(f"<h4>{html.escape(label)}</h4>")
-        text = text_as_of(record, r.created_at) if record else ""
+        # no context if the chapter's text from then wasn't kept
+        text = (text_as_of(record, r.created_at) if record else None) or ""
         parts.append(
             f"<p>#{e.number} {html.escape(e.edit.reason)} · "
             f"{_EDIT_STATUS_LABELS[e.status]}</p>{edit_diff_html(text, e.edit)}"
