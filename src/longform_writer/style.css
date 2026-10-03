@@ -12,10 +12,22 @@
 #story-view .prose h2 { font-size: calc(1.5 * var(--text-xl)); }
 #story-view .prose h3 { font-size: calc(1.5 * var(--text-lg)); }
 #story-view .prose code { font-size: calc(1.5 * var(--text-xs)); }
-.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-md); }
+/* proposed edits: before and after passages, side by side when there's room */
+.diff-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-md); }
+@media (max-width: 900px) { .diff-pair { grid-template-columns: 1fr; } }
+.diff-label {
+  font-size: var(--text-xs);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--body-text-color-subdued);
+  padding: var(--spacing-sm) var(--spacing-md) 0;
+}
+.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-sm) var(--spacing-md) var(--spacing-md); }
 .diff-context { color: var(--body-text-color-subdued); }
-.diff-del { background: #ffd7d5; color: #82071e; text-decoration: line-through; }
-.diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; }
+.diff-del { background: #ffd7d5; color: #82071e; text-decoration: none; border-radius: 2px; }
+.diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; border-radius: 2px; }
+.diff-cut { color: #82071e; font-size: var(--text-sm); font-style: italic; }
 .dark .diff-del { background: rgba(248, 81, 73, 0.25); color: #ffa198; }
 .dark .diff-ins { background: rgba(46, 160, 67, 0.25); color: #7ee787; }
+.dark .diff-cut { color: #ffa198; }
 .virtual-row { font-size: calc(0.75 * var(--input-text-size)); }
