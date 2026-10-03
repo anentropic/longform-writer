@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from pydantic_ai import (
@@ -16,15 +17,16 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
-from longform_writer.domain import PlannedStep, StepKind, StepRecord, StepSettings
+from longform_writer.domain import Finalise, PlannedStep, StepKind, StepRecord, StepSettings
 from longform_writer.llm import make_model_settings, writer_agent
-from longform_writer.prompts import guidance_block, render_prompt
+from longform_writer.prompts import background_block, guidance_block, render_prompt
 
 if TYPE_CHECKING:
     from pydantic_ai import AgentRunResult
 
     from longform_writer.config import GenerationSettings, PipelineStep, Workspace
     from longform_writer.db import Repository
+    from longform_writer.domain import RunRecord
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -48,26 +50,50 @@ class StepFailedError(RuntimeError):
 
 TEASER_MAX_CHARS = 280  # tweet length
 
-# `Title:` / `Teaser:` labels, tolerating markdown decoration like **Title:** or ## Title:
-_TITLE_LINE = re.compile(r"^[\s#*_>-]*title[\s*_]*:[\s*_]*(.+)$", re.IGNORECASE | re.MULTILINE)
-_TEASER_START = re.compile(r"^[\s#*_>-]*teaser[\s*_]*:[\s*_]*", re.IGNORECASE | re.MULTILINE)
+# section key -> its label in the reply
+_FINALISE_LABELS = {
+    "title": "Title",
+    "teaser": "Teaser",
+    "synopsis": "Synopsis",
+    "author_notes": "Author's notes",
+}
+# section labels at the start of a line, tolerating markdown decoration like **Title:** or
+# ## Title:; only spaces are eaten after the colon, so a section's first line stays intact
+_FINALISE_LABEL = re.compile(
+    r"^[\s#*_>-]*(title|teaser|synopsis|author(?:['’]?s)?[ \t]+notes)[\s*_]*:[ \t*_]*",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
-def parse_title_teaser(text: str) -> tuple[str, str] | str:
-    """Extract (title, teaser) from a title step's reply, or return why that failed."""
-    title_match = _TITLE_LINE.search(text)
-    teaser_match = _TEASER_START.search(text)
-    if title_match is None or teaser_match is None:
-        return "reply is missing the `Title:` or `Teaser:` line"
-    title = _strip_decoration(title_match.group(1))
-    # the teaser runs to the end of the reply (or to the Title line, if that comes after it)
-    end = title_match.start() if title_match.start() > teaser_match.end() else len(text)
-    teaser = _strip_decoration(" ".join(text[teaser_match.end() : end].split()))
-    if not title or not teaser:
-        return "reply has an empty title or teaser"
-    if len(teaser) > TEASER_MAX_CHARS:
-        return f"teaser too long ({len(teaser)} chars, max {TEASER_MAX_CHARS})"
-    return title, teaser
+def parse_finalise(text: str) -> Finalise | str:
+    """
+    Extract the sections of a title step's reply, or return why that failed.
+
+    Each section runs from its label to the next one, in any order; only the first label of
+    each kind counts, so a repeated one is just part of the section before it.
+    """
+    starts: dict[str, re.Match[str]] = {}
+    for match in _FINALISE_LABEL.finditer(text):
+        label = match.group(1).lower()
+        starts.setdefault("author_notes" if label.startswith("author") else label, match)
+    missing = [f"`{label}:`" for key, label in _FINALISE_LABELS.items() if key not in starts]
+    if missing:
+        return f"reply is missing {', '.join(missing)}"
+    ordered = sorted(starts.items(), key=lambda item: item[1].start())
+    ends = [match.start() for _, match in ordered[1:]] + [len(text)]
+    raw = {key: text[match.end() : end] for (key, match), end in zip(ordered, ends, strict=True)}
+    sections = {
+        "title": _strip_decoration(" ".join(raw["title"].split())),
+        "teaser": _strip_decoration(" ".join(raw["teaser"].split())),
+        "synopsis": raw["synopsis"].strip(),
+        "author_notes": raw["author_notes"].strip(),
+    }
+    empty = [f"`{label}:`" for key, label in _FINALISE_LABELS.items() if not sections[key]]
+    if empty:
+        return f"reply has nothing after {', '.join(empty)}"
+    if len(sections["teaser"]) > TEASER_MAX_CHARS:
+        return f"teaser too long ({len(sections['teaser'])} chars, max {TEASER_MAX_CHARS})"
+    return Finalise(**sections)
 
 
 def _strip_decoration(value: str) -> str:
@@ -83,6 +109,7 @@ def plan_steps(
     settings: GenerationSettings,
     model_overrides: Mapping[str, str] | None = None,
     genre_guidance: Mapping[str, str] | None = None,
+    background: str = "",
 ) -> list[PlannedStep]:
     """
     Expand the configured pipeline into concrete steps with rendered prompts and models.
@@ -95,6 +122,7 @@ def plan_steps(
     overrides = model_overrides or {}
     common = {
         "story_prompt": story_prompt.strip(),
+        "background_context": background_block(background),
         "genre_name": genre_name,
         "n_chapters": settings.n_chapters,
         "words_per_chapter": settings.words_per_chapter,
@@ -162,6 +190,47 @@ def plan_steps(
                 chapter_number=number,
             )
     return planned
+
+
+def plan_completion(
+    workspace: Workspace, run: RunRecord, steps: Sequence[StepRecord]
+) -> tuple[int, list[PlannedStep]]:
+    """
+    Steps that bring a run up to the current pipeline, and the step index they start at.
+
+    Every step replays the ones before it, so only pipeline steps after the run's last one
+    can be added. A final `title` step from before synopsis and author's notes existed is
+    redone. Returns no steps if there's nothing to add.
+    """
+    pipeline = workspace.config.steps
+    names = [step.name for step in pipeline]
+    start = max((record.step.index for record in steps), default=0) + 1
+    last = steps[-1] if steps else None
+    if (
+        last is not None
+        and last.step.kind == "title"
+        and last.status == "done"
+        and not (run.synopsis and run.author_notes)
+        and any(step.config.type == "title" for step in pipeline)
+    ):
+        start = last.step.index
+    kept = [record for record in steps if record.step.index < start]
+    after = max((names.index(r.step.name) for r in kept if r.step.name in names), default=-1)
+    have = {record.step.name for record in kept}
+    wanted = {name for name in names[after + 1 :] if name not in have}
+    if not wanted:
+        return start, []
+    planned = plan_steps(
+        workspace,
+        genre_name=run.genre_name,
+        story_prompt=run.story_prompt,
+        default_model=run.default_model,
+        settings=run.settings,
+        genre_guidance=run.genre_guidance,
+        background=run.background,
+    )
+    added = [step for step in planned if step.name in wanted]
+    return start, [replace(step, index=start + i) for i, step in enumerate(added)]
 
 
 def _first[T](override: T | None, default: T) -> T:
@@ -272,7 +341,7 @@ async def _run_step(
                 hit_token_limit = True
             elif step.kind == "title":
                 # judged on its format rather than its length
-                parsed = parse_title_teaser(output)
+                parsed = parse_finalise(output)
                 if isinstance(parsed, str):
                     problem = parsed
                 else:
@@ -282,7 +351,7 @@ async def _run_step(
                         output=output,
                         input_tokens=input_tokens,
                         output_tokens=output_tokens,
-                        title=parsed,
+                        finalise=parsed,
                     )
                     return
             elif len(output) < step.settings.min_response_chars:

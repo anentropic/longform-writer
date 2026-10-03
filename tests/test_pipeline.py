@@ -16,21 +16,25 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import PlannedStep, StepRecord
+from longform_writer.domain import Finalise, NewRun, PlannedStep, StepRecord
 from longform_writer.pipeline import (
     StepFailedError,
     build_history,
     clean_output,
     generate_run,
-    parse_title_teaser,
+    parse_finalise,
+    plan_completion,
 )
 
 from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
+    TITLE_CONFIG,
+    TITLE_PROMPTS,
     TITLE_REPLY,
     FakeLLM,
     create_run,
+    finish_run,
     last_prompt,
     make_steps,
     title_llm,
@@ -76,6 +80,17 @@ class TestPlanSteps:
         assert steps[0].prompt.startswith("Genre: Plain\n\nPrompt:")
         assert steps[1].prompt == "Make the plan."
         assert all("Genre guidance" not in s.prompt for s in steps)
+
+    def test_background_comes_before_the_story_prompt(self, workspace: Workspace):
+        steps = make_steps(workspace, genre="Plain", background="  Part one ended in fire.\n")
+        assert steps[0].prompt.startswith(
+            "Genre: Plain\n\nBackground context:\n\nPart one ended in fire.\n\nPrompt:"
+        )
+        assert all("Background context" not in s.prompt for s in steps[1:])
+
+    def test_empty_background_leaves_no_trace(self, workspace: Workspace):
+        steps = make_steps(workspace, background="  ")
+        assert all("Background context" not in s.prompt for s in steps)
 
     def test_guidance_targets_individual_chapter_prompts(self, workspace: Workspace):
         steps = make_steps(workspace)
@@ -360,48 +375,79 @@ class TestGenerateRun:
         assert (run.status, run.steps_done) == ("cancelled", 1)
 
 
+SYNOPSIS = "A detective investigates her own murder.\n\nShe names the killer in the last chapter."
+NOTES = "Noir, rain and regret. The city is a character."
+EXPECTED_FINALISE = Finalise(
+    title="The Last Witness",
+    teaser="She solved every case but her own.",
+    synopsis=SYNOPSIS,
+    author_notes=NOTES,
+)
+
+
 class TestTitleStep:
     def test_planned_as_title_kind(self, title_workspace: Workspace):
         last = make_steps(title_workspace)[-1]
         assert (last.name, last.kind, last.prompt) == ("title", "title", "Title it.")
 
+    def test_parses_reply(self):
+        assert parse_finalise(TITLE_REPLY) == EXPECTED_FINALISE
+
     @pytest.mark.parametrize(
         "reply",
         [
-            "Title: The Last Witness\nTeaser: She solved every case but her own.",
-            '**Title:** "The Last Witness"\n\n**Teaser:** She solved every case\nbut her own.',
-            "## Title: The Last Witness\n## Teaser: She solved every case but her own.",
-            "Teaser: She solved every case but her own.\nTitle: The Last Witness",
+            # markdown decoration, wrapped teaser, sections on the label's line
+            '**Title:** "The Last Witness"\n\n**Teaser:** She solved every case\nbut her own.\n\n'
+            "**Synopsis:**\n" + SYNOPSIS + "\n\n**Author’s Notes:** " + NOTES,
+            # headings, any order
+            f"## Author's notes:\n{NOTES}\n## Synopsis:\n{SYNOPSIS}\n"
+            "## Teaser: She solved every case but her own.\n## Title: The Last Witness",
         ],
     )
     def test_parses_reply_variants(self, reply: str):
-        assert parse_title_teaser(reply) == (
-            "The Last Witness",
-            "She solved every case but her own.",
-        )
+        assert parse_finalise(reply) == EXPECTED_FINALISE
+
+    def test_repeated_label_stays_in_its_section(self):
+        reply = TITLE_REPLY + "\nTitle: a working title we dropped."
+        result = parse_finalise(reply)
+        assert isinstance(result, Finalise)
+        assert result.title == "The Last Witness"
+        assert result.author_notes.endswith("Title: a working title we dropped.")
 
     @pytest.mark.parametrize(
         ("reply", "problem"),
         [
-            ("The Last Witness", "missing the `Title:` or `Teaser:` line"),
-            ("Title: The Last Witness\nTeaser:  ", "empty title or teaser"),
-            ("Title: X\nTeaser: " + "y" * 281, "teaser too long (281 chars, max 280)"),
+            ("The Last Witness", "missing `Title:`, `Teaser:`, `Synopsis:`, `Author's notes:`"),
+            (
+                "Title: The Last Witness\nTeaser: She solved every case but her own.",
+                "missing `Synopsis:`, `Author's notes:`",
+            ),
+            (
+                "Title: X\nTeaser:  \nSynopsis:\nS.\nAuthor's notes:\n",
+                "nothing after `Teaser:`, `Author's notes:`",
+            ),
+            (
+                "Title: X\nTeaser: " + "y" * 281 + "\nSynopsis: S.\nAuthor's notes: N.",
+                "teaser too long (281 chars, max 280)",
+            ),
         ],
     )
     def test_reports_why_parsing_failed(self, reply: str, problem: str):
-        result = parse_title_teaser(reply)
+        result = parse_finalise(reply)
         assert isinstance(result, str) and problem in result
 
     @pytest.mark.anyio
-    async def test_sets_run_title_and_teaser(self, repo: Repository, title_workspace: Workspace):
+    async def test_sets_run_finalise_fields(self, repo: Repository, title_workspace: Workspace):
         run_id = create_run(repo, title_workspace)
         await generate_run(run_id, repo, title_llm())
 
         run = repo.get_run(run_id)
         assert run is not None and run.status == "completed"
-        assert (run.title, run.teaser) == (
-            "The Last Witness",
-            "She solved every case but her own.",
+        assert (run.title, run.teaser, run.synopsis, run.author_notes) == (
+            EXPECTED_FINALISE.title,
+            EXPECTED_FINALISE.teaser,
+            EXPECTED_FINALISE.synopsis,
+            EXPECTED_FINALISE.author_notes,
         )
         # judged on format, so the short reply isn't rejected by min_response_chars
         title_step = repo.get_steps(run_id)[-1]
@@ -409,13 +455,82 @@ class TestTitleStep:
 
     @pytest.mark.anyio
     async def test_malformed_reply_is_retried(self, repo: Repository, title_workspace: Workspace):
-        replies = iter(["Here's a title: The Last Witness!", TITLE_REPLY])
+        replies = iter(["Title: The Last Witness\nTeaser: She solved it.", TITLE_REPLY])
         llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Title it") else p)
         run_id = create_run(repo, title_workspace)
         await generate_run(run_id, repo, llm)
 
         title_step = repo.get_steps(run_id)[-1]
         assert title_step.attempts == 2
-        assert title_step.notes == ["attempt 1: reply is missing the `Title:` or `Teaser:` line"]
+        assert title_step.notes == ["attempt 1: reply is missing `Synopsis:`, `Author's notes:`"]
         run = repo.get_run(run_id)
         assert run is not None and run.title == "The Last Witness"
+
+
+class TestPlanCompletion:
+    def completion(
+        self, repo: Repository, workspace: Workspace, run_id: str = "run1"
+    ) -> tuple[int, list[PlannedStep]]:
+        run = repo.get_run(run_id)
+        assert run is not None
+        return plan_completion(workspace, run, repo.get_steps(run_id))
+
+    def test_adds_trailing_steps_with_the_runs_own_values(
+        self, repo: Repository, workspace: Workspace, title_workspace: Workspace
+    ):
+        # created before the pipeline had a title step, with its own edited guidance
+        repo.create_run(
+            NewRun(
+                id="run1",
+                default_model="run/model",
+                genre_name="Gone",  # no longer in genres.yaml
+                genre_guidance={"title": "Make it punchy."},
+                story_prompt="A prompt.",
+                settings=workspace.config.generation,
+            ),
+            make_steps(workspace),
+        )
+        finish_run(repo)
+
+        start, added = self.completion(repo, title_workspace)
+        assert start == 6
+        assert [(s.index, s.name, s.kind, s.model_id) for s in added] == [
+            (6, "title", "title", "run/model")
+        ]
+        assert added[0].prompt == "Title it.\n\nGenre guidance (Gone):\nMake it punchy."
+
+    def test_redoes_a_title_step_without_synopsis_or_notes(
+        self, repo: Repository, title_workspace: Workspace
+    ):
+        create_run(repo, title_workspace)
+        finish_run(repo)
+        start, added = self.completion(repo, title_workspace)
+        assert (start, [(s.index, s.name) for s in added]) == (6, [(6, "title")])
+
+    def test_nothing_to_add_to_a_finalised_run(self, repo: Repository, title_workspace: Workspace):
+        create_run(repo, title_workspace)
+        repo.complete_step("run1", 6, output=TITLE_REPLY, finalise=EXPECTED_FINALISE)
+        finish_run(repo)
+        assert self.completion(repo, title_workspace) == (7, [])
+
+    def test_unfinished_run_with_nothing_missing(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace)
+        assert self.completion(repo, workspace) == (6, [])
+
+    def test_ignores_steps_added_before_the_runs_last_one(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        create_run(repo, workspace)
+        finish_run(repo)
+        config = TITLE_CONFIG.replace("  chapters:\n", "  outline:\n  chapters:\n")
+        prompts = {**TITLE_PROMPTS, "outline": "Outline it."}
+        later = load_workspace(write_workspace(tmp_path / "later", config=config, prompts=prompts))
+        _start, added = self.completion(repo, later)
+        assert [s.name for s in added] == ["title"]
+
+    def test_keeps_a_title_step_the_pipeline_no_longer_has(
+        self, repo: Repository, title_workspace: Workspace, workspace: Workspace
+    ):
+        create_run(repo, title_workspace)
+        finish_run(repo)
+        assert self.completion(repo, workspace) == (7, [])

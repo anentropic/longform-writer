@@ -13,6 +13,7 @@ from longform_writer.export import (
     planning_markdown,
     story_markdown,
     story_title,
+    summary_markdown,
     write_exports,
 )
 from longform_writer.pipeline import generate_run
@@ -131,6 +132,41 @@ async def test_exports_use_generated_title_and_teaser(
         "The Last Witness",
         "She solved every case but her own.",
     )
+    assert meta["synopsis"].startswith("A detective investigates her own murder.\n\n")
+    assert meta["author_notes"] == "Noir, rain and regret. The city is a character."
+    assert meta["background"] == ""
+
+
+def test_summary_shows_inputs_and_finalise_fields(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    summary = summary_markdown(run)
+    assert summary.startswith(
+        "## Background context\n\n*None*\n\n"
+        "## Story prompt\n\n> A detective who is also the victim.\n\n## Author's notes\n\n*Not"
+    )
+
+    finalised = dataclasses.replace(
+        run, background="Part one.", author_notes="Rain.", synopsis="She names him."
+    )
+    assert summary_markdown(finalised) == (
+        "## Background context\n\n> Part one.\n\n"
+        "## Story prompt\n\n> A detective who is also the victim.\n\n"
+        "## Author's notes\n\nRain.\n\n"
+        "## Synopsis\n\nShe names him.\n"
+    )
+
+
+def test_planning_shows_background_context(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    assert "Background context" not in planning_markdown(run, repo.get_steps("run1"))
+
+    with_background = dataclasses.replace(run, background="Part one ended in fire.")
+    planning = planning_markdown(with_background, repo.get_steps("run1"))
+    assert "**Background context:**\n\n> Part one ended in fire.\n\n**Story prompt:**" in planning
 
 
 def test_write_exports_replaces_files_from_an_earlier_title(

@@ -1,4 +1,11 @@
-The story is finished. Now give it a title, and write a short teaser blurb for it: one or two sentences that would make someone want to read it, without giving away the ending. The teaser must be tweet length, at most 280 characters.
+The story is finished. Now write the finishing material for it:
+
+- Title: the story's title.
+- Teaser: one or two sentences that would make someone want to read it, without giving away the ending. It must be tweet length, at most 280 characters.
+- Synopsis: a summary of the story as written, including the ending. Cover the main events chapter by chapter, how each character's arc resolves, and where the characters and their world stand at the end.
+- Author's notes: notes for an author writing a follow-up. Summarise the background context, story prompt and genre guidance you were given, and the key decisions from the planning: premise, themes, tone and voice, setting and world rules, and the characters. Record what was finally settled on, not ideas that were discarded along the way.
+
+Format the synopsis and author's notes as markdown, with a blank line between paragraphs: for example a short paragraph per chapter in the synopsis, and a bold heading or bullet list per topic in the author's notes.
 
 {genre_guidance}
 
@@ -6,3 +13,7 @@ Reply in exactly this format, with no other text:
 
 Title: <the title>
 Teaser: <the teaser>
+Synopsis:
+<the synopsis>
+Author's notes:
+<the author's notes>

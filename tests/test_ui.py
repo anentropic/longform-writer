@@ -8,12 +8,19 @@ import gradio.themes as gr_themes
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import NewRun
+from longform_writer.domain import Finalise, NewRun
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
 from longform_writer.ui import _guidance_slots, build_app, resolve_theme
 
-from .conftest import MINIMAL_PROMPTS, FakeLLM, create_run, write_workspace
+from .conftest import (
+    MINIMAL_PROMPTS,
+    FakeLLM,
+    create_run,
+    finish_run,
+    title_llm,
+    write_workspace,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -53,12 +60,15 @@ def test_render_completed_run_shows_story_and_downloads(
     render = handler(build_app(workspace, repo, jobs), "force_render")
 
     (fingerprint, table, ids, _detail, header, *_buttons, story_dl, planning_dl, bundle_dl,
-     story, planning, steps) = render("run1")  # fmt: skip
+     story, planning, summary, steps) = render("run1")  # fmt: skip
 
     assert fingerprint and ids == ["run1"]
-    assert table["data"][0][:3] == ["↩ Reuse", table["data"][0][1], "✅ completed"]
+    # no title step, so no synopsis or author's notes to write a sequel from
+    assert table["data"][0][:4] == ["↩ Reuse", "", table["data"][0][2], "✅ completed"]
     assert "**completed** · 5/5 steps" in header
     assert story.count("## Chapter") == 3
+    assert "> A detective who is also the victim." not in story  # it's on the Summary tab
+    assert "## Story prompt\n\n> A detective who is also the victim." in summary
     assert "## Plan" in planning
     assert len(steps["data"]) == 5
     for button in (story_dl, planning_dl, bundle_dl):
@@ -112,6 +122,7 @@ def textbox(app: gr.Blocks, label: str) -> gr.Textbox:
 
 
 NOIR_EXAMPLE = "A detective who is also the victim."
+NOIR_BACKGROUND = "The city never forgets."
 # guidance boxes in pipeline order: brainstorm, plan, chapter_first, chapter, chapter_last
 NOIR_GUIDANCE = ["Rain and regret.", "", "", "", "End badly."]
 NO_GUIDANCE = [""] * 5
@@ -122,6 +133,7 @@ def test_new_story_form_prefilled_from_first_genre(
 ):
     app = build_app(workspace, repo, jobs)
     assert textbox(app, "Story prompt").value == NOIR_EXAMPLE
+    assert textbox(app, "Background context").value == NOIR_BACKGROUND
     assert textbox(app, "Brainstorm").value == "Rain and regret."
     assert textbox(app, "Plan").value == ""
     assert textbox(app, "Chapters: last chapter (chapter_last)").value == "End badly."
@@ -132,23 +144,37 @@ def test_changing_genre_swaps_untouched_values_only(
 ):
     change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
 
-    # untouched example and guidance: swapped for the new genre's (all empty for Plain)
-    assert change_genre("Plain", NOIR_EXAMPLE, *NOIR_GUIDANCE) == ["", *NO_GUIDANCE]
+    # untouched background, example and guidance: swapped for the new genre's (all empty
+    # for Plain)
+    assert change_genre("Plain", NOIR_BACKGROUND, NOIR_EXAMPLE, *NOIR_GUIDANCE) == [
+        "",
+        "",
+        *NO_GUIDANCE,
+    ]
     # empty fields are filled
-    assert change_genre("Noir", "", *NO_GUIDANCE) == [NOIR_EXAMPLE, *NOIR_GUIDANCE]
+    assert change_genre("Noir", "", "", *NO_GUIDANCE) == [
+        NOIR_BACKGROUND,
+        NOIR_EXAMPLE,
+        *NOIR_GUIDANCE,
+    ]
     # anything the user wrote is left alone
     edited = ["My brainstorm notes.", "", "", "", "End badly."]
-    prompt, brainstorm, *_rest, last = change_genre("Plain", "My own idea.", *edited)
-    assert (prompt, brainstorm) == (gr.update(), gr.update())
+    background, prompt, brainstorm, *_rest, last = change_genre(
+        "Plain", "My own world.", "My own idea.", *edited
+    )
+    assert (background, prompt, brainstorm) == (gr.update(), gr.update(), gr.update())
     assert last == ""  # untouched yaml guidance still swaps
 
 
-def test_generate_uses_edited_guidance(repo: Repository, workspace: Workspace, jobs: JobManager):
+def test_generate_uses_edited_guidance_and_background(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
     gen = workspace.config.generation
     _tabs, run_id, _ = start_run(
         "run/model",
         "Noir",
+        "  Part one ended in fire.\n",
         NOIR_EXAMPLE,
         3,
         gen.words_per_chapter,
@@ -167,18 +193,19 @@ def test_generate_uses_edited_guidance(repo: Repository, workspace: Workspace, j
     run = repo.get_run(run_id)
     assert run is not None
     assert run.genre_guidance == {"brainstorm": "Fog, not rain.", "chapter_last": "End badly."}
+    assert run.background == "Part one ended in fire."
     brainstorm = repo.get_steps(run_id)[0].step.prompt
     assert "Genre guidance (Noir):\nFog, not rain." in brainstorm
     assert "Rain and regret." not in brainstorm
+    assert "Background context:\n\nPart one ended in fire.\n\nPrompt:" in brainstorm
 
 
 def select(row: int, col: int) -> gr.SelectData:
     return gr.SelectData(target=None, data={"index": [row, col], "value": "", "selected": True})
 
 
-def test_reuse_cell_copies_run_parameters_to_new_story_form(
-    repo: Repository, workspace: Workspace, jobs: JobManager
-):
+def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManager) -> gr.Blocks:
+    """An app whose library has one run, with a background and the title step's fields."""
     settings = workspace.config.generation.model_copy(update={"n_chapters": 4, "temperature": 1.1})
     steps = plan_steps(
         workspace,
@@ -196,29 +223,90 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
             genre_guidance=workspace.genres["Noir"].steps,
             story_prompt="My own premise.",
             settings=settings,
+            background="Part one ended in fire.",
         ),
         steps,
     )
-    select_in_table = handler(build_app(workspace, repo, jobs), "select_in_table")
+    repo.set_finalise(
+        "run1",
+        Finalise(
+            title="The Last Witness",
+            teaser="She solved every case but her own.",
+            synopsis="She names the killer.",
+            author_notes="Rain and regret.",
+        ),
+    )
+    return build_app(workspace, repo, jobs)
 
-    selected, tabs, model, genre, prompt, n_chapters, _words, temp, *rest = select_in_table(
-        ["run1"], select(0, 0)
-    )
+
+def unpack_form(values: list[Any]) -> dict[str, Any]:
+    """select_in_table's outputs: selection, tabs, then the New story form's fields."""
+    selected, tabs, model, genre, background, prompt, n_chapters, _words, temp, *rest = values
     _min_p, _max_tokens, *per_step = rest
-    step_models, guidance = per_step[:3], per_step[3:]
-    assert selected == gr.update()  # reusing doesn't change the Library selection
-    assert tabs.selected == "new"
-    assert (model, genre, prompt, n_chapters, temp) == (
-        "run/model",
-        "Noir",
-        "My own premise.",
-        4,
-        1.1,
-    )
+    return {
+        "selected": selected,
+        "tabs": tabs,
+        "model": model,
+        "genre": genre,
+        "background": background,
+        "prompt": prompt,
+        "n_chapters": n_chapters,
+        "temperature": temp,
+        "step_models": per_step[:3],
+        "guidance": per_step[3:],
+    }
+
+
+def test_reuse_cell_copies_run_parameters_to_new_story_form(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    select_in_table = handler(app_with_finished_run(repo, workspace, jobs), "select_in_table")
+
+    form = unpack_form(select_in_table(["run1"], select(0, 0)))
+    assert form["selected"] == gr.update()  # reusing doesn't change the Library selection
+    assert form["tabs"].selected == "new"
+    assert form["model"] == "run/model"
+    assert form["genre"] == "Noir"
+    assert form["background"] == "Part one ended in fire."
+    assert form["prompt"] == "My own premise."
+    assert (form["n_chapters"], form["temperature"]) == (4, 1.1)
     # brainstorm, plan, chapters: plan used its config default, so it shows "(default)"
-    assert step_models == ["ui/override", "(default)", "ui/chapters"]
+    assert form["step_models"] == ["ui/override", "(default)", "ui/chapters"]
     # guidance comes from what the run used (here, Noir's from genres.yaml)
-    assert guidance == NOIR_GUIDANCE
+    assert form["guidance"] == NOIR_GUIDANCE
+
+
+def test_sequel_cell_starts_from_synopsis_and_author_notes(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = app_with_finished_run(repo, workspace, jobs)
+    table = handler(app, "force_render")(None)[1]
+    assert table["data"][0][1] == "➕ Sequel"
+
+    form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 1)))
+    assert form["tabs"].selected == "new"
+    assert (form["model"], form["genre"], form["prompt"]) == ("run/model", "Noir", "")
+    assert form["background"] == (
+        'This story is a sequel to "The Last Witness". '
+        "The previous story's author's notes and synopsis follow.\n\n"
+        "## Author's notes\n\nRain and regret.\n\n"
+        "## Synopsis\n\nShe names the killer."
+    )
+    # the rest is reused as is
+    assert form["step_models"] == ["ui/override", "(default)", "ui/chapters"]
+    assert form["guidance"] == NOIR_GUIDANCE
+
+
+def test_sequel_cell_needs_a_synopsis_or_author_notes(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    create_run(repo, workspace)
+    app = build_app(workspace, repo, jobs)
+    assert handler(app, "force_render")(None)[1]["data"][0][1] == ""
+
+    with pytest.warns(UserWarning, match="no synopsis or author's notes"):
+        values = handler(app, "select_in_table")(["run1"], select(0, 1))
+    assert all(value == gr.update() for value in values)
 
 
 def test_clicking_other_cells_selects_the_run(
@@ -236,13 +324,81 @@ def test_library_shows_title_and_teaser(
     repo: Repository, title_workspace: Workspace, jobs: JobManager
 ):
     create_run(repo, title_workspace)
-    repo.set_title("run1", title="The Last Witness", teaser="She solved every case but her own.")
+    repo.set_finalise(
+        "run1",
+        Finalise(
+            title="The Last Witness",
+            teaser="She solved every case but her own.",
+            synopsis="S.",
+            author_notes="N.",
+        ),
+    )
     render = handler(build_app(title_workspace, repo, jobs), "force_render")
     _fingerprint, table, _ids, _detail, header, *_ = render("run1")
 
-    assert table["headers"][4] == "Title"
-    assert table["data"][0][4] == "The Last Witness"
+    assert table["headers"][5] == "Title"
+    assert table["data"][0][5] == "The Last Witness"
     assert header.startswith("## The Last Witness\n\n> She solved every case but her own.\n")
+
+
+def complete_button(app: gr.Blocks, run_id: str = "run1") -> gr.Button:
+    return handler(app, "force_render")(run_id)[5]
+
+
+class TestComplete:
+    def test_hidden_for_active_and_finished_runs(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        app = build_app(workspace, repo, jobs)
+        repo.set_status("run1", "running")
+        assert not complete_button(app).visible
+        finish_run(repo)
+        assert not complete_button(app).visible
+
+    def test_finishes_a_cancelled_run(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        repo.set_status("run1", "cancelled")
+        app = build_app(workspace, repo, jobs)
+        button = complete_button(app)
+        assert (button.visible, button.value) == (True, "Complete")
+
+        handler(app, "complete_run")("run1")
+        jobs.wait("run1", timeout=10)
+        run = repo.get_run("run1")
+        assert run is not None and (run.status, run.steps_done) == ("completed", 5)
+
+    def test_adds_finalise_to_an_old_run_so_it_can_have_a_sequel(
+        self, repo: Repository, workspace: Workspace, title_workspace: Workspace
+    ):
+        create_run(repo, workspace)  # before the pipeline had a title step
+        finish_run(repo)
+        jobs = JobManager(repo, title_llm(), max_concurrent=1)
+        try:
+            app = build_app(title_workspace, repo, jobs)
+            button = complete_button(app)
+            assert (button.visible, button.value) == (True, "Complete (+ Title)")
+
+            handler(app, "complete_run")("run1")
+            jobs.wait("run1", timeout=10)
+        finally:
+            jobs.shutdown()
+        run = repo.get_run("run1")
+        assert run is not None
+        assert (run.status, run.steps_total, run.title) == ("completed", 6, "The Last Witness")
+        _fingerprint, table, *_rest = handler(app, "force_render")("run1")
+        assert table["data"][0][1] == "➕ Sequel"
+        assert not complete_button(app).visible
+
+    def test_redoes_an_old_format_title(
+        self, repo: Repository, title_workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, title_workspace)
+        finish_run(repo)
+        button = complete_button(build_app(title_workspace, repo, jobs))
+        assert (button.visible, button.value) == (True, "Complete (redo Title)")
 
 
 class TestResolveTheme:

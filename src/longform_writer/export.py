@@ -37,22 +37,39 @@ def models_used(steps: Sequence[StepRecord]) -> list[str]:
     return list(dict.fromkeys(record.step.model_id for record in steps))
 
 
-def story_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
+def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: bool = True) -> str:
     chapters = [r for r in steps if r.step.kind == "chapter" and r.output]
     header = [
         f"# {story_title(run)}",
         *([f"**{run.teaser}**"] if run.teaser else []),
         f"*{run.genre_name} · {', '.join(models_used(steps))} · {run.created_at:%Y-%m-%d}*",
-        _quote(run.story_prompt),
+        *([_quote(run.story_prompt)] if with_prompt else []),
     ]
     body = "\n\n---\n\n".join(f"## Chapter {r.step.chapter_number}\n\n{r.output}" for r in chapters)
     return "\n\n".join(header) + "\n\n" + body + "\n"
+
+
+def summary_markdown(run: RunRecord) -> str:
+    """What went into the story (background, prompt) and what Finalise made of it."""
+    not_yet = "*Not generated yet: use **Complete** to run the Finalise step.*"
+    parts = [
+        "## Background context",
+        _quote(run.background) if run.background else "*None*",
+        "## Story prompt",
+        _quote(run.story_prompt),
+        "## Author's notes",
+        run.author_notes or not_yet,
+        "## Synopsis",
+        run.synopsis or not_yet,
+    ]
+    return "\n\n".join(parts) + "\n"
 
 
 def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     parts = [
         f"# Planning: {story_title(run)}",
         f"**Genre:** {run.genre_name}",
+        *([f"**Background context:**\n\n{_quote(run.background)}"] if run.background else []),
         f"**Story prompt:**\n\n{_quote(run.story_prompt)}",
     ]
     if run.genre_guidance:
@@ -73,6 +90,8 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
         "run_id": run.id,
         "title": story_title(run),
         "teaser": run.teaser,
+        "synopsis": run.synopsis,
+        "author_notes": run.author_notes,
         "status": run.status,
         "created_at": run.created_at.isoformat(),
         "started_at": run.started_at.isoformat() if run.started_at else None,
@@ -80,6 +99,7 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
         "default_model": run.default_model,
         "genre": run.genre_name,
         "genre_guidance": run.genre_guidance,
+        "background": run.background,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),
         "steps": [

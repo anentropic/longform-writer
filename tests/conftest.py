@@ -47,8 +47,8 @@ pipeline:
 """
 
 MINIMAL_PROMPTS = {
-    "brainstorm": "Genre: {genre_name}\n\n{genre_guidance}\n\nPrompt: {story_prompt}\n"
-    "Plan {n_chapters} chapters of {words_per_chapter} words.",
+    "brainstorm": "Genre: {genre_name}\n\n{genre_guidance}\n\n{background_context}\n\n"
+    "Prompt: {story_prompt}\nPlan {n_chapters} chapters of {words_per_chapter} words.",
     "plan": "Make the plan.\n\n{genre_guidance}",
     "chapter_first": "Write chapter 1.\n\n{genre_guidance}",
     "chapter": "Write chapter {chapter_number}.\n\n{genre_guidance}",
@@ -58,6 +58,7 @@ MINIMAL_PROMPTS = {
 MINIMAL_GENRES = """\
 Noir:
   example: A detective who is also the victim.
+  background: The city never forgets.
   steps:
     brainstorm: Rain and regret.
     chapter_last: End badly.
@@ -88,6 +89,7 @@ def make_steps(
     genre: str = "Noir",
     overrides: dict[str, str] | None = None,
     n_chapters: int | None = None,
+    background: str = "",
 ) -> list[PlannedStep]:
     settings = workspace.config.generation
     if n_chapters is not None:
@@ -99,6 +101,7 @@ def make_steps(
         default_model="run/model",
         settings=settings,
         model_overrides=overrides,
+        background=background,
     )
 
 
@@ -118,6 +121,16 @@ def create_run(repo: Repository, workspace: Workspace, run_id: str = "run1") -> 
     return run_id
 
 
+def finish_run(repo: Repository, run_id: str = "run1") -> None:
+    """Mark pending steps done (titles in the old title-and-teaser format), run completed."""
+    for record in repo.get_steps(run_id):
+        if record.status == "done":
+            continue
+        output = "Title: Old\nTeaser: Old." if record.step.kind == "title" else "Done."
+        repo.complete_step(run_id, record.step.index, output=output)
+    repo.set_status(run_id, "completed")
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
@@ -130,7 +143,15 @@ def workspace(tmp_path: Path) -> Workspace:
 
 TITLE_CONFIG = MINIMAL_CONFIG + "  title:\n    type: title\n"
 TITLE_PROMPTS = {**MINIMAL_PROMPTS, "title": "Title it.\n\n{genre_guidance}"}
-TITLE_REPLY = "Title: The Last Witness\nTeaser: She solved every case but her own."
+TITLE_REPLY = """\
+Title: The Last Witness
+Teaser: She solved every case but her own.
+Synopsis:
+A detective investigates her own murder.
+
+She names the killer in the last chapter.
+Author's notes:
+Noir, rain and regret. The city is a character."""
 
 
 @pytest.fixture
