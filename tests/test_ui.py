@@ -870,3 +870,57 @@ def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, worksp
     create_run(repo, workspace)
     runs = repo.list_runs()
     assert _fingerprint(runs, runs[0], active=True) != _fingerprint(runs, runs[0], active=False)
+
+
+class TestPastRounds:
+    def test_view_reopen_and_restore(self, repo: Repository, workspace: Workspace):
+        jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        try:
+            # two editor passes: one rejected, one applied
+            for model, edit in (
+                ("a/model", StepEdit("Write", "Wrote", "Tense.")),
+                ("b/model", StepEdit("chapter", "part", "Word.")),
+            ):
+                number = repo.start_round("run1", "editor", model)
+                repo.add_round_edits("run1", number, [(3, edit)])
+                repo.finish_round("run1", number, status="ready")
+            handler(app, "reject_all")("run1", "run1:1")
+            handler(app, "apply_ticked")("run1", "run1:2", [1])
+
+            choices = handler(app, "force_render")("run1")[25]["choices"]
+            assert choices == [
+                ("#2 · Editor pass · b/model · 1 edits: 1 applied", 2),
+                ("#1 · Editor pass · a/model · 1 edits: 1 rejected", 1),
+            ]
+
+            view_round = handler(app, "view_round")
+            page, reopen, restore = view_round("run1", 1)
+            # shown against the text it was proposed for, with what became of it
+            assert "Tense. · ✖️ rejected" in page
+            assert '<del class="diff-del">Write</del><ins class="diff-ins">Wrote</ins>' in page
+            assert (reopen.interactive, restore.interactive) == (True, False)
+            _page, reopen, restore = view_round("run1", 2)
+            assert (reopen.interactive, restore.interactive) == (False, True)
+
+            handler(app, "reopen_past")("run1", 1)
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticks"]) == ("run1:3", [1])
+            assert view["chat"][-1]["content"].startswith("Reopened round #1 (a/model)")
+            with pytest.raises(gr.Error, match="Decide on the proposed edits first"):
+                handler(app, "restore_past")("run1", 2)
+            handler(app, "apply_ticked")("run1", "run1:3", [1])
+            assert (
+                "[run/model] Wrote part 1."
+                in revise_tab(handler(app, "force_render")("run1"))["story"]
+            )
+
+            handler(app, "restore_past")("run1", 2)
+            story = revise_tab(handler(app, "force_render")("run1"))["story"]
+            assert "[run/model] Write chapter 1." in story
+            assert view_round("run1", None)[0] == ""  # nothing picked
+        finally:
+            jobs.shutdown()

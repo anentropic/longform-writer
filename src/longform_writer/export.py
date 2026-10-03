@@ -96,6 +96,7 @@ _SOURCE_LABELS: dict[VersionSource, str] = {
     "editor": "Editor",
     "feedback": "Revision on feedback",
     "revision": "Edits from the Revise chat",
+    "restore": "Restored",
 }
 
 
@@ -215,6 +216,8 @@ def metadata(
                 "output_tokens": r.usage.output_tokens,
                 "cache_read_tokens": r.usage.cache_read_tokens,
                 "created_at": r.created_at.isoformat(),
+                "applied_at": r.applied_at.isoformat() if r.applied_at else None,
+                "reopened_from": r.reopened_from,
                 "edits": [
                     {"number": e.number, "step_index": e.step_index, "status": e.status}
                     | asdict(e.edit)

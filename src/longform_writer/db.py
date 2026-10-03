@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -112,6 +112,8 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     output_tokens INTEGER,
     cache_read_tokens INTEGER,
     created_at TEXT NOT NULL,
+    applied_at TEXT,
+    reopened_from INTEGER,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -131,7 +133,9 @@ CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 
 # Schema version -> statements upgrading the previous version to it. `_SCHEMA` always
 # describes the latest version: when adding a migration, update it to match (the
-# tests check a migrated database ends up identical to a fresh one).
+# tests check a migrated database ends up identical to a fresh one). A new table must be
+# created by its migration too (IF NOT EXISTS), since `_SCHEMA` only runs after all of
+# them: later migrations may alter or read it.
 _MIGRATIONS = {
     2: ["ALTER TABLE steps ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'"],
     3: ["ALTER TABLE runs ADD COLUMN title TEXT", "ALTER TABLE runs ADD COLUMN teaser TEXT"],
@@ -140,14 +144,75 @@ _MIGRATIONS = {
         "ALTER TABLE runs ADD COLUMN synopsis TEXT",
         "ALTER TABLE runs ADD COLUMN author_notes TEXT",
     ],
-    # step_versions is new, so `_SCHEMA` creates it
+    # new tables are created here as first added, not left to `_SCHEMA`, so that later
+    # migrations can use them
     5: [
         "ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'one-shot'",
         "ALTER TABLE runs ADD COLUMN editor_json TEXT",
         "ALTER TABLE steps ADD COLUMN cache_read_tokens INTEGER",
+        """CREATE TABLE IF NOT EXISTS step_versions (
+            run_id TEXT NOT NULL,
+            step_index INTEGER NOT NULL,
+            version INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            feedback TEXT,
+            prompt TEXT,
+            output TEXT,
+            edits TEXT NOT NULL DEFAULT '[]',
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cache_read_tokens INTEGER,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (run_id, step_index, version),
+            FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index)
+                ON DELETE CASCADE
+        )""",
     ],
-    # revision_rounds and revision_edits are new, so `_SCHEMA` creates them
-    6: ["ALTER TABLE steps ADD COLUMN rewrite INTEGER NOT NULL DEFAULT 0"],
+    6: [
+        "ALTER TABLE steps ADD COLUMN rewrite INTEGER NOT NULL DEFAULT 0",
+        """CREATE TABLE IF NOT EXISTS revision_rounds (
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            round INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            request TEXT,
+            reply TEXT,
+            status TEXT NOT NULL,
+            error TEXT,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cache_read_tokens INTEGER,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (run_id, round)
+        )""",
+        """CREATE TABLE IF NOT EXISTS revision_edits (
+            run_id TEXT NOT NULL,
+            round INTEGER NOT NULL,
+            number INTEGER NOT NULL,
+            step_index INTEGER NOT NULL,
+            find TEXT NOT NULL,
+            replace TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'proposed',
+            PRIMARY KEY (run_id, round, number),
+            FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round)
+                ON DELETE CASCADE
+        )""",
+    ],
+    7: [
+        "ALTER TABLE revision_rounds ADD COLUMN applied_at TEXT",
+        "ALTER TABLE revision_rounds ADD COLUMN reopened_from INTEGER",
+        # rounds decided before now: only one round is open at a time, so a round's edits
+        # were applied at the first revision/editor version after it, in a chapter it changed
+        """UPDATE revision_rounds SET applied_at = (
+            SELECT MIN(v.created_at) FROM step_versions v
+            JOIN revision_edits e ON e.run_id = v.run_id AND e.step_index = v.step_index
+            WHERE e.run_id = revision_rounds.run_id AND e.round = revision_rounds.round
+                AND e.status = 'applied' AND v.source IN ('revision', 'editor')
+                AND v.created_at > revision_rounds.created_at
+        ) WHERE status = 'done'""",
+    ],
 }
 
 _RUN_SELECT = """
@@ -443,7 +508,13 @@ class Repository:
             )
 
     def start_round(
-        self, run_id: str, kind: RoundKind, model_id: str, *, request: str | None = None
+        self,
+        run_id: str,
+        kind: RoundKind,
+        model_id: str,
+        *,
+        request: str | None = None,
+        reopened_from: int | None = None,
     ) -> int:
         """Open a `working` revision round on a finished story; returns its number."""
         now = _ts(_now())
@@ -454,9 +525,9 @@ class Repository:
             ).fetchone()
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
-                    created_at)
-                VALUES (?, ?, ?, ?, ?, 'working', ?)""",
-                (run_id, number, kind, model_id, request, now),
+                    created_at, reopened_from)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?)""",
+                (run_id, number, kind, model_id, request, now, reopened_from),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
         return cast("int", number)
@@ -546,6 +617,7 @@ class Repository:
                 [(status, run_id, round_number, n) for n, status in statuses.items()],
             )
             for step_index, output, edits in updates:
+                _keep_baseline(conn, run_id, step_index)
                 _insert_version(
                     conn, run_id, step_index, source, model_id, output, edits, _NO_USAGE, now
                 )
@@ -554,9 +626,35 @@ class Repository:
                     (output, run_id, step_index),
                 )
             conn.execute(
-                "UPDATE revision_rounds SET status = 'done' WHERE run_id = ? AND round = ?",
-                (run_id, round_number),
+                """UPDATE revision_rounds SET status = 'done', applied_at = ?
+                WHERE run_id = ? AND round = ?""",
+                (now, run_id, round_number),
             )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def restore_chapters(
+        self, run_id: str, round_number: int, updates: Sequence[tuple[int, str]]
+    ) -> None:
+        """Put chapters back to earlier text, as (step index, text): new `restore` versions."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            for step_index, output in updates:
+                _keep_baseline(conn, run_id, step_index)
+                _insert_version(
+                    conn,
+                    run_id,
+                    step_index,
+                    "restore",
+                    f"before round {round_number}",
+                    output,
+                    (),
+                    _NO_USAGE,
+                    now,
+                )
+                conn.execute(
+                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
+                    (output, run_id, step_index),
+                )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def fail_round_if_working(self, run_id: str, round_number: int, *, error: str) -> None:
@@ -630,6 +728,26 @@ def _insert_version(
             now,
         ),
     )
+
+
+def _keep_baseline(conn: sqlite3.Connection, run_id: str, step_index: int) -> None:
+    """
+    Save a step's output as its first version if it has none (it predates versions).
+
+    Otherwise replacing the output would lose the original text for good.
+    """
+    row = conn.execute(
+        """SELECT model_id, output, finished_at FROM steps
+        WHERE run_id = ? AND step_index = ? AND output IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM step_versions v
+                WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index)""",
+        (run_id, step_index),
+    ).fetchone()
+    if row is not None:
+        # dated when it was written, so it reads as the text from before any revision
+        _insert_version(
+            conn, run_id, step_index, "writer", row[0], row[1], (), _NO_USAGE, row[2] or _ts(_now())
+        )
 
 
 def _add_usage(conn: sqlite3.Connection, run_id: str, step_index: int, usage: Usage) -> None:
@@ -718,6 +836,8 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
             row["input_tokens"] or 0, row["output_tokens"] or 0, row["cache_read_tokens"] or 0
         ),
         edits=edits,
+        applied_at=_parse_ts(row["applied_at"]),
+        reopened_from=row["reopened_from"],
     )
 
 
