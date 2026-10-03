@@ -19,6 +19,7 @@ from longform_writer.export import (
 )
 from longform_writer.genres import Genre
 from longform_writer.pipeline import plan_steps
+from longform_writer.prompts import GUIDANCE_SLOT
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -70,6 +71,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     pipeline = config.steps
     model_choices = list(config.models)
     genre_names = list(workspace.genres)
+    guidance_slots = _guidance_slots(workspace)
     gen = config.generation
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
@@ -130,9 +132,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         )
                     generate = gr.Button("Generate", variant="primary")
                 with gr.Column(scale=2):
-                    genre_preview = gr.Markdown(
-                        _genre_markdown(genre_names[0], workspace.genres[genre_names[0]])
+                    gr.Markdown(
+                        "### Genre guidance\n\nAdded to each step's prompt. Pre-filled from "
+                        "`genres.yaml`; edit freely, or clear a box to skip it."
                     )
+                    first_genre = workspace.genres[genre_names[0]]
+                    guidance_boxes = [
+                        gr.Textbox(
+                            first_genre.steps.get(prompt_name, ""),
+                            lines=2,
+                            max_lines=12,
+                            label=label,
+                        )
+                        for prompt_name, label in guidance_slots
+                    ]
 
             with gr.Tab("Library", id="library"):
                 refresh = gr.Button("Refresh", size="sm")
@@ -166,17 +179,35 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         # --- New story ---
 
         examples = {g.example for g in workspace.genres.values() if g.example}
+        # every genre's text per prompt, to tell yaml-provided guidance from user edits
+        known_guidance = {
+            prompt_name: {
+                g.steps[prompt_name] for g in workspace.genres.values() if prompt_name in g.steps
+            }
+            for prompt_name, _ in guidance_slots
+        }
 
-        def change_genre(name: str, current_prompt: str | None) -> tuple[str, Any]:
+        def change_genre(name: str, current_prompt: str | None, *current: str | None) -> list[Any]:
+            """Swap in the new genre's example and guidance, keeping anything the user wrote."""
             chosen = workspace.genres.get(name, Genre())
-            # swap in the new example unless the user has written their own prompt
-            untouched = not (current_prompt or "").strip() or current_prompt in examples
-            prompt = chosen.example or "" if untouched else gr.update()
-            return _genre_markdown(name, chosen), prompt
 
-        # `input` (user changes only), so reusing a run doesn't swap out its prompt
+            def untouched(value: str | None, known: set[str]) -> bool:
+                return not (value or "").strip() or value in known
+
+            prompt = chosen.example or "" if untouched(current_prompt, examples) else gr.update()
+            boxes = [
+                chosen.steps.get(prompt_name, "")
+                if untouched(value, known_guidance[prompt_name])
+                else gr.update()
+                for (prompt_name, _), value in zip(guidance_slots, current, strict=True)
+            ]
+            return [prompt, *boxes]
+
+        # `input` (user changes only), so reusing a run doesn't swap out its values
         genre.input(
-            change_genre, inputs=[genre, story_prompt], outputs=[genre_preview, story_prompt]
+            change_genre,
+            inputs=[genre, story_prompt, *guidance_boxes],
+            outputs=[story_prompt, *guidance_boxes],
         )
 
         def update_default_infos(all_steps_model: str) -> list[Any]:
@@ -196,8 +227,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             temp: float,
             minp: float,
             tokens: float | None,
-            *step_model_values: str | None,
+            *per_step: str | None,
         ) -> tuple[Any, str | None, str]:
+            step_model_values = per_step[: len(step_models)]
+            guidance_values = per_step[len(step_models) :]
             if not model_id or not model_id.strip():
                 raise gr.Error("Choose or enter a model")
             if not genre_name or genre_name not in workspace.genres:
@@ -222,6 +255,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 for step, value in zip(pipeline, step_model_values, strict=True)
                 if value and value.strip() and value != DEFAULT_CHOICE
             }
+            guidance = {
+                prompt_name: value.strip()
+                for (prompt_name, _), value in zip(guidance_slots, guidance_values, strict=True)
+                if value and value.strip()
+            }
             steps = plan_steps(
                 workspace,
                 genre_name=genre_name,
@@ -229,13 +267,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 default_model=model_id.strip(),
                 settings=settings,
                 model_overrides=overrides,
+                genre_guidance=guidance,
             )
             run = repo.create_run(
                 NewRun(
                     id=uuid.uuid4().hex,
                     default_model=model_id.strip(),
                     genre_name=genre_name,
-                    genre_guidance=workspace.genres[genre_name].steps,
+                    genre_guidance=guidance,
                     story_prompt=prompt.strip(),
                     settings=settings,
                 ),
@@ -327,6 +366,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 min_p,
                 max_tokens,
                 *step_models,
+                *guidance_boxes,
             ],
             outputs=[tabs, selected_run, fingerprint],
         ).success(force_render, inputs=selected_run, outputs=view_outputs)
@@ -334,7 +374,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         new_story_inputs: list[Any] = [
             model,
             genre,
-            genre_preview,
             story_prompt,
             n_chapters,
             words_per_chapter,
@@ -342,6 +381,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             min_p,
             max_tokens,
             *step_models,
+            *guidance_boxes,
         ]
 
         def reuse_run(run_id: str) -> list[Any]:
@@ -349,17 +389,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run = repo.get_run(run_id)
             if run is None:
                 raise gr.Error("That run no longer exists")
-            if run.genre_name in workspace.genres:
-                genre_value: Any = run.genre_name
-                preview: Any = _genre_markdown(run.genre_name, workspace.genres[run.genre_name])
-            else:
+            genre_value: Any = run.genre_name
+            if run.genre_name not in workspace.genres:
                 gr.Warning(f"Genre {run.genre_name!r} is no longer in genres.yaml")
-                genre_value = preview = gr.update()
+                genre_value = gr.update()
             s = run.settings
             return [
                 run.default_model,
                 genre_value,
-                preview,
                 run.story_prompt,
                 s.n_chapters,
                 s.words_per_chapter,
@@ -367,6 +404,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 s.min_p,
                 s.max_tokens,
                 *_step_model_overrides(pipeline, run, repo.get_steps(run_id)),
+                # the guidance the run actually used, which may have been edited
+                *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
             ]
 
         def select_in_table(run_ids: list[str], evt: gr.SelectData) -> list[Any]:
@@ -430,13 +469,25 @@ def _default_model_info(step: PipelineStep, all_steps_model: str) -> str:
     return f"(default) = {all_steps_model or 'the all-steps model'}"
 
 
-def _genre_markdown(name: str, genre: Genre) -> str:
-    if not genre.steps:
-        return f"### {name}\n\n*No step guidance defined for this genre.*"
-    sections = "\n\n".join(
-        f"**{prompt}**\n\n{text.strip()}" for prompt, text in genre.steps.items()
-    )
-    return f"### {name}\n\n{sections}"
+def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
+    """(prompt name, label) for each prompt that takes genre guidance, in pipeline order."""
+    slots: dict[str, str] = {}
+    for step in workspace.config.steps:
+        if step.is_chapters:
+            positions = ("first chapter", "middle chapters", "last chapter")
+            labelled = [
+                (name, f"{step.label}: {position} ({name})")
+                for name, position in zip(step.prompt_names, positions, strict=True)
+            ]
+        else:
+            labelled = [
+                (name, step.label if name == step.name else f"{step.label} ({name})")
+                for name in step.prompt_names
+            ]
+        for name, label in labelled:
+            if GUIDANCE_SLOT in workspace.prompts.get(name, ""):
+                slots.setdefault(name, label)
+    return list(slots.items())
 
 
 def _fingerprint(runs: list[RunRecord], selected: RunRecord | None) -> str:

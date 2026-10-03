@@ -54,14 +54,16 @@ def plan_steps(
     default_model: str,
     settings: GenerationSettings,
     model_overrides: Mapping[str, str] | None = None,
+    genre_guidance: Mapping[str, str] | None = None,
 ) -> list[PlannedStep]:
     """
     Expand the configured pipeline into concrete steps with rendered prompts and models.
 
     Model priority per step: run override (keyed by step name) > step config > run default.
+    Genre guidance (prompt name -> text) defaults to the genre's `steps` in genres.yaml.
     """
     config = workspace.config
-    guidance = workspace.genres[genre_name].steps
+    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
     overrides = model_overrides or {}
     common = {
         "story_prompt": story_prompt.strip(),

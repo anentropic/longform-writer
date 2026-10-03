@@ -27,6 +27,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Pick a model for all steps.
   - Optionally override the model for individual steps.
   - Pick a genre and enter your story prompt.
+  - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
 - **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, prompt, settings and per-step models back into the New story form, where you can edit them and generate again.
 
