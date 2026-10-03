@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from longform_writer.config import GenerationSettings
 from longform_writer.domain import (
+    Finalise,
     NewRun,
     PlannedStep,
     RunRecord,
@@ -23,7 +24,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -40,7 +41,10 @@ CREATE TABLE IF NOT EXISTS runs (
     started_at TEXT,
     finished_at TEXT,
     title TEXT,
-    teaser TEXT
+    teaser TEXT,
+    background TEXT NOT NULL DEFAULT '',
+    synopsis TEXT,
+    author_notes TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -72,6 +76,11 @@ CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 _MIGRATIONS = {
     2: ["ALTER TABLE steps ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'"],
     3: ["ALTER TABLE runs ADD COLUMN title TEXT", "ALTER TABLE runs ADD COLUMN teaser TEXT"],
+    4: [
+        "ALTER TABLE runs ADD COLUMN background TEXT NOT NULL DEFAULT ''",
+        "ALTER TABLE runs ADD COLUMN synopsis TEXT",
+        "ALTER TABLE runs ADD COLUMN author_notes TEXT",
+    ],
 }
 
 _RUN_SELECT = """
@@ -154,8 +163,8 @@ class Repository:
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, default_model, genre_name,
-                    genre_json, story_prompt, settings_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    genre_json, story_prompt, background, settings_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -164,32 +173,25 @@ class Repository:
                     run.genre_name,
                     json.dumps(run.genre_guidance),
                     run.story_prompt,
+                    run.background,
                     run.settings.model_dump_json(),
                 ),
             )
-            conn.executemany(
-                """INSERT INTO steps (run_id, step_index, name, kind, label, chapter_number,
-                    prompt_name, prompt, model_id, settings_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                [
-                    (
-                        run.id,
-                        step.index,
-                        step.name,
-                        step.kind,
-                        step.label,
-                        step.chapter_number,
-                        step.prompt_name,
-                        step.prompt,
-                        step.model_id,
-                        json.dumps(asdict(step.settings)),
-                    )
-                    for step in steps
-                ],
-            )
+            _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
         assert record is not None
         return record
+
+    def replace_steps_from(
+        self, run_id: str, start_index: int, steps: Sequence[PlannedStep]
+    ) -> None:
+        """Swap the run's steps from `start_index` on for `steps` (which number from it)."""
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM steps WHERE run_id = ? AND step_index >= ?", (run_id, start_index)
+            )
+            _insert_steps(conn, run_id, steps)
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
@@ -261,13 +263,13 @@ class Repository:
         output: str,
         input_tokens: int = 0,
         output_tokens: int = 0,
-        title: tuple[str, str] | None = None,
+        finalise: Finalise | None = None,
     ) -> None:
         """
         Save the successful attempt; counts and tokens add to any failed attempts.
 
-        `title` is a title step's parsed (title, teaser), saved in the same transaction so
-        a step can't end up `done` without them.
+        `finalise` is a title step's parsed reply, saved in the same transaction so a step
+        can't end up `done` without it.
         """
         now = _ts(_now())
         with self._connect() as conn:
@@ -280,15 +282,13 @@ class Repository:
                 (output, input_tokens, output_tokens, now, now, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-            if title is not None:
-                conn.execute("UPDATE runs SET title = ?, teaser = ? WHERE id = ?", (*title, run_id))
+            if finalise is not None:
+                _save_finalise(conn, run_id, finalise)
 
-    def set_title(self, run_id: str, *, title: str, teaser: str) -> None:
+    def set_finalise(self, run_id: str, finalise: Finalise) -> None:
         with self._connect() as conn:
-            conn.execute(
-                "UPDATE runs SET title = ?, teaser = ?, updated_at = ? WHERE id = ?",
-                (title, teaser, _ts(_now()), run_id),
-            )
+            _save_finalise(conn, run_id, finalise)
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def delete_run(self, run_id: str) -> None:
         with self._connect() as conn:
@@ -304,6 +304,37 @@ class Repository:
                 (now, now),
             )
             return cursor.rowcount
+
+
+def _insert_steps(conn: sqlite3.Connection, run_id: str, steps: Sequence[PlannedStep]) -> None:
+    conn.executemany(
+        """INSERT INTO steps (run_id, step_index, name, kind, label, chapter_number,
+            prompt_name, prompt, model_id, settings_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        [
+            (
+                run_id,
+                step.index,
+                step.name,
+                step.kind,
+                step.label,
+                step.chapter_number,
+                step.prompt_name,
+                step.prompt,
+                step.model_id,
+                json.dumps(asdict(step.settings)),
+            )
+            for step in steps
+        ],
+    )
+
+
+def _save_finalise(conn: sqlite3.Connection, run_id: str, finalise: Finalise) -> None:
+    conn.execute(
+        """UPDATE runs SET title = ?, teaser = ?, synopsis = ?, author_notes = ?
+        WHERE id = ?""",
+        (finalise.title, finalise.teaser, finalise.synopsis, finalise.author_notes, run_id),
+    )
 
 
 def _run_from_row(row: sqlite3.Row) -> RunRecord:
@@ -325,8 +356,11 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         finished_at=_parse_ts(row["finished_at"]),
         steps_done=row["steps_done"],
         steps_total=row["steps_total"],
+        background=row["background"],
         title=row["title"],
         teaser=row["teaser"],
+        synopsis=row["synopsis"],
+        author_notes=row["author_notes"],
     )
 
 

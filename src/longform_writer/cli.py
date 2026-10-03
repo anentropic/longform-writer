@@ -60,7 +60,7 @@ def main(argv: list[str] | None = None) -> None:
     repo = Repository(config.database_path)
     if interrupted := repo.mark_stale_running_as_interrupted():
         logger.info(
-            "Marked %d unfinished run(s) as interrupted; resume them from the UI", interrupted
+            "Marked %d unfinished run(s) as interrupted; complete them from the UI", interrupted
         )
     jobs = JobManager(repo, OpenRouterModels(api_key), max_concurrent=config.max_concurrent_runs)
     app = build_app(workspace, repo, jobs)

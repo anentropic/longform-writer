@@ -2,6 +2,8 @@ Genre: {genre_name}
 
 {genre_guidance}
 
+{background_context}
+
 Write a short story over several chapters to this prompt:
 
 {story_prompt}

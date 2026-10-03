@@ -14,12 +14,14 @@ class Genre(BaseModel):
 
     example: str | None = None
     """An example story prompt, pre-filled in the UI when the genre is chosen."""
+    background: str | None = None
+    """Background context, pre-filled in the UI and injected before the story prompt."""
     steps: dict[str, str] = Field(default_factory=dict[str, str])
     """Prompt name -> guidance injected into that prompt's {genre_guidance} slot."""
 
-    @field_validator("example")
+    @field_validator("example", "background")
     @classmethod
-    def _blank_example_is_none(cls, value: str | None) -> str | None:
+    def _blank_text_is_none(cls, value: str | None) -> str | None:
         return value.strip() if value and value.strip() else None
 
     @field_validator("steps", mode="before")

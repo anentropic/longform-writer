@@ -152,10 +152,15 @@ class TestLoadGenres:
         assert genres["Alpha"] == Genre()
         assert genres["Mid"] == Genre()
 
-    def test_blank_example_is_none(self, tmp_path: Path):
+    def test_blank_example_and_background_are_none(self, tmp_path: Path):
         path = tmp_path / "genres.yaml"
-        path.write_text("Noir:\n  example: '  '\n")
-        assert load_genres(path)["Noir"].example is None
+        path.write_text("Noir:\n  example: '  '\n  background:\n")
+        assert load_genres(path)["Noir"] == Genre()
+
+    def test_background(self, tmp_path: Path):
+        path = tmp_path / "genres.yaml"
+        path.write_text("Noir:\n  background: |\n    The city never forgets.\n")
+        assert load_genres(path)["Noir"].background == "The city never forgets."
 
     @pytest.mark.parametrize(
         "content",
