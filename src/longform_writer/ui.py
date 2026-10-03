@@ -55,6 +55,7 @@ CSS = """
 #story-view .prose h1 { font-size: calc(2 * var(--text-xxl)); }
 #story-view .prose h2 { font-size: calc(2 * var(--text-xl)); }
 #story-view .prose h3 { font-size: calc(2 * var(--text-lg)); }
+#story-view .prose code { font-size: calc(2 * var(--text-xs)); }
 """
 
 

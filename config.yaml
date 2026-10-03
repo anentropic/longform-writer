@@ -15,7 +15,7 @@ ui:
   # Gradio theme: a built-in one (base, citrus, cyberpunk, default, ember, glass, mario,
   # monochrome, neon, ocean, origin, soft), a Hugging Face Hub theme as owner/name,
   # or null for Gradio's default.
-  theme: null
+  theme: glass
 
 # Model presets for the UI dropdowns, keyed by OpenRouter model code. Any other code can
 # also be typed into the UI. Values are extra model settings sent with every request to
