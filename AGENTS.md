@@ -21,12 +21,20 @@ Private Python application (not a published library). Docs live in README.md onl
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive
-  run, pauses the run as `awaiting_review` with the step in `review`
+  run, pauses the run as `awaiting_review` with the step in `review`. `repo.reopen_step` sets a
+  done step's `rewrite` flag so it's written again in place (Redo Finalise), keeping its
+  versions and the steps after it
 - `build_history` replays a revised step as its accepted output plus a feedback note
   (`FEEDBACK_NOTE`/`FEEDBACK_ACK`), not its drafts
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits in
   sync with it
+- Revising a finished story (`revise.py`) works in rounds (`revision_rounds`/`revision_edits`):
+  a Revise chat reply or an editor pass proposes edits, and `apply_decisions` applies the ticked
+  ones as chapter versions. Rounds run via `JobManager.submit_revision`, which leaves the run's
+  status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator
+- The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes
+  that key when a different round awaits a decision, so the timer doesn't reset the ticks
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`
   to match (a test compares migrated vs fresh)
 - UI (`ui.py`, Gradio): `render` returns values positionally for `view_outputs`, and tests

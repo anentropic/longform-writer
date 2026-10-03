@@ -398,3 +398,57 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
     create_run(repo, workspace, "plain")
     plain = repo.get_run("plain")
     assert plain is not None and (plain.mode, plain.editor) == ("one-shot", None)
+
+
+def test_revision_rounds_round_trip(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    chat = repo.start_round("run1", "chat", "rev/model", request="Shorter, please.")
+    repo.add_round_edits("run1", chat, [(3, EDITS[0])])
+    repo.add_round_edits("run1", chat, [(4, StepEdit("a", "b", "c."))])  # numbered on
+    repo.finish_round("run1", chat, status="ready", reply="Done.", usage=Usage(10, 2, 5))
+    editor = repo.start_round("run1", "editor", "ed/model")
+
+    first, second = repo.get_rounds("run1")
+    assert (first.round, first.kind, first.status, first.request, first.reply) == (
+        1, "chat", "ready", "Shorter, please.", "Done."
+    )  # fmt: skip
+    assert first.usage == Usage(10, 2, 5)
+    assert [(e.number, e.step_index, e.edit, e.status) for e in first.edits] == [
+        (1, 3, EDITS[0], "proposed"),
+        (2, 4, StepEdit("a", "b", "c."), "proposed"),
+    ]
+    assert (second.round, second.kind, second.status, second.edits) == (
+        editor, "editor", "working", []
+    )  # fmt: skip
+
+    assert repo.fail_working_rounds() == 1
+    assert repo.get_rounds("run1")[1].status == "failed"
+    repo.delete_run("run1")
+    with sqlite3.connect(repo.path) as conn:
+        for table in ("revision_rounds", "revision_edits"):
+            assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+
+
+def test_apply_round_saves_versions_and_decisions(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.promote_step("run1", 3, output="Old text.")
+    number = repo.start_round("run1", "chat", "rev/model", request="Fix.")
+    repo.add_round_edits("run1", number, [(3, EDITS[0]), (3, StepEdit("x", "y", "z."))])
+    repo.finish_round("run1", number, status="ready")
+
+    repo.apply_round(
+        "run1",
+        number,
+        source="revision",
+        model_id="rev/model",
+        statuses={1: "applied", 2: "rejected"},
+        updates=[(3, "New text.", [EDITS[0]])],
+    )
+    (current,) = repo.get_rounds("run1")
+    assert current.status == "done"
+    assert [e.status for e in current.edits] == ["applied", "rejected"]
+    chapter = repo.get_steps("run1")[2]
+    assert chapter.output == "New text."
+    assert [(v.source, v.model_id, v.edits) for v in chapter.versions] == [
+        ("revision", "rev/model", EDITS)
+    ]

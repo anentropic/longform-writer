@@ -768,3 +768,26 @@ class TestInteractive:
         await accept_current(repo, run_id, llm)
         run = repo.get_run(run_id)
         assert run is not None and (run.status, run.title) == ("completed", "The Last Witness")
+
+
+@pytest.mark.anyio
+async def test_reopened_step_is_rewritten_in_place(repo: Repository, tmp_path: Path):
+    config = TITLE_CONFIG + "  epilogue:\n"
+    prompts = {**TITLE_PROMPTS, "epilogue": "Write an epilogue."}
+    workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
+    llm = title_llm()
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, llm)
+    epilogue = repo.get_steps(run_id)[-1]
+
+    repo.reopen_step(run_id, 6)  # the title step
+    title = repo.get_steps(run_id)[5]
+    assert (title.status, title.rewrite, title.output) == ("pending", True, TITLE_REPLY)
+    await generate_run(run_id, repo, llm)
+
+    run = repo.get_run(run_id)
+    assert run is not None and (run.status, run.steps_done) == ("completed", 7)
+    title, after = repo.get_steps(run_id)[5:]
+    assert (len(title.versions), title.attempts, title.rewrite) == (2, 2, False)
+    assert after == epilogue  # untouched, not rerun
+    assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 2

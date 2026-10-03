@@ -1,0 +1,291 @@
+"""Tests for revising finished stories: the Revise chat, editor passes and applying edits."""
+
+import asyncio
+from typing import TYPE_CHECKING
+
+import pytest
+from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart
+from pydantic_ai.exceptions import ModelHTTPError
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from longform_writer.config import load_workspace
+from longform_writer.domain import StepEdit
+from longform_writer.pipeline import generate_run
+from longform_writer.revise import (
+    ChapterEdit,
+    apply_decisions,
+    editor_pass,
+    finalise_is_stale,
+    reply_problems,
+    revise_story,
+)
+
+from .conftest import (
+    MINIMAL_CONFIG,
+    Edits,
+    FakeLLM,
+    Reply,
+    create_run,
+    title_llm,
+    user_prompts,
+    write_workspace,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from longform_writer.config import Workspace
+    from longform_writer.db import Repository
+
+pytestmark = pytest.mark.anyio
+
+CHAPTER_1 = "[run/model] Write chapter 1."
+CHAPTER_2 = "[run/model] Write chapter 2."
+
+
+async def finished(repo: Repository, workspace: Workspace, llm: FakeLLM | None = None) -> str:
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, llm or FakeLLM())
+    run = repo.get_run(run_id)
+    assert run is not None and run.status == "completed"
+    return run_id
+
+
+def chapter_edit(chapter: int, find: str, replace: str = "X") -> ChapterEdit:
+    return ChapterEdit(chapter=chapter, find=find, replace=replace, reason="R.")
+
+
+def test_reply_problems_are_numbered_by_place_in_the_reply():
+    chapters = {1: "Rain fell. She waited.", 2: "Rain fell."}
+    edits = [
+        chapter_edit(3, "Rain"),
+        chapter_edit(2, "Rain fell."),
+        chapter_edit(1, "Snow"),
+    ]
+    assert reply_problems(chapters, edits) == [
+        "edit 1 there is no chapter 3",
+        "edit 3 in chapter 1 ('Snow'): not found in the chapter",
+    ]
+
+
+def instructions_of(messages: list[ModelMessage]) -> str:
+    """The instructions sent with the call, which pydantic-ai puts on the newest request."""
+    last = messages[-1]
+    assert isinstance(last, ModelRequest) and last.instructions is not None
+    return last.instructions
+
+
+def replies(messages: list[ModelMessage]) -> list[str]:
+    return [
+        part.content
+        for message in messages
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+        if isinstance(part, TextPart)
+    ]
+
+
+TWO_EDITS: Reply = {
+    "message": "Changed the verbs.",
+    "edits": [
+        {"chapter": 1, "find": "Write", "replace": "Wrote", "reason": "Past tense."},
+        {"chapter": 2, "find": "Write", "replace": "Penned", "reason": "Livelier."},
+    ],
+}
+
+
+class TestChat:
+    async def test_reply_proposes_edits_and_applying_some_changes_the_story(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        llm = FakeLLM(revise=lambda _m: TWO_EDITS)
+        number = repo.start_round(run_id, "chat", "rev/model", request="Past tense, please.")
+        await revise_story(repo, workspace, run_id, number, llm)
+
+        (current,) = repo.get_rounds(run_id)
+        assert (current.status, current.reply, current.model_id) == (
+            "ready",
+            "Changed the verbs.",
+            "rev/model",
+        )
+        assert [(e.number, e.step_index, e.status) for e in current.edits] == [
+            (1, 3, "proposed"),
+            (2, 4, "proposed"),
+        ]
+        # the model saw its instructions, then the whole story, then the request
+        model_id, messages = llm.revise_calls[0]
+        instructions = instructions_of(messages)
+        assert model_id == "rev/model"
+        assert instructions.startswith("Revise this Noir story.\n\n# The story\n\n## Chapter 1")
+        assert f"## Chapter 2\n\n{CHAPTER_2}" in instructions
+        assert user_prompts(messages) == ["Past tense, please."]
+        assert [r.output for r in repo.get_steps(run_id)][2:4] == [CHAPTER_1, CHAPTER_2]
+
+        assert apply_decisions(repo, run_id, number, {1}) == {1: "applied", 2: "rejected"}
+        steps = repo.get_steps(run_id)
+        chapter1, chapter2 = steps[2], steps[3]
+        assert chapter1.output == "[run/model] Wrote chapter 1."
+        assert [(v.source, v.model_id) for v in chapter1.versions] == [
+            ("writer", "run/model"),
+            ("revision", "rev/model"),
+        ]
+        assert chapter1.versions[-1].edits == [StepEdit("Write", "Wrote", "Past tense.")]
+        assert (chapter2.output, len(chapter2.versions)) == (CHAPTER_2, 1)
+        assert repo.get_rounds(run_id)[0].status == "done"
+
+    async def test_next_reply_sees_the_conversation_and_what_was_applied(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        no_edits: Reply = {"message": "Chapter 3 is fine.", "edits": []}
+        answers = iter([TWO_EDITS, no_edits])
+        llm = FakeLLM(revise=lambda _m: next(answers))
+        first = repo.start_round(run_id, "chat", "rev/model", request="Past tense, please.")
+        await revise_story(repo, workspace, run_id, first, llm)
+        apply_decisions(repo, run_id, first, {1})
+        second = repo.start_round(run_id, "chat", "rev/model", request="And chapter 3?")
+        await revise_story(repo, workspace, run_id, second, llm)
+
+        _, messages = llm.revise_calls[-1]
+        assert user_prompts(messages) == [
+            "Past tense, please.",
+            "(Of your last edits: applied 1; rejected 2.)\n\nAnd chapter 3?",
+        ]
+        assert replies(messages) == [
+            "Changed the verbs.\n\nProposed edits:\n1. Chapter 1: Past tense.\n"
+            "2. Chapter 2: Livelier."
+        ]
+        assert "[run/model] Wrote chapter 1." in instructions_of(messages)
+        # no edits: nothing to decide
+        assert repo.get_rounds(run_id)[-1].status == "done"
+
+    async def test_context_steps_come_before_the_story(self, repo: Repository, tmp_path: Path):
+        config = MINIMAL_CONFIG + "editor:\n  context_steps: [plan]\n"
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        run_id = await finished(repo, workspace)
+        llm = FakeLLM()
+        number = repo.start_round(run_id, "chat", "rev/model", request="Thoughts?")
+        await revise_story(repo, workspace, run_id, number, llm)
+
+        _, messages = llm.revise_calls[0]
+        assert instructions_of(messages).startswith(
+            "Revise this Noir story.\n\n# The plan\n\n## Plan\n\n[test/other] Make the plan."
+            "\n\n# The story\n\n## Chapter 1"
+        )
+
+    async def test_failed_call_fails_the_round(self, repo: Repository, workspace: Workspace):
+        run_id = await finished(repo, workspace)
+
+        def unauthorised(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            raise ModelHTTPError(401, "rev/model")
+
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.")
+        await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(unauthorised))
+        (current,) = repo.get_rounds(run_id)
+        assert current.status == "failed"
+        assert current.error is not None and current.error.startswith("ModelHTTPError")
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"  # the run itself is untouched
+
+    async def test_cancelling_fails_the_round(self, repo: Repository, workspace: Workspace):
+        run_id = await finished(repo, workspace)
+        started = asyncio.Event()
+
+        async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            started.set()
+            await asyncio.Event().wait()
+            raise AssertionError("unreachable")
+
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.")
+        task = asyncio.create_task(
+            revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(hang))
+        )
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        (current,) = repo.get_rounds(run_id)
+        assert (current.status, current.error) == ("failed", "cancelled")
+
+
+def shout(_message: str) -> Edits:
+    return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]
+
+
+class TestEditorPass:
+    async def test_proposes_per_chapter_and_changes_nothing_until_applied(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        llm = FakeLLM(edits=shout)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, llm)
+
+        (current,) = repo.get_rounds(run_id)
+        assert current.status == "ready"
+        assert [e.step_index for e in current.edits] == [3, 4, 5]
+        assert [model for model, _ in llm.editor_calls] == ["ed/model"] * 3
+        assert repo.get_steps(run_id)[2].output == CHAPTER_1
+
+        apply_decisions(repo, run_id, number, {1, 2, 3})
+        steps = repo.get_steps(run_id)
+        assert [r.output for r in steps][2:4] == [
+            "[run/model] Write CHAPTER 1.",
+            "[run/model] Write CHAPTER 2.",
+        ]
+        assert steps[2].versions[-1].source == "editor"
+
+    async def test_a_failing_chapter_keeps_the_others_edits(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+
+        def edits(message: str) -> Edits:
+            if "# Chapter 2: edit this" in message:
+                return [{"find": "nowhere", "replace": "x", "reason": "r"}]
+            return shout(message)
+
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=edits))
+        (current,) = repo.get_rounds(run_id)
+        assert current.status == "ready"
+        assert [e.step_index for e in current.edits] == [3, 5]
+        assert current.error is not None and current.error.startswith("Chapter 2: ")
+
+
+async def test_edits_that_no_longer_match_are_stale(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+    number = repo.start_round(run_id, "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits(
+        run_id,
+        number,
+        [
+            (3, StepEdit("Write chapter", "Wrote chapter", "Tense.")),
+            (3, StepEdit("chapter 1", "chapter one", "Words.")),  # overlaps the first
+            (4, StepEdit("Gone", "Here", "Not there.")),
+            (4, StepEdit("Write", "Wrote", "Tense.")),
+        ],
+    )
+    repo.finish_round(run_id, number, status="ready", reply="Done.")
+
+    outcome = apply_decisions(repo, run_id, number, {1, 2, 3, 4})
+    assert outcome == {1: "applied", 2: "stale", 3: "stale", 4: "applied"}
+    assert [r.output for r in repo.get_steps(run_id)][2:4] == [
+        "[run/model] Wrote chapter 1.",
+        "[run/model] Wrote chapter 2.",
+    ]
+    with pytest.raises(ValueError, match="no edits waiting"):
+        apply_decisions(repo, run_id, number, set())
+
+
+async def test_finalise_goes_stale_when_a_chapter_changes(
+    repo: Repository, title_workspace: Workspace
+):
+    run_id = await finished(repo, title_workspace, title_llm())
+    assert not finalise_is_stale(repo.get_steps(run_id))
+    number = repo.start_round(run_id, "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits(run_id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
+    repo.finish_round(run_id, number, status="ready")
+    apply_decisions(repo, run_id, number, {1})
+    assert finalise_is_stale(repo.get_steps(run_id))

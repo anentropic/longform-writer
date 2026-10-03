@@ -85,6 +85,19 @@ The editor sees the outputs of the steps in `editor.context_steps` (by default F
 
 If the editor keeps failing, the run fails with the reason in the steps table. The written chapter is kept, so **Complete** only retries the edit.
 
+### Revising a finished story
+
+A completed story has a **Revise** tab in the Library:
+
+- **Send** a message to talk about the story with a model (by default the one that wrote it). Ask a question, or ask for a change ("the detective's motive is unclear in chapters 3 and 7"). The model sees `prompts/revise_story.md` as instructions, the outputs of `editor.context_steps`, the whole story as it is now, and the conversation so far. Its reply can include edits to any chapters.
+- **Run editor** has the editor go over every chapter again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept.
+
+Proposed edits appear as cards, grouped by chapter, each with a red/green word-level diff and some of the text around it. Untick any you don't want, then **Apply ticked**, or **Reject all**. Nothing changes until you do, and you decide on one batch before sending another message. Applied edits become new versions of their chapters, shown in the Revisions tab. An edit that no longer matches its chapter exactly once, for example because another applied edit changed the same text, is marked *stale* and skipped. The next chat reply is told which of its edits you applied.
+
+Once edits have changed the chapters, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now.
+
+Each chat message sends the context steps and the whole story: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation.
+
 ## Configuration
 
 ### `config.yaml`
@@ -147,6 +160,7 @@ Two prompt files aren't pipeline steps:
 
 - `editor.md`: the chapter editor's instructions. It takes the same placeholders as the other prompts except `{chapter_number}`. Genres can give it guidance under `steps: editor:`, which also gets a box on the New story form.
 - `revise.md`: the user turn sent with your feedback in interactive mode. Its only placeholder is `{feedback}`.
+- `revise_story.md`: the Revise chat's instructions for a finished story. It takes the same placeholders as `editor.md`, and genres can guide it under `steps: revise_story:`.
 
 Unknown placeholders and missing prompt files are reported at startup.
 
