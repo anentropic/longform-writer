@@ -46,11 +46,11 @@ models:
   anthropic/claude-fable-5.1:
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
-  openai/gpt-6.1-luna:
+  openai/gpt-6-luna:                      # no 6.1 release of luna yet
     openrouter_reasoning: {effort: low}   # mandatory
   openai/gpt-6.1-sol:
     openrouter_reasoning: {effort: low}   # mandatory
-  openai/gpt-6.1-astra:
+  openai/gpt-6-astra:                     # no 6.1 release of astra yet
     openrouter_reasoning: {effort: low}   # mandatory
   google/gemini-3.8-flash:
     openrouter_reasoning: {effort: low}   # mandatory
