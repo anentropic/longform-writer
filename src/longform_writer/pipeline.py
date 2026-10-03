@@ -17,16 +17,31 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
 
-from longform_writer.domain import Finalise, PlannedStep, StepKind, StepRecord, StepSettings
+from longform_writer.domain import (
+    EditorSettings,
+    Finalise,
+    PlannedStep,
+    StepKind,
+    StepRecord,
+    StepSettings,
+    Usage,
+)
+from longform_writer.editor import apply_edits, editor_agent, editor_message, step_edits
 from longform_writer.llm import make_model_settings, writer_agent
-from longform_writer.prompts import background_block, guidance_block, render_prompt
+from longform_writer.prompts import (
+    EDITOR_PROMPT,
+    REVISE_PROMPT,
+    background_block,
+    guidance_block,
+    render_prompt,
+)
 
 if TYPE_CHECKING:
     from pydantic_ai import AgentRunResult
 
     from longform_writer.config import GenerationSettings, PipelineStep, Workspace
     from longform_writer.db import Repository
-    from longform_writer.domain import RunRecord
+    from longform_writer.domain import RunRecord, StepVersion
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -46,6 +61,14 @@ _UNOPENED_THINK = re.compile(r"^.*?</think>", re.IGNORECASE | re.DOTALL)
 
 class StepFailedError(RuntimeError):
     pass
+
+
+# Replayed after a step revised on feedback (interactive runs), in place of its drafts
+FEEDBACK_NOTE = (
+    "While revising your reply above, which is the final version, I gave you this feedback. "
+    "Keep it in mind for the rest of the story:"
+)
+FEEDBACK_ACK = "Understood. I'll keep that feedback in mind."
 
 
 TEASER_MAX_CHARS = 280  # tweet length
@@ -120,13 +143,7 @@ def plan_steps(
     config = workspace.config
     guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
     overrides = model_overrides or {}
-    common = {
-        "story_prompt": story_prompt.strip(),
-        "background_context": background_block(background),
-        "genre_name": genre_name,
-        "n_chapters": settings.n_chapters,
-        "words_per_chapter": settings.words_per_chapter,
-    }
+    common = _common_values(genre_name, story_prompt, settings, background)
 
     planned: list[PlannedStep] = []
 
@@ -192,6 +209,57 @@ def plan_steps(
     return planned
 
 
+def plan_editor(
+    workspace: Workspace,
+    *,
+    model_id: str,
+    genre_name: str,
+    story_prompt: str,
+    settings: GenerationSettings,
+    genre_guidance: Mapping[str, str] | None = None,
+    background: str = "",
+) -> EditorSettings:
+    """The chapter editor's settings for a new run, with its instructions rendered."""
+    config = workspace.config
+    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
+    model_id = model_id.strip()
+    instructions = render_prompt(
+        workspace.prompts[EDITOR_PROMPT],
+        **_common_values(genre_name, story_prompt, settings, background),
+        genre_guidance=guidance_block(genre_name, guidance.get(EDITOR_PROMPT)),
+    )
+    return EditorSettings(
+        model_id=model_id,
+        instructions=instructions,
+        context_steps=list(config.editor.context_steps),
+        recent_chapters=config.editor.recent_chapters,
+        settings=StepSettings(
+            temperature=settings.temperature,
+            min_p=settings.min_p,
+            max_tokens=settings.max_tokens,
+            min_response_chars=0,  # an empty list of edits is a fine reply
+            extras=dict(config.models.get(model_id, {})),
+        ),
+    )
+
+
+def revise_prompt(workspace: Workspace, feedback: str) -> str:
+    """The user turn that asks for a revision, with the user's feedback in it."""
+    return render_prompt(workspace.prompts[REVISE_PROMPT], feedback=feedback.strip())
+
+
+def _common_values(
+    genre_name: str, story_prompt: str, settings: GenerationSettings, background: str
+) -> dict[str, object]:
+    return {
+        "story_prompt": story_prompt.strip(),
+        "background_context": background_block(background),
+        "genre_name": genre_name,
+        "n_chapters": settings.n_chapters,
+        "words_per_chapter": settings.words_per_chapter,
+    }
+
+
 def plan_completion(
     workspace: Workspace, run: RunRecord, steps: Sequence[StepRecord]
 ) -> tuple[int, list[PlannedStep]]:
@@ -238,7 +306,12 @@ def _first[T](override: T | None, default: T) -> T:
 
 
 def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
-    """Replay completed steps before index `upto` as alternating user/assistant turns."""
+    """
+    Replay completed steps before index `upto` as alternating user/assistant turns.
+
+    A step revised on feedback replays its accepted output, then a short turn recalling the
+    feedback, so later steps keep to it without replaying every draft.
+    """
     history: list[ModelMessage] = []
     for record in steps:
         if record.step.index >= upto:
@@ -247,9 +320,41 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
             raise StepFailedError(
                 f"Cannot run step {upto}: earlier step {record.step.index} has no output"
             )
-        history.append(ModelRequest(parts=[UserPromptPart(content=record.step.prompt)]))
-        history.append(ModelResponse(parts=[TextPart(content=record.output)]))
+        history.extend(_turn(record.step.prompt, record.output))
+        feedback = [
+            v.feedback
+            for v in record.versions
+            if v.source == "feedback" and v.output is not None and v.feedback
+        ]
+        if feedback:
+            note = "\n".join(f"- {'\n  '.join(text.strip().splitlines())}" for text in feedback)
+            history.extend(_turn(f"{FEEDBACK_NOTE}\n\n{note}", FEEDBACK_ACK))
     return history
+
+
+def revision_history(steps: Sequence[StepRecord], record: StepRecord) -> list[ModelMessage]:
+    """
+    History for revising a step on feedback: the step's first output and earlier rounds.
+
+    The first output is the editor's version if there is one, else the writer's.
+    """
+    history = build_history(steps, record.step.index)
+    base = [v for v in record.versions if v.source != "feedback"]
+    if not base or base[-1].output is None:
+        raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
+    history.extend(_turn(record.step.prompt, base[-1].output))
+    for version in record.versions:
+        if version.source == "feedback" and version.output is not None:
+            assert version.prompt is not None
+            history.extend(_turn(version.prompt, version.output))
+    return history
+
+
+def _turn(prompt: str, output: str) -> list[ModelMessage]:
+    return [
+        ModelRequest(parts=[UserPromptPart(content=prompt)]),
+        ModelResponse(parts=[TextPart(content=output)]),
+    ]
 
 
 def clean_output(text: str) -> str:
@@ -270,19 +375,21 @@ async def generate_run(
     """
     Run every pending step of a run in order, persisting each as it completes.
 
-    Safe to call again on a failed/cancelled/interrupted run: completed steps are skipped.
+    An interactive run stops at the first step waiting for review (`awaiting_review`); call
+    again once it has feedback or has been accepted. Safe to call again on a
+    failed/cancelled/interrupted run: completed steps and saved outputs are kept.
     """
     run = repo.get_run(run_id)
     if run is None:
         raise KeyError(run_id)
     repo.set_status(run_id, "running")
     try:
-        steps = repo.get_steps(run_id)
-        for record in steps:
+        for record in repo.get_steps(run_id):
             if record.status == "done":
                 continue
-            history = build_history(repo.get_steps(run_id), record.step.index)
-            await _run_step(repo, run_id, record, history, model_factory, run.settings, sleep)
+            if await _process_step(repo, run, record.step.index, model_factory, sleep):
+                repo.set_status(run_id, "awaiting_review")
+                return
     except asyncio.CancelledError:
         repo.set_status(run_id, "cancelled")
         raise
@@ -293,135 +400,291 @@ async def generate_run(
     repo.set_status(run_id, "completed")
 
 
-async def _run_step(
+async def _process_step(
     repo: Repository,
-    run_id: str,
-    record: StepRecord,
-    history: list[ModelMessage],
+    run: RunRecord,
+    index: int,
     model_factory: ModelFactory,
-    settings: GenerationSettings,
+    sleep: Sleep,
+) -> bool:
+    """
+    Take a step as far as it can go: write, edit, revise, then promote or pause.
+
+    Each stage saves a version, so a resumed step picks up after the last one saved.
+    Returns whether the run should pause for the user's review.
+    """
+
+    def current() -> tuple[list[StepRecord], StepRecord]:
+        steps = repo.get_steps(run.id)
+        return steps, next(r for r in steps if r.step.index == index)
+
+    steps, record = current()
+    repo.start_step(run.id, index)
+    if not record.versions:
+        await _write(repo, run, steps, record, model_factory, sleep)
+        steps, record = current()
+    if (
+        run.editor is not None
+        and record.step.kind == "chapter"
+        and not any(v.source == "editor" for v in record.versions)
+    ):
+        await _edit(repo, run, run.editor, steps, record, model_factory, sleep)
+        steps, record = current()
+    if (pending := record.pending_feedback) is not None:
+        await _revise(repo, run, steps, record, pending, model_factory, sleep)
+        steps, record = current()
+    if run.mode == "interactive":
+        if record.status != "review":
+            repo.set_step_status(run.id, index, "review")
+        return True
+    promote(repo, run.id, record)
+    return False
+
+
+def promote(repo: Repository, run_id: str, record: StepRecord) -> None:
+    """Make the step's latest version its output (and the run's finalise, for a title step)."""
+    output = record.versions[-1].output if record.versions else None
+    if output is None:
+        raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no output")
+    finalise = None
+    if record.step.kind == "title":
+        parsed = parse_finalise(output)
+        if isinstance(parsed, str):
+            raise StepFailedError(f"Step {record.step.index} ({record.step.label}): {parsed}")
+        finalise = parsed
+    repo.promote_step(run_id, record.step.index, output=output, finalise=finalise)
+
+
+async def _write(
+    repo: Repository,
+    run: RunRecord,
+    steps: list[StepRecord],
+    record: StepRecord,
+    model_factory: ModelFactory,
     sleep: Sleep,
 ) -> None:
     step = record.step
-    repo.start_step(run_id, step.index)
+    history = build_history(steps, step.index)
     model = model_factory(step.model_id)
     model_settings = make_model_settings(step.settings)
+    result, usage = await _attempts(
+        repo,
+        run,
+        step,
+        sleep,
+        label="attempt",
+        first=record.attempts + 1,  # attempts from earlier resumes count too
+        model_id=step.model_id,
+        max_tokens=step.settings.max_tokens,
+        call=lambda: writer_agent.run(
+            step.prompt, model=model, message_history=history, model_settings=model_settings
+        ),
+        check=lambda result: _text_problem(step, result),
+    )
+    repo.add_version(
+        run.id,
+        step.index,
+        source="writer",
+        model_id=step.model_id,
+        output=clean_output(result.output),
+        usage=usage,
+    )
+
+
+async def _edit(
+    repo: Repository,
+    run: RunRecord,
+    editor: EditorSettings,
+    steps: list[StepRecord],
+    record: StepRecord,
+    model_factory: ModelFactory,
+    sleep: Sleep,
+) -> None:
+    chapter = record.versions[-1].output
+    assert chapter is not None
+    message = editor_message(steps, record, chapter, editor)
+    model = model_factory(editor.model_id)
+    model_settings = make_model_settings(editor.settings)
+    result, usage = await _attempts(
+        repo,
+        run,
+        record.step,
+        sleep,
+        label="editor attempt",
+        model_id=editor.model_id,
+        max_tokens=editor.settings.max_tokens,
+        call=lambda: editor_agent.run(
+            message,
+            model=model,
+            deps=chapter,
+            instructions=editor.instructions,
+            model_settings=model_settings,
+        ),
+        check=lambda result: (
+            f"cut off at max_tokens ({editor.settings.max_tokens} tokens)"
+            if result.response.finish_reason == "length"
+            else None
+        ),
+    )
+    edits = step_edits(result.output)
+    repo.add_version(
+        run.id,
+        record.step.index,
+        source="editor",
+        model_id=editor.model_id,
+        output=apply_edits(chapter, edits),
+        usage=usage,
+        edits=edits,
+    )
+
+
+async def _revise(
+    repo: Repository,
+    run: RunRecord,
+    steps: list[StepRecord],
+    record: StepRecord,
+    pending: StepVersion,
+    model_factory: ModelFactory,
+    sleep: Sleep,
+) -> None:
+    step = record.step
+    assert pending.prompt is not None
+    prompt = pending.prompt
+    history = revision_history(steps, record)
+    model = model_factory(pending.model_id)
+    model_settings = make_model_settings(step.settings)
+    result, usage = await _attempts(
+        repo,
+        run,
+        step,
+        sleep,
+        label="revision attempt",
+        model_id=pending.model_id,
+        max_tokens=step.settings.max_tokens,
+        call=lambda: writer_agent.run(
+            prompt, model=model, message_history=history, model_settings=model_settings
+        ),
+        check=lambda result: _text_problem(step, result),
+    )
+    repo.fill_version(
+        run.id, step.index, pending.version, output=clean_output(result.output), usage=usage
+    )
+
+
+def _text_problem(step: PlannedStep, result: AgentRunResult[str]) -> str | None:
+    """Why a writer's reply can't be used, or None if it can."""
+    output = clean_output(result.output)
+    if result.response.finish_reason == "length":
+        return (
+            f"cut off at max_tokens ({step.settings.max_tokens} tokens) "
+            f"after {len(output)} chars of text"
+        )
+    if step.kind == "title":
+        # judged on its format rather than its length
+        parsed = parse_finalise(output)
+        return parsed if isinstance(parsed, str) else None
+    if len(output) < step.settings.min_response_chars:
+        return (
+            f"response too short ({len(output)} chars, "
+            f"need at least {step.settings.min_response_chars})"
+        )
+    return None
+
+
+async def _attempts[T](
+    repo: Repository,
+    run: RunRecord,
+    step: PlannedStep,
+    sleep: Sleep,
+    *,
+    label: str,
+    model_id: str,
+    max_tokens: int,
+    call: Callable[[], Awaitable[AgentRunResult[T]]],
+    check: Callable[[AgentRunResult[T]], str | None],
+    first: int = 1,
+) -> tuple[AgentRunResult[T], Usage]:
+    """
+    Call the model until `check` finds no problem, up to `content_retries` times.
+
+    Each failed attempt is recorded on the step with why it failed; only the writer's
+    (`label="attempt"`) count towards the step's attempts.
+    """
+    settings = run.settings
     problem = "no attempts made"
     hit_token_limit = False
-
-    for attempt in range(1, settings.content_retries + 1):
-        number = record.attempts + attempt  # attempts from earlier resumes count too
-        logger.info("Run %s step %d (%s) attempt %d", run_id, step.index, step.label, number)
-        result: AgentRunResult[str] | None = None
+    for number in range(first, first + settings.content_retries):
+        logger.info("Run %s step %d (%s) %s %d", run.id, step.index, step.label, label, number)
+        result: AgentRunResult[T] | None = None
         with capture_run_messages() as messages:
             try:
-                result = await _call_with_http_retries(
-                    lambda: writer_agent.run(
-                        step.prompt,
-                        model=model,
-                        message_history=history,
-                        model_settings=model_settings,
-                    ),
-                    settings,
-                    sleep,
-                )
+                result = await _call_with_http_retries(call, settings, sleep)
             except UnexpectedModelBehavior as e:
-                problem, limit = _describe_model_failure(e, step)
+                problem, limit = _describe_model_failure(e, max_tokens)
                 hit_token_limit |= limit
         # failed attempts cost tokens too (often all reasoning), so count every response
-        input_tokens, output_tokens = _usage(messages)
-
+        usage = _usage(messages)
         if result is not None:
-            output = clean_output(result.output)
-            if result.response.finish_reason == "length":
-                problem = (
-                    f"cut off at max_tokens ({step.settings.max_tokens} tokens) "
-                    f"after {len(output)} chars of text"
-                )
-                hit_token_limit = True
-            elif step.kind == "title":
-                # judged on its format rather than its length
-                parsed = parse_finalise(output)
-                if isinstance(parsed, str):
-                    problem = parsed
-                else:
-                    repo.complete_step(
-                        run_id,
-                        step.index,
-                        output=output,
-                        input_tokens=input_tokens,
-                        output_tokens=output_tokens,
-                        finalise=parsed,
-                    )
-                    return
-            elif len(output) < step.settings.min_response_chars:
-                problem = (
-                    f"response too short ({len(output)} chars, "
-                    f"need at least {step.settings.min_response_chars})"
-                )
-            else:
-                repo.complete_step(
-                    run_id,
-                    step.index,
-                    output=output,
-                    input_tokens=input_tokens,
-                    output_tokens=output_tokens,
-                )
-                return
-
+            hit_token_limit |= result.response.finish_reason == "length"
+            found = check(result)
+            if found is None:
+                return result, usage
+            problem = found
         logger.warning(
-            "Run %s step %d (%s) attempt %d failed: %s",
-            run_id,
+            "Run %s step %d (%s) %s %d failed: %s",
+            run.id,
             step.index,
             step.label,
+            label,
             number,
             problem,
         )
         repo.record_failed_attempt(
-            run_id,
+            run.id,
             step.index,
-            note=f"attempt {number}: {problem}",
-            input_tokens=input_tokens,
-            output_tokens=output_tokens,
+            note=f"{label} {number}: {problem}",
+            usage=usage,
+            count_attempt=label == "attempt",
         )
 
     hint = (
         f". Reasoning tokens count towards max_tokens: raise max_tokens, or lower the "
-        f"reasoning effort for {step.model_id} in config.yaml"
+        f"reasoning effort for {model_id} in config.yaml"
         if hit_token_limit
         else ""
     )
     raise StepFailedError(
-        f"Step {step.index} ({step.label}) failed after {settings.content_retries} attempts: "
+        f"Step {step.index} ({step.label}) failed after {settings.content_retries} {label}s: "
         f"{problem}{hint}"
     )
 
 
-def _describe_model_failure(error: UnexpectedModelBehavior, step: PlannedStep) -> tuple[str, bool]:
+def _describe_model_failure(error: UnexpectedModelBehavior, max_tokens: int) -> tuple[str, bool]:
     """Summarise a failed model call; the flag says whether it ran out of tokens."""
     if "token limit" in error.message.lower():
         return (
-            f"no text: max_tokens ({step.settings.max_tokens}) used up before any text "
+            f"no text: max_tokens ({max_tokens}) used up before any text "
             "was written (likely all reasoning)",
             True,
         )
     return f"unexpected model behaviour: {error.message}", False
 
 
-def _usage(messages: Sequence[ModelMessage]) -> tuple[int, int]:
+def _usage(messages: Sequence[ModelMessage]) -> Usage:
     # replayed history responses carry zero usage, so summing everything is safe
     responses = [m for m in messages if isinstance(m, ModelResponse)]
-    return (
-        sum(r.usage.input_tokens for r in responses),
-        sum(r.usage.output_tokens for r in responses),
+    return Usage(
+        input_tokens=sum(r.usage.input_tokens for r in responses),
+        output_tokens=sum(r.usage.output_tokens for r in responses),
+        cache_read_tokens=sum(r.usage.cache_read_tokens for r in responses),
     )
 
 
-async def _call_with_http_retries(
-    call: Callable[[], Awaitable[AgentRunResult[str]]],
+async def _call_with_http_retries[T](
+    call: Callable[[], Awaitable[AgentRunResult[T]]],
     settings: GenerationSettings,
     sleep: Sleep,
-) -> AgentRunResult[str]:
+) -> AgentRunResult[T]:
     for attempt in range(settings.http_retries + 1):
         try:
             return await call()

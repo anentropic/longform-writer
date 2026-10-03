@@ -9,19 +9,28 @@ import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import GenerationSettings
-from longform_writer.domain import ACTIVE_STATUSES, NewRun
+from longform_writer.domain import ACTIVE_STATUSES, NewRun, RunMode
 from longform_writer.export import (
     delete_exports,
+    edits_markdown,
     models_used,
     planning_markdown,
+    revisions_markdown,
     story_markdown,
     story_title,
     summary_markdown,
     write_exports,
 )
 from longform_writer.genres import Genre
-from longform_writer.pipeline import plan_completion, plan_steps
-from longform_writer.prompts import has_guidance_slot
+from longform_writer.pipeline import (
+    StepFailedError,
+    plan_completion,
+    plan_editor,
+    plan_steps,
+    promote,
+    revise_prompt,
+)
+from longform_writer.prompts import EDITOR_PROMPT, has_guidance_slot
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -48,10 +57,13 @@ STEP_HEADERS = [
     "Status",
     "Attempts",
     "In tokens",
+    "Cached",
     "Out tokens",
     "Seconds",
+    "Versions",
     "Retry reasons",
 ]
+MODE_CHOICES: list[tuple[str, RunMode]] = [("One-shot", "one-shot"), ("Interactive", "interactive")]
 
 # Gradio 6 takes custom CSS at launch(); see cli.main
 CSS = """
@@ -91,6 +103,7 @@ def resolve_theme(name: str | None) -> gr_themes.Base | str | None:
 _STATUS_ICONS = {
     "pending": "⏳",
     "running": "✍️",
+    "awaiting_review": "💬",
     "completed": "✅",
     "failed": "❌",
     "cancelled": "⏹️",
@@ -107,6 +120,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     gen = config.generation
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
+    # review actions check the step is in review, then act on it: one at a time, so a
+    # concurrent accept can't promote a step that feedback was just queued on
+    review_lock = threading.Lock()
 
     with gr.Blocks(title="Longform Writer") as app:
         selected_run = gr.State(None)
@@ -149,6 +165,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             for step in pipeline
                         ]
                         reset_models = gr.Button("Reset all to default", size="sm")
+                    with gr.Accordion("Editor", open=False):
+                        use_editor = gr.Checkbox(
+                            value=False,
+                            label="Edit each chapter",
+                            info="An editor model makes targeted fixes to each chapter "
+                            "(continuity, AI-isms) before the story continues",
+                        )
+                        editor_model = gr.Dropdown(
+                            [DEFAULT_CHOICE, *model_choices],
+                            value=config.editor.model or DEFAULT_CHOICE,
+                            allow_custom_value=True,
+                            label="Editor model",
+                            info=f"{DEFAULT_CHOICE} = the all-steps model",
+                        )
                     with gr.Accordion("Advanced", open=False):
                         n_chapters = gr.Slider(
                             2, 30, value=gen.n_chapters, step=1, label="Chapters"
@@ -169,6 +199,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             minimum=256,
                             label="Max tokens per response",
                         )
+                    mode = gr.Radio(
+                        MODE_CHOICES,
+                        value="one-shot",
+                        label="Mode",
+                        info="Interactive pauses after every step so you can give feedback "
+                        "and accept the result before it continues",
+                    )
                     generate = gr.Button("Generate", variant="primary")
                 with gr.Column(scale=2):
                     gr.Markdown(
@@ -200,6 +237,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         confirm_delete_btn = gr.Button(
                             "Confirm delete", variant="stop", visible=False
                         )
+                    with gr.Column(visible=False) as review_panel:
+                        review_header = gr.Markdown()
+                        review_chat = gr.Chatbot(
+                            label="Review",
+                            height=600,
+                            feedback_options=None,
+                            group_consecutive_messages=False,
+                        )
+                        feedback_box = gr.Textbox(
+                            lines=3,
+                            max_lines=12,
+                            label="Feedback",
+                            placeholder="What should change? The model replies with a full "
+                            "revision.",
+                        )
+                        with gr.Row():
+                            send_btn = gr.Button("Send feedback", variant="primary")
+                            accept_btn = gr.Button("Accept & continue")
+                            accept_finish_btn = gr.Button("Accept & finish one-shot")
                     with gr.Row():
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
                         planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
@@ -216,6 +272,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         with gr.Tab("Summary"):
                             # models often separate paragraphs with single newlines
                             summary_view = gr.Markdown(line_breaks=True)
+                        with gr.Tab("Revisions"):
+                            revisions_view = gr.Markdown()
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -281,6 +339,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             temp: float,
             minp: float,
             tokens: float | None,
+            run_mode: RunMode | None,
+            edit_chapters: bool,
+            editor_choice: str | None,
             *per_step: str | None,
         ) -> tuple[Any, str | None, str]:
             step_model_values = per_step[: len(step_models)]
@@ -324,6 +385,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 genre_guidance=guidance,
                 background=context or "",
             )
+            editor = None
+            if edit_chapters:
+                choice = (editor_choice or "").strip()
+                editor = plan_editor(
+                    workspace,
+                    model_id=model_id if choice in ("", DEFAULT_CHOICE) else choice,
+                    genre_name=genre_name,
+                    story_prompt=prompt,
+                    settings=settings,
+                    genre_guidance=guidance,
+                    background=context or "",
+                )
             run = repo.create_run(
                 NewRun(
                     id=uuid.uuid4().hex,
@@ -333,6 +406,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     story_prompt=prompt.strip(),
                     settings=settings,
                     background=(context or "").strip(),
+                    mode=run_mode or "one-shot",
+                    editor=editor,
                 ),
                 steps,
             )
@@ -371,8 +446,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     return hidden
                 exports = write_exports(run, steps, config.exports_dir)
             active = run.status in ACTIVE_STATUSES
+            waiting = run.status == "awaiting_review"
             start, added = plan_completion(workspace, run, steps)
-            unfinished = any(r.status == "pending" for r in steps)
+            unfinished = any(r.status != "done" for r in steps)
+            # shown while waiting, revising, or failed mid-revision
+            review = next((r for r in steps if r.status == "review"), None)
+            can_review = waiting and review is not None and review.pending_feedback is None
             return [
                 current,
                 table,
@@ -381,11 +460,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _run_header(run, steps),
                 gr.Button(
                     _complete_label(steps, start, added),
-                    visible=not active and (unfinished or bool(added)),
+                    visible=not active and not waiting and (unfinished or bool(added)),
                 ),
                 gr.Button(visible=active),
                 gr.Button(visible=not active),
                 gr.Button(visible=False),
+                gr.Column(visible=review is not None),
+                _review_header(review) if review else "",
+                _review_messages(review) if review else [],
+                gr.Button(interactive=can_review),
+                gr.Button(interactive=can_review),
+                gr.Button(interactive=can_review),
+                revisions_markdown(steps),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
@@ -408,6 +494,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             cancel_btn,
             delete_btn,
             confirm_delete_btn,
+            review_panel,
+            review_header,
+            review_chat,
+            send_btn,
+            accept_btn,
+            accept_finish_btn,
+            revisions_view,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -430,6 +523,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             temperature,
             min_p,
             max_tokens,
+            mode,
+            use_editor,
+            editor_model,
             *step_models,
             *guidance_boxes,
         ]
@@ -462,6 +558,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 s.temperature,
                 s.min_p,
                 s.max_tokens,
+                run.mode,
+                run.editor is not None,
+                _editor_model_value(run, config.editor.model),
                 *_step_model_overrides(pipeline, run, repo.get_steps(run.id)),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
@@ -502,11 +601,59 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
                 gr.Warning("Run is already active")
                 return
+            if run.status == "awaiting_review":
+                gr.Warning("Run is waiting for your review: accept the step to continue")
+                return
             # planned afresh, in case the view is stale
             start, added = plan_completion(workspace, run, repo.get_steps(run.id))
             if added:
                 repo.replace_steps_from(run.id, start, added)
             jobs.submit(run.id)
+
+        def step_in_review(run_id: str | None) -> tuple[RunRecord, StepRecord]:
+            """The run and its step waiting for review; a gr.Error if there isn't one."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None or run.status != "awaiting_review" or jobs.is_active(run.id):
+                raise gr.Error("This run isn't waiting for review")
+            record = next((r for r in repo.get_steps(run.id) if r.status == "review"), None)
+            if record is None or record.pending_feedback is not None:
+                raise gr.Error("This run isn't waiting for review")
+            return run, record
+
+        def send_feedback(run_id: str | None, feedback: str | None) -> str:
+            """Ask for a revision of the step in review; clears the feedback box."""
+            if not feedback or not feedback.strip():
+                raise gr.Error("Write some feedback first")
+            with review_lock:
+                run, record = step_in_review(run_id)
+                repo.add_feedback(
+                    run.id,
+                    record.step.index,
+                    model_id=record.step.model_id,
+                    feedback=feedback.strip(),
+                    prompt=revise_prompt(workspace, feedback),
+                )
+                jobs.submit(run.id)
+            return ""
+
+        def accept(run_id: str | None, *, finish: bool) -> None:
+            with review_lock:
+                run, record = step_in_review(run_id)
+                try:
+                    promote(repo, run.id, record)
+                except StepFailedError as e:
+                    raise gr.Error(str(e)) from e
+                if finish:
+                    repo.set_mode(run.id, "one-shot")
+                jobs.submit(run.id)
+
+        def accept_review(run_id: str | None) -> None:
+            """Accept the step's latest version and continue to the next step."""
+            accept(run_id, finish=False)
+
+        def accept_finish(run_id: str | None) -> None:
+            """Accept it, then run the rest without pausing for review."""
+            accept(run_id, finish=True)
 
         def cancel(run_id: str | None) -> None:
             if run_id and not jobs.cancel(run_id):
@@ -528,6 +675,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         cancel_btn.click(cancel, inputs=selected_run).then(
             force_render, inputs=selected_run, outputs=view_outputs
         )
+        send_btn.click(
+            send_feedback, inputs=[selected_run, feedback_box], outputs=feedback_box
+        ).success(force_render, inputs=selected_run, outputs=view_outputs)
+        for button, accept_fn in ((accept_btn, accept_review), (accept_finish_btn, accept_finish)):
+            button.click(accept_fn, inputs=selected_run).success(
+                force_render, inputs=selected_run, outputs=view_outputs
+            )
         delete_btn.click(confirm_delete, outputs=[delete_btn, confirm_delete_btn])
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
@@ -564,6 +718,8 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
         for name, label in labelled:
             if has_guidance_slot(workspace.prompts.get(name, "")):
                 slots.setdefault(name, label)
+    if has_guidance_slot(workspace.prompts.get(EDITOR_PROMPT, "")):
+        slots.setdefault(EDITOR_PROMPT, "Editor (if on)")
     return list(slots.items())
 
 
@@ -585,6 +741,70 @@ def _step_model_overrides(
         # steps the run didn't have (pipeline changed since) fall back to the default
         values.append(used[0] if used and used[0] != default else DEFAULT_CHOICE)
     return values
+
+
+def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
+    """The editor model dropdown value that reproduces a run's editor (or the default)."""
+    if run.editor is None:
+        return config_default or DEFAULT_CHOICE
+    if run.editor.model_id == run.default_model:
+        return DEFAULT_CHOICE
+    return run.editor.model_id
+
+
+def _review_header(record: StepRecord) -> str:
+    if record.pending_feedback is not None:
+        return f"### Revising *{record.step.label}* on your feedback…"
+    return (
+        f"### Reviewing *{record.step.label}*\n\nSend feedback for a revision, or accept "
+        "the latest version to continue."
+    )
+
+
+def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
+    """The step's versions as a chat: drafts and edits collapsed, then feedback rounds."""
+    messages: list[dict[str, Any]] = []
+    versions = record.versions
+    for i, version in enumerate(versions):
+        superseded = any(v.source == "editor" for v in versions[i + 1 :])
+        if version.source == "writer":
+            message: dict[str, Any] = {"role": "assistant", "content": version.output or ""}
+            if superseded:
+                message["metadata"] = {"title": f"Writer's draft ({version.model_id})"}
+            messages.append(message)
+        elif version.source == "editor":
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": edits_markdown(version.edits) or "No edits needed.",
+                    "metadata": {
+                        "title": f"Editor ({version.model_id}): {len(version.edits)} edits"
+                    },
+                }
+            )
+            messages.append({"role": "assistant", "content": version.output or ""})
+        else:
+            messages.append({"role": "user", "content": version.feedback or ""})
+            messages.append({"role": "assistant", "content": version.output or "*Revising…*"})
+    if not versions and record.output:  # from before versions were recorded
+        messages.append({"role": "assistant", "content": record.output})
+    return messages
+
+
+def _versions_summary(record: StepRecord) -> str:
+    """e.g. 'writer → editor (5 edits) → 2 feedback'."""
+    parts: list[str] = []
+    feedback = 0
+    for version in record.versions:
+        if version.source == "writer":
+            parts.append("writer")
+        elif version.source == "editor":
+            parts.append(f"editor ({len(version.edits)} edits)")
+        else:
+            feedback += 1
+    if feedback:
+        parts.append(f"{feedback} feedback")
+    return " → ".join(parts)
 
 
 def _complete_label(steps: list[StepRecord], start: int, added: list[PlannedStep]) -> str:
@@ -641,8 +861,10 @@ def _step_row(record: StepRecord) -> list[str | int]:
         record.status,
         record.attempts,
         "" if record.input_tokens is None else str(record.input_tokens),
+        "" if record.cache_read_tokens is None else str(record.cache_read_tokens),
         "" if record.output_tokens is None else str(record.output_tokens),
         seconds,
+        _versions_summary(record),
         "\n".join(record.notes),
     ]
 
@@ -655,25 +877,35 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         f"{run.steps_done}/{run.steps_total} steps · {run.genre_name} · "
         f"{', '.join(models_used(steps))}",
     ]
-    if run.status in ACTIVE_STATUSES:
-        pending = next((r for r in steps if r.status == "pending"), None)
-        if pending is not None:
-            verb = "Working on" if run.status == "running" else "Queued, next"
-            current = f"{verb}: *{pending.step.label}* ({pending.step.model_id})"
-            if pending.started_at and run.status == "running":
-                current += (
-                    f" · attempt {pending.attempts + 1} · "
-                    f"started {pending.started_at.astimezone():%H:%M:%S}"
-                )
-            lines.append(current)
-            if pending.notes:
-                lines.append(f"⚠️ Last retry: {pending.notes[-1]}")
+    unfinished = next((r for r in steps if r.status != "done"), None)
+    if run.status in ACTIVE_STATUSES and unfinished is not None:
+        verb = "Working on" if run.status == "running" else "Queued, next"
+        current = f"{verb}: *{unfinished.step.label}* ({unfinished.step.model_id})"
+        if run.status == "running":
+            current += _stage(run, unfinished)
+        lines.append(current)
+        if unfinished.notes:
+            lines.append(f"⚠️ Last retry: {unfinished.notes[-1]}")
+    if run.status == "awaiting_review" and unfinished is not None:
+        lines.append(f"💬 Waiting for your review: *{unfinished.step.label}*")
     if run.error:
         lines.append(f"**Error:** `{run.error}`")
     s = run.settings
+    editor = f" · editor {run.editor.model_id}" if run.editor else ""
     lines.append(
-        f"<small>{s.n_chapters} chapters × ~{s.words_per_chapter} words · "
-        f"temperature {s.temperature} · min_p {s.min_p} · max_tokens {s.max_tokens} · "
+        f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
+        f"temperature {s.temperature} · min_p {s.min_p} · max_tokens {s.max_tokens}{editor} · "
         f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`</small>"
     )
     return "\n\n".join(lines)
+
+
+def _stage(run: RunRecord, record: StepRecord) -> str:
+    """What a running step is doing: writing (which attempt), editing or revising."""
+    if record.pending_feedback is not None:
+        return " · revising on your feedback"
+    if record.versions and run.editor is not None and record.step.kind == "chapter":
+        return f" · editing with {run.editor.model_id}"
+    if record.started_at is None:
+        return ""
+    return f" · attempt {record.attempts + 1} · started {record.started_at.astimezone():%H:%M:%S}"
