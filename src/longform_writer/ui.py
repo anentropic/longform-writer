@@ -5,6 +5,7 @@ import uuid
 from typing import TYPE_CHECKING, Any, cast
 
 import gradio as gr
+import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import GenerationSettings
@@ -55,6 +56,32 @@ CSS = """
 #story-view .prose h2 { font-size: calc(2 * var(--text-xl)); }
 #story-view .prose h3 { font-size: calc(2 * var(--text-lg)); }
 """
+
+
+def builtin_themes() -> dict[str, type[gr_themes.Base]]:
+    """Gradio's built-in themes by lowercase name (e.g. `soft`, `ocean`, `citrus`)."""
+    themes: dict[str, type[gr_themes.Base]] = {}
+    for name in dir(gr_themes):
+        attr = getattr(gr_themes, name)
+        if isinstance(attr, type) and issubclass(attr, gr_themes.Base):
+            themes[name.lower()] = attr
+    return themes
+
+
+def resolve_theme(name: str | None) -> gr_themes.Base | str | None:
+    """Turn the config's theme name into what `launch(theme=...)` expects."""
+    if name is None or not name.strip():
+        return None  # Gradio's default
+    themes = builtin_themes()
+    if name.strip().lower() in themes:
+        return themes[name.strip().lower()]()
+    if "/" in name:
+        return name.strip()  # a Hugging Face Hub theme, fetched by Gradio at launch
+    raise ValueError(
+        f"Unknown theme {name!r}: use one of {', '.join(sorted(themes))}, "
+        "or a Hub theme like 'owner/name'"
+    )
+
 
 _STATUS_ICONS = {
     "pending": "⏳",
