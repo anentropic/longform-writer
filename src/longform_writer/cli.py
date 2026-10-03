@@ -3,6 +3,7 @@
 import argparse
 import logging
 import os
+import warnings
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -31,6 +32,11 @@ def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     # .env lives beside config.yaml; existing environment variables take precedence
     load_dotenv(args.config.resolve().parent / ".env")
+    # OpenAI reasoning models don't take temperature; pydantic-ai drops it, and config.yaml
+    # explains why, so the warning on every such request is just noise
+    warnings.filterwarnings(
+        "ignore", message=r"Sampling parameters .* are not supported when reasoning is enabled"
+    )
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )

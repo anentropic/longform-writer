@@ -30,6 +30,12 @@ ui:
 # cost. Anthropic models need it switched on (openrouter_cache_messages: true for a 5 minute
 # cache, or '1h', which outlasts pauses for review in interactive runs but costs more to
 # write). Other providers cache automatically. The Steps table shows cached input tokens.
+#
+# OpenAI models don't accept temperature while they reason (and ignore min_p), so with
+# reasoning on, as it must be for the gpt-6.1 models, those settings don't apply to them.
+#
+# Free models (`:free`) cost nothing but have daily request limits, are often rate limited
+# by their providers, and may log prompts: fine for test runs, not for private writing.
 models:
   anthropic/claude-sonnet-5.5:
     openrouter_reasoning: {effort: low}   # reasoning is mandatory
@@ -37,19 +43,44 @@ models:
   anthropic/claude-opus-5.5:
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
+  anthropic/claude-fable-5.1:
+    openrouter_reasoning: {effort: low}   # mandatory
+    openrouter_cache_messages: true
+  openai/gpt-6-luna:                      # no 6.1 release of luna yet
+    openrouter_reasoning: {effort: low}   # mandatory
   openai/gpt-6.1-sol:
+    openrouter_reasoning: {effort: low}   # mandatory
+  openai/gpt-6-astra:                     # no 6.1 release of astra yet
     openrouter_reasoning: {effort: low}   # mandatory
   google/gemini-3.8-flash:
     openrouter_reasoning: {effort: low}   # mandatory
   moonshotai/kimi-k3:
-    openrouter_reasoning: {enabled: false}   # on by default, at max effort
+    openrouter_reasoning: {enabled: false} # on by default, at max effort
   z-ai/glm-5.3:
+    openrouter_reasoning: {effort: low}   # mandatory, default max
+  z-ai/glm-5.3-flash:                     # cheap
     openrouter_reasoning: {effort: low}   # mandatory, default max
   deepseek/deepseek-v4-pro:
     openrouter_reasoning: {enabled: false}
-  deepseek/deepseek-v4.1-flash:   # very cheap; handy for trial runs
+  deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
     openrouter_reasoning: {enabled: false}
+  nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
+    openrouter_reasoning: {enabled: false}
+  nvidia/nemotron-3-super-120b-a12b:free: # free; faster, sticks to small edits
+    openrouter_reasoning: {enabled: false}
+  qwen/qwen3.8-27b:free:                  # free; fast, lighter edits
+    openrouter_reasoning: {enabled: false}
+
 default_model: google/gemini-3.8-flash
+
+# The optional chapter editor, switched on per run in the UI (New story > Editor). After
+# each chapter is written, it gets prompts/editor.md as instructions and replies with
+# targeted find/replace edits, which are applied before the story continues. Both versions
+# are kept; the Revisions tab shows the edits.
+editor:
+  model: anthropic/claude-sonnet-5.5   # default editor model; unset means the run's model
+  context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
+  recent_chapters: 2   # how many of the preceding chapters it sees
 
 # Run-wide defaults; the first five can be overridden per run in the UI.
 generation:
@@ -89,12 +120,3 @@ pipeline:
   #   model: openai/gpt-5-mini
   #   max_tokens: 1000
   #   min_response_chars: 50
-
-# The optional chapter editor, switched on per run in the UI (New story > Editor). After
-# each chapter is written, it gets prompts/editor.md as instructions and replies with
-# targeted find/replace edits, which are applied before the story continues. Both versions
-# are kept; the Revisions tab shows the edits.
-editor:
-  model: anthropic/claude-sonnet-5.5   # default editor model; unset means the run's model
-  context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
-  recent_chapters: 2   # how many of the preceding chapters it sees

@@ -51,6 +51,10 @@ check:
     prek run --all-files
     uv run pytest
 
+# Show OpenRouter pricing for the models in config.yaml
+pricing config="config.yaml":
+    uv run python scripts/model_pricing.py {{config}}
+
 # List runs in the database (status, progress, genre, model)
 runs:
     @sqlite3 -header -column {{db}} "SELECT substr(id, 1, 8) AS id, datetime(created_at, 'localtime') AS created, status, (SELECT COUNT(*) FROM steps WHERE run_id = runs.id AND status = 'done') || '/' || (SELECT COUNT(*) FROM steps WHERE run_id = runs.id) AS progress, genre_name AS genre, default_model AS model FROM runs ORDER BY created_at DESC"
