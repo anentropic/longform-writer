@@ -58,6 +58,8 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"Invalid ui.theme in {args.config}: {e}") from e
 
     repo = Repository(config.database_path)
+    if failed := repo.fail_working_rounds():
+        logger.info("Marked %d unfinished revision round(s) as failed", failed)
     if interrupted := repo.mark_stale_running_as_interrupted():
         logger.info(
             "Marked %d unfinished run(s) as interrupted; complete them from the UI", interrupted

@@ -139,3 +139,62 @@ def test_shutdown_leaves_queued_runs_interrupted(repo: Repository, workspace: Wo
     jobs.shutdown()
     assert status(repo, "first") == "interrupted"
     assert status(repo, "queued") == "interrupted"
+
+
+def test_revision_work_leaves_the_run_status_alone(repo: Repository, workspace: Workspace):
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    try:
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        started = threading.Event()
+        seen: list[object] = []
+
+        async def work(factory: object) -> None:
+            seen.append(factory)
+            started.set()
+            await asyncio.Event().wait()
+
+        cancelled: list[str] = []
+        assert jobs.submit_revision("run1", work, on_cancel=lambda: cancelled.append("run1"))
+        started.wait(timeout=5)
+        assert jobs.is_active("run1")
+        assert not jobs.submit_revision("run1", work, on_cancel=lambda: None)  # one per run
+        assert status(repo, "run1") == "completed"
+        assert isinstance(seen[0], FakeLLM)
+
+        assert jobs.cancel("run1")
+        wait_for(lambda: not jobs.is_active("run1"))
+        assert status(repo, "run1") == "completed"
+        assert cancelled == ["run1"]
+    finally:
+        jobs.shutdown()
+
+
+def test_revision_cancelled_while_queued_cleans_up(repo: Repository, workspace: Workspace):
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    try:
+        for run_id in ("busy", "queued"):
+            create_run(repo, workspace, run_id)
+            jobs.submit(run_id)
+            jobs.wait(run_id, timeout=10)
+        started = threading.Event()
+
+        async def hold(_factory: object) -> None:
+            started.set()
+            await asyncio.Event().wait()
+
+        async def never(_factory: object) -> None:
+            raise AssertionError("cancelled before it could start")
+
+        cancelled: list[str] = []
+        jobs.submit_revision("busy", hold, on_cancel=lambda: cancelled.append("busy"))
+        assert started.wait(timeout=5)
+        # waits for the only slot, which "busy" holds
+        jobs.submit_revision("queued", never, on_cancel=lambda: cancelled.append("queued"))
+        assert jobs.cancel("queued")
+        wait_for(lambda: not jobs.is_active("queued"))
+        assert cancelled == ["queued"]
+        assert status(repo, "queued") == "completed"
+    finally:
+        jobs.shutdown()

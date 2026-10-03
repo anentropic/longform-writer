@@ -23,8 +23,10 @@ CHAPTER_PLACEHOLDERS = COMMON_PLACEHOLDERS | {"chapter_number"}
 # revise.md, sent with the user's feedback in interactive runs
 REVISE_PLACEHOLDERS = frozenset({"feedback"})
 
-# the chapter editor's instructions (rendered with COMMON_PLACEHOLDERS) and the feedback prompt
+# the chapter editor's and the Revise chat's instructions (rendered with COMMON_PLACEHOLDERS),
+# and the prompt sent with feedback in interactive runs
 EDITOR_PROMPT = "editor"
+REVISE_STORY_PROMPT = "revise_story"
 REVISE_PROMPT = "revise"
 
 _EXCESS_BLANK_LINES = re.compile(r"\n{3,}")

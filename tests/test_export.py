@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import load_workspace
+from longform_writer.domain import StepEdit
 from longform_writer.export import (
     file_stem,
     metadata,
@@ -223,3 +224,23 @@ async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: W
 def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     assert revisions_markdown(repo.get_steps("run1")).startswith("*No revisions")
+
+
+async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspace):
+    run, steps = await generated(repo, workspace)
+    number = repo.start_round(run.id, "chat", "rev/model", request="Fix.")
+    repo.add_round_edits(run.id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
+    repo.finish_round(run.id, number, status="ready", reply="Done.")
+
+    (current,) = metadata(run, steps, repo.get_rounds(run.id))["revision_rounds"]
+    assert (current["kind"], current["request"], current["reply"]) == ("chat", "Fix.", "Done.")
+    assert current["edits"] == [
+        {
+            "number": 1,
+            "step_index": 3,
+            "status": "proposed",
+            "find": "Write",
+            "replace": "Wrote",
+            "reason": "Tense.",
+        }
+    ]
