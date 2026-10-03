@@ -32,7 +32,7 @@ if TYPE_CHECKING:
 DEFAULT_CHOICE = "(default)"
 REFRESH_SECONDS = 3
 
-RUN_HEADERS = ["", "Created", "Status", "Progress", "Genre", "Model(s)", "Prompt"]
+RUN_HEADERS = ["", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
 # clicking this column copies the run's parameters to the New story form
 REUSE_COLUMN = 0
 REUSE_LABEL = "↩ Reuse"
@@ -491,7 +491,7 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
 
 
 def _fingerprint(runs: list[RunRecord], selected: RunRecord | None) -> str:
-    parts = [f"{r.id}:{r.status}:{r.steps_done}" for r in runs]
+    parts = [f"{r.id}:{r.status}:{r.steps_done}:{r.title}" for r in runs]
     if selected is not None:
         parts.append(f"selected={selected.id}:{selected.updated_at.isoformat()}")
     return "|".join(parts)
@@ -517,6 +517,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
+        run.title or "—",
         run.genre_name,
         run.default_model,
         prompt if len(prompt) <= 80 else prompt[:79] + "…",
@@ -543,6 +544,7 @@ def _step_row(record: StepRecord) -> list[str | int]:
 def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     lines = [
         f"## {story_title(run)}",
+        *([f"> {run.teaser}"] if run.teaser else []),
         f"{_STATUS_ICONS.get(run.status, '')} **{run.status}** · "
         f"{run.steps_done}/{run.steps_total} steps · {run.genre_name} · "
         f"{', '.join(models_used(steps))}",

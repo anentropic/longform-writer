@@ -8,7 +8,14 @@ import pytest
 from longform_writer.config import ConfigError, load_workspace
 from longform_writer.genres import Genre, load_genres
 
-from .conftest import MINIMAL_CONFIG, MINIMAL_PROMPTS, REPO_ROOT, write_workspace
+from .conftest import (
+    MINIMAL_CONFIG,
+    MINIMAL_PROMPTS,
+    REPO_ROOT,
+    TITLE_CONFIG,
+    TITLE_PROMPTS,
+    write_workspace,
+)
 
 if TYPE_CHECKING:
     from longform_writer.config import Workspace
@@ -23,6 +30,7 @@ def test_shipped_workspace_loads():
         "final_plan",
         "characters",
         "chapters",
+        "title",
     ]
     assert workspace.config.default_model in workspace.config.models
     assert "Space Western" in workspace.genres
@@ -165,3 +173,19 @@ class TestLoadGenres:
         genres = load_genres(REPO_ROOT / "genres.yaml")
         assert genres
         assert all(genre.example for genre in genres.values())
+
+
+class TestTitleStep:
+    def test_title_step_after_chapters(self, title_workspace: Workspace):
+        title = title_workspace.config.steps[-1]
+        assert (title.name, title.config.type, title.prompt_names) == ("title", "title", ("title",))
+
+    def test_title_step_must_follow_chapters(self, tmp_path: Path):
+        config = MINIMAL_CONFIG.replace("pipeline:\n", "pipeline:\n  title:\n    type: title\n")
+        with pytest.raises(ConfigError, match="must come after the chapters step"):
+            load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))
+
+    def test_at_most_one_title_step(self, tmp_path: Path):
+        config = TITLE_CONFIG + "  blurb:\n    type: title\n"
+        with pytest.raises(ConfigError, match="at most one `type: title` step"):
+            load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))

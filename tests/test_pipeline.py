@@ -22,15 +22,18 @@ from longform_writer.pipeline import (
     build_history,
     clean_output,
     generate_run,
+    parse_title_teaser,
 )
 
 from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
+    TITLE_REPLY,
     FakeLLM,
     create_run,
     last_prompt,
     make_steps,
+    title_llm,
     write_workspace,
 )
 
@@ -355,3 +358,64 @@ class TestGenerateRun:
         run = repo.get_run(run_id)
         assert run is not None
         assert (run.status, run.steps_done) == ("cancelled", 1)
+
+
+class TestTitleStep:
+    def test_planned_as_title_kind(self, title_workspace: Workspace):
+        last = make_steps(title_workspace)[-1]
+        assert (last.name, last.kind, last.prompt) == ("title", "title", "Title it.")
+
+    @pytest.mark.parametrize(
+        "reply",
+        [
+            "Title: The Last Witness\nTeaser: She solved every case but her own.",
+            '**Title:** "The Last Witness"\n\n**Teaser:** She solved every case\nbut her own.',
+            "## Title: The Last Witness\n## Teaser: She solved every case but her own.",
+            "Teaser: She solved every case but her own.\nTitle: The Last Witness",
+        ],
+    )
+    def test_parses_reply_variants(self, reply: str):
+        assert parse_title_teaser(reply) == (
+            "The Last Witness",
+            "She solved every case but her own.",
+        )
+
+    @pytest.mark.parametrize(
+        ("reply", "problem"),
+        [
+            ("The Last Witness", "missing the `Title:` or `Teaser:` line"),
+            ("Title: The Last Witness\nTeaser:  ", "empty title or teaser"),
+            ("Title: X\nTeaser: " + "y" * 281, "teaser too long (281 chars, max 280)"),
+        ],
+    )
+    def test_reports_why_parsing_failed(self, reply: str, problem: str):
+        result = parse_title_teaser(reply)
+        assert isinstance(result, str) and problem in result
+
+    @pytest.mark.anyio
+    async def test_sets_run_title_and_teaser(self, repo: Repository, title_workspace: Workspace):
+        run_id = create_run(repo, title_workspace)
+        await generate_run(run_id, repo, title_llm())
+
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"
+        assert (run.title, run.teaser) == (
+            "The Last Witness",
+            "She solved every case but her own.",
+        )
+        # judged on format, so the short reply isn't rejected by min_response_chars
+        title_step = repo.get_steps(run_id)[-1]
+        assert (title_step.output, title_step.attempts) == (TITLE_REPLY, 1)
+
+    @pytest.mark.anyio
+    async def test_malformed_reply_is_retried(self, repo: Repository, title_workspace: Workspace):
+        replies = iter(["Here's a title: The Last Witness!", TITLE_REPLY])
+        llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Title it") else p)
+        run_id = create_run(repo, title_workspace)
+        await generate_run(run_id, repo, llm)
+
+        title_step = repo.get_steps(run_id)[-1]
+        assert title_step.attempts == 2
+        assert title_step.notes == ["attempt 1: reply is missing the `Title:` or `Teaser:` line"]
+        run = repo.get_run(run_id)
+        assert run is not None and run.title == "The Last Witness"

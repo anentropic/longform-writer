@@ -46,6 +46,34 @@ class StepFailedError(RuntimeError):
     pass
 
 
+TEASER_MAX_CHARS = 280  # tweet length
+
+# `Title:` / `Teaser:` labels, tolerating markdown decoration like **Title:** or ## Title:
+_TITLE_LINE = re.compile(r"^[\s#*_>-]*title[\s*_]*:[\s*_]*(.+)$", re.IGNORECASE | re.MULTILINE)
+_TEASER_START = re.compile(r"^[\s#*_>-]*teaser[\s*_]*:[\s*_]*", re.IGNORECASE | re.MULTILINE)
+
+
+def parse_title_teaser(text: str) -> tuple[str, str] | str:
+    """Extract (title, teaser) from a title step's reply, or return why that failed."""
+    title_match = _TITLE_LINE.search(text)
+    teaser_match = _TEASER_START.search(text)
+    if title_match is None or teaser_match is None:
+        return "reply is missing the `Title:` or `Teaser:` line"
+    title = _strip_decoration(title_match.group(1))
+    # the teaser runs to the end of the reply (or to the Title line, if that comes after it)
+    end = title_match.start() if title_match.start() > teaser_match.end() else len(text)
+    teaser = _strip_decoration(" ".join(text[teaser_match.end() : end].split()))
+    if not title or not teaser:
+        return "reply has an empty title or teaser"
+    if len(teaser) > TEASER_MAX_CHARS:
+        return f"teaser too long ({len(teaser)} chars, max {TEASER_MAX_CHARS})"
+    return title, teaser
+
+
+def _strip_decoration(value: str) -> str:
+    return value.strip().strip("*_").strip().strip("\"'“”‘’").strip()
+
+
 def plan_steps(
     workspace: Workspace,
     *,
@@ -115,7 +143,8 @@ def plan_steps(
     for pipeline_step in config.steps:
         if not pipeline_step.is_chapters:
             (prompt_name,) = pipeline_step.prompt_names
-            add(pipeline_step, prompt_name, kind="prompt", label=pipeline_step.label)
+            kind: StepKind = "title" if pipeline_step.config.type == "title" else "prompt"
+            add(pipeline_step, prompt_name, kind=kind, label=pipeline_step.label)
             continue
         first, middle, last = pipeline_step.prompt_names
         for number in range(1, settings.n_chapters + 1):
@@ -241,6 +270,21 @@ async def _run_step(
                     f"after {len(output)} chars of text"
                 )
                 hit_token_limit = True
+            elif step.kind == "title":
+                # judged on its format rather than its length
+                parsed = parse_title_teaser(output)
+                if isinstance(parsed, str):
+                    problem = parsed
+                else:
+                    repo.complete_step(
+                        run_id,
+                        step.index,
+                        output=output,
+                        input_tokens=input_tokens,
+                        output_tokens=output_tokens,
+                    )
+                    repo.set_title(run_id, title=parsed[0], teaser=parsed[1])
+                    return
             elif len(output) < step.settings.min_response_chars:
                 problem = (
                     f"response too short ({len(output)} chars, "

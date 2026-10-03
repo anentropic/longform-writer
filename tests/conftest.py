@@ -128,6 +128,22 @@ def workspace(tmp_path: Path) -> Workspace:
     return load_workspace(write_workspace(tmp_path))
 
 
+TITLE_CONFIG = MINIMAL_CONFIG + "  title:\n    type: title\n"
+TITLE_PROMPTS = {**MINIMAL_PROMPTS, "title": "Title it.\n\n{genre_guidance}"}
+TITLE_REPLY = "Title: The Last Witness\nTeaser: She solved every case but her own."
+
+
+@pytest.fixture
+def title_workspace(tmp_path: Path) -> Workspace:
+    """A workspace whose pipeline ends with a `type: title` step."""
+    return load_workspace(write_workspace(tmp_path, config=TITLE_CONFIG, prompts=TITLE_PROMPTS))
+
+
+def title_llm() -> FakeLLM:
+    """Echoes prompts, but answers the title prompt in the expected format."""
+    return FakeLLM(reply=lambda _m, p: TITLE_REPLY if p.startswith("Title it") else p)
+
+
 @pytest.fixture
 def repo(tmp_path: Path) -> Repository:
     return Repository(tmp_path / "data" / "test.db")

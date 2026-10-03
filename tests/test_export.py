@@ -17,7 +17,14 @@ from longform_writer.export import (
 )
 from longform_writer.pipeline import generate_run
 
-from .conftest import MINIMAL_CONFIG, MINIMAL_PROMPTS, FakeLLM, create_run, write_workspace
+from .conftest import (
+    MINIMAL_CONFIG,
+    MINIMAL_PROMPTS,
+    FakeLLM,
+    create_run,
+    title_llm,
+    write_workspace,
+)
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -103,3 +110,41 @@ def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspa
     long_run = dataclasses.replace(run, story_prompt="word " * 40)
     title = story_title(long_run)
     assert len(title) <= 80 and title.endswith("…")
+
+
+async def test_exports_use_generated_title_and_teaser(
+    repo: Repository, title_workspace: Workspace, tmp_path: Path
+):
+    run_id = create_run(repo, title_workspace)
+    await generate_run(run_id, repo, title_llm())
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+
+    story = story_markdown(run, steps)
+    assert story.startswith("# The Last Witness\n\n**She solved every case but her own.**\n")
+    assert file_stem(run) == "the-last-witness-run1"
+    paths = write_exports(run, steps, tmp_path / "exports")
+    with zipfile.ZipFile(paths.bundle) as bundle:
+        meta = json.loads(bundle.read("the-last-witness-run1/metadata.json"))
+    assert (meta["title"], meta["teaser"]) == (
+        "The Last Witness",
+        "She solved every case but her own.",
+    )
+
+
+def test_write_exports_replaces_files_from_an_earlier_title(
+    repo: Repository, workspace: Workspace, tmp_path: Path
+):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    exports = tmp_path / "exports"
+    old = write_exports(run, repo.get_steps("run1"), exports)
+    titled = dataclasses.replace(run, title="The Last Witness")
+    new = write_exports(titled, repo.get_steps("run1"), exports)
+
+    assert not old.story.exists()
+    assert sorted(p.name for p in (exports / "run1").iterdir()) == sorted(
+        p.name for p in (new.story, new.planning, new.bundle)
+    )
