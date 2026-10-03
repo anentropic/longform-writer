@@ -228,3 +228,16 @@ def test_clicking_other_cells_selects_the_run(
     assert selected == "run1"
     assert tabs == gr.update()
     assert all(value == gr.update() for value in form)
+
+
+def test_library_shows_title_and_teaser(
+    repo: Repository, title_workspace: Workspace, jobs: JobManager
+):
+    create_run(repo, title_workspace)
+    repo.set_title("run1", title="The Last Witness", teaser="She solved every case but her own.")
+    render = handler(build_app(title_workspace, repo, jobs), "force_render")
+    _fingerprint, table, _ids, _detail, header, *_ = render("run1")
+
+    assert table["headers"][4] == "Title"
+    assert table["data"][0][4] == "The Last Witness"
+    assert header.startswith("## The Last Witness\n\n> She solved every case but her own.\n")

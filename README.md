@@ -45,6 +45,7 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 | Final plan | `final_plan.md` | Revised intention and chapter plan |
 | Characters | `characters.md` | Character profiles |
 | Chapters | `chapter_first.md`, `chapter.md`, `chapter_last.md` | One turn per chapter |
+| Title & teaser | `title.md` | A title and a tweet-length teaser for the finished story |
 
 When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs or resumes.
 
@@ -73,6 +74,8 @@ Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 a
   - `temperature`, `min_p`, `max_tokens`, `min_response_chars`
 
   Exactly one step must have `type: chapters`. It expands into one turn per chapter.
+
+  An optional `type: title` step, placed after the chapters, names the story. Its reply must contain a `Title:` line and a `Teaser:` line, and the teaser can be at most 280 characters. A reply that doesn't match is retried with the reason recorded. The parsed title and teaser are stored on the run and shown in the Library, and the title is used in the downloads. The title step is judged on this format rather than on `min_response_chars`.
 
 **Model priority per step:** UI per-step override, then the step's `model` in config, then the run's all-steps model.
 

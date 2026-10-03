@@ -9,7 +9,7 @@ if TYPE_CHECKING:
     from longform_writer.config import GenerationSettings
 
 type RunStatus = Literal["pending", "running", "completed", "failed", "cancelled", "interrupted"]
-type StepKind = Literal["prompt", "chapter"]
+type StepKind = Literal["prompt", "chapter", "title"]
 type StepStatus = Literal["pending", "done"]
 
 ACTIVE_STATUSES: frozenset[RunStatus] = frozenset({"pending", "running"})
@@ -80,3 +80,6 @@ class RunRecord:
     finished_at: datetime | None
     steps_done: int
     steps_total: int
+    # written by the pipeline's `type: title` step, if it has one
+    title: str | None = None
+    teaser: str | None = None

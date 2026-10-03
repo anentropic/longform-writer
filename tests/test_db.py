@@ -3,7 +3,10 @@
 import sqlite3
 from typing import TYPE_CHECKING
 
-from longform_writer.db import Repository
+import pytest
+
+from longform_writer import db
+from longform_writer.db import SCHEMA_VERSION, Repository
 
 from .conftest import create_run, make_steps
 
@@ -58,17 +61,127 @@ def test_failed_attempts_accumulate_notes_and_tokens(repo: Repository, workspace
     assert len(done.notes) == 2
 
 
-def test_migrates_v1_database(tmp_path: Path, workspace: Workspace):
-    path = tmp_path / "old.db"
-    create_run(Repository(path), workspace)
-    with sqlite3.connect(path) as conn:  # turn it back into a v1 database
-        conn.execute("ALTER TABLE steps DROP COLUMN notes")
-        conn.execute("PRAGMA user_version = 1")
+# The schema as first shipped (version 1), frozen: migrations must upgrade this exact
+# schema to match a fresh database. Never edit it to follow later changes.
+V1_SCHEMA = """
+CREATE TABLE runs (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    default_model TEXT NOT NULL,
+    genre_name TEXT NOT NULL,
+    genre_json TEXT NOT NULL,
+    story_prompt TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error TEXT,
+    started_at TEXT,
+    finished_at TEXT
+);
+CREATE TABLE steps (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    step_index INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    label TEXT NOT NULL,
+    chapter_number INTEGER,
+    prompt_name TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    settings_json TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    output TEXT,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    started_at TEXT,
+    finished_at TEXT,
+    PRIMARY KEY (run_id, step_index)
+);
+CREATE INDEX runs_created_at ON runs(created_at);
+INSERT INTO runs VALUES ('old', '2026-10-01T00:00:00+00:00', '2026-10-01T00:00:00+00:00',
+    'run/model', 'Noir', '{}', 'A prompt.', '{}', 'completed', NULL, NULL, NULL);
+INSERT INTO steps (run_id, step_index, name, kind, label, prompt_name, prompt, model_id,
+    settings_json, status, output, attempts)
+VALUES ('old', 1, 'brainstorm', 'prompt', 'Brainstorm', 'brainstorm', 'Go.', 'run/model',
+    '{"temperature": 0.7, "min_p": 0.1, "max_tokens": 4000, "min_response_chars": 500,
+    "extras": {}}', 'done', 'Ideas.', 1);
+PRAGMA user_version = 1;
+"""
 
-    repo = Repository(path)
-    assert repo.get_steps("run1")[0].notes == []
+
+def _schema(path: Path) -> dict[str, list[tuple[object, ...]]]:
+    """Each table's columns as (name, type, notnull, default, pk), sorted by name."""
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 2
+        tables = [
+            row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        ]
+        return {
+            table: sorted(
+                tuple(column[1:]) for column in conn.execute(f"PRAGMA table_info({table})")
+            )
+            for table in sorted(tables)
+        }
+
+
+def _old_database(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.executescript(V1_SCHEMA)
+    return path
+
+
+def test_migrated_schema_matches_fresh_schema(tmp_path: Path):
+    Repository(tmp_path / "fresh.db")
+    migrated = _old_database(tmp_path / "old.db")
+    Repository(migrated)
+    assert _schema(migrated) == _schema(tmp_path / "fresh.db")
+    with sqlite3.connect(migrated) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_migration_keeps_existing_data(tmp_path: Path):
+    repo = Repository(_old_database(tmp_path / "old.db"))
+    run = repo.get_run("old")
+    assert run is not None
+    assert (run.status, run.title, run.teaser) == ("completed", None, None)
+    step = repo.get_steps("old")[0]
+    assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
+
+
+def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path = tmp_path / "current.db"
+    Repository(path)
+    before = _schema(path)
+    monkeypatch.setattr(db, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
+    monkeypatch.setitem(
+        db._MIGRATIONS,
+        SCHEMA_VERSION + 1,
+        ["ALTER TABLE runs ADD COLUMN extra TEXT", "THIS IS NOT SQL"],
+    )
+
+    with pytest.raises(sqlite3.OperationalError):
+        Repository(path)
+    # the first statement succeeded but was rolled back with the second
+    assert _schema(path) == before
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+
+
+def test_refuses_database_from_newer_app(tmp_path: Path):
+    path = tmp_path / "future.db"
+    Repository(path)
+    with sqlite3.connect(path) as conn:
+        conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+    with pytest.raises(RuntimeError, match="newer than this app supports"):
+        Repository(path)
+
+
+def test_set_title(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.set_title("run1", title="The Water Baron", teaser="A drone saw everything.")
+    run = repo.get_run("run1")
+    assert run is not None
+    assert (run.title, run.teaser) == ("The Water Baron", "A drone saw everything.")
 
 
 def test_status_timestamps(repo: Repository, workspace: Workspace):

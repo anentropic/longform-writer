@@ -24,6 +24,9 @@ class ExportPaths:
 
 
 def story_title(run: RunRecord) -> str:
+    """The generated title, or a stand-in from the prompt until there is one."""
+    if run.title:
+        return run.title
     first_line = run.story_prompt.strip().splitlines()[0] if run.story_prompt.strip() else ""
     if len(first_line) > _TITLE_MAX:
         first_line = first_line[: _TITLE_MAX - 1].rsplit(" ", 1)[0] + "…"
@@ -38,6 +41,7 @@ def story_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     chapters = [r for r in steps if r.step.kind == "chapter" and r.output]
     header = [
         f"# {story_title(run)}",
+        *([f"**{run.teaser}**"] if run.teaser else []),
         f"*{run.genre_name} · {', '.join(models_used(steps))} · {run.created_at:%Y-%m-%d}*",
         _quote(run.story_prompt),
     ]
@@ -68,6 +72,7 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
     return {
         "run_id": run.id,
         "title": story_title(run),
+        "teaser": run.teaser,
         "status": run.status,
         "created_at": run.created_at.isoformat(),
         "started_at": run.started_at.isoformat() if run.started_at else None,
@@ -111,7 +116,9 @@ def delete_exports(run_id: str, exports_dir: Path) -> None:
 def write_exports(run: RunRecord, steps: Sequence[StepRecord], exports_dir: Path) -> ExportPaths:
     """Write story, planning and bundle files for a run; returns their paths."""
     out_dir = exports_dir / run.id
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # file names follow the title, so clear out any written under an earlier one
+    shutil.rmtree(out_dir, ignore_errors=True)
+    out_dir.mkdir(parents=True)
     stem = file_stem(run)
     story = story_markdown(run, steps)
     planning = planning_markdown(run, steps)

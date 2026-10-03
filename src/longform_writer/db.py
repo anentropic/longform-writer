@@ -23,7 +23,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -38,7 +38,9 @@ CREATE TABLE IF NOT EXISTS runs (
     status TEXT NOT NULL,
     error TEXT,
     started_at TEXT,
-    finished_at TEXT
+    finished_at TEXT,
+    title TEXT,
+    teaser TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -64,9 +66,12 @@ CREATE TABLE IF NOT EXISTS steps (
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
 
-# schema version -> statements upgrading the previous version to it
+# Schema version -> statements upgrading the previous version to it. `_SCHEMA` always
+# describes the latest version: when adding a migration, update it to match (the
+# tests check a migrated database ends up identical to a fresh one).
 _MIGRATIONS = {
     2: ["ALTER TABLE steps ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'"],
+    3: ["ALTER TABLE runs ADD COLUMN title TEXT", "ALTER TABLE runs ADD COLUMN teaser TEXT"],
 }
 
 _RUN_SELECT = """
@@ -96,21 +101,42 @@ class Repository:
     def __init__(self, path: Path) -> None:
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode = WAL")
-            version: int = conn.execute("PRAGMA user_version").fetchone()[0]
-            is_new = (
-                conn.execute(
-                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
-                ).fetchone()[0]
-                == 0
-            )
-            if not is_new:
-                for target in range(version + 1, SCHEMA_VERSION + 1):
-                    for statement in _MIGRATIONS.get(target, []):
+        self._migrate()
+
+    def _migrate(self) -> None:
+        """Create or upgrade the schema in one transaction, so a failure changes nothing."""
+        # autocommit mode, so the transaction is ours: sqlite3 won't commit around the DDL
+        conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode = WAL")  # can't be changed inside a transaction
+            conn.execute("BEGIN IMMEDIATE")  # take the write lock before reading the version
+            try:
+                version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+                if version > SCHEMA_VERSION:
+                    raise RuntimeError(
+                        f"{self.path} has schema version {version}, newer than this app "
+                        f"supports ({SCHEMA_VERSION})"
+                    )
+                is_new = (
+                    conn.execute(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
+                    ).fetchone()[0]
+                    == 0
+                )
+                if not is_new:
+                    for target in range(version + 1, SCHEMA_VERSION + 1):
+                        for statement in _MIGRATIONS.get(target, []):
+                            conn.execute(statement)
+                for statement in _SCHEMA.split(";"):
+                    if statement.strip():
                         conn.execute(statement)
-            conn.executescript(_SCHEMA)
-            conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.close()
 
     @contextmanager
     def _connect(self) -> Generator[sqlite3.Connection]:
@@ -249,6 +275,13 @@ class Repository:
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
+    def set_title(self, run_id: str, *, title: str, teaser: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET title = ?, teaser = ?, updated_at = ? WHERE id = ?",
+                (title, teaser, _ts(_now()), run_id),
+            )
+
     def delete_run(self, run_id: str) -> None:
         with self._connect() as conn:
             conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
@@ -284,6 +317,8 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         finished_at=_parse_ts(row["finished_at"]),
         steps_done=row["steps_done"],
         steps_total=row["steps_total"],
+        title=row["title"],
+        teaser=row["teaser"],
     )
 
 

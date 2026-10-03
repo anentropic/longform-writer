@@ -47,7 +47,8 @@ class ChapterPrompts(_Strict):
 class StepConfig(_Strict):
     """One entry of the `pipeline` map; an empty YAML value means all defaults."""
 
-    type: Literal["prompt", "chapters"] = "prompt"
+    type: Literal["prompt", "chapters", "title"] = "prompt"
+    """`title`: the reply must give `Title:` and `Teaser:` lines, stored on the run."""
     prompt: str | None = None
     label: str | None = None
     model: str | None = None
@@ -59,7 +60,7 @@ class StepConfig(_Strict):
 
     @model_validator(mode="after")
     def _check_prompts_field(self) -> Self:
-        if self.type == "prompt" and self.prompts is not None:
+        if self.type != "chapters" and self.prompts is not None:
             raise ValueError("`prompts` is only valid on a `type: chapters` step")
         if self.type == "chapters" and self.prompt is not None:
             raise ValueError("a `type: chapters` step takes `prompts`, not `prompt`")
@@ -116,11 +117,19 @@ class AppConfig(_Strict):
 
     @model_validator(mode="after")
     def _check_pipeline(self) -> Self:
+        names = list(self.pipeline)
         chapter_steps = [name for name, step in self.pipeline.items() if step.type == "chapters"]
         if len(chapter_steps) != 1:
             raise ValueError(
                 f"pipeline must contain exactly one `type: chapters` step, found {chapter_steps}"
             )
+        title_steps = [name for name, step in self.pipeline.items() if step.type == "title"]
+        if len(title_steps) > 1:
+            raise ValueError(
+                f"pipeline can have at most one `type: title` step, found {title_steps}"
+            )
+        if title_steps and names.index(title_steps[0]) < names.index(chapter_steps[0]):
+            raise ValueError("the `type: title` step must come after the chapters step")
         return self
 
     @property
