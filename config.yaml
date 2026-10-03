@@ -42,7 +42,7 @@ models:
     openrouter_reasoning: {enabled: false}
   deepseek/deepseek-v4.1-flash:   # very cheap; handy for trial runs
     openrouter_reasoning: {enabled: false}
-default_model: anthropic/claude-sonnet-5.5
+default_model: google/gemini-3.8-flash
 
 # Run-wide defaults; the first five can be overridden per run in the UI.
 generation:
