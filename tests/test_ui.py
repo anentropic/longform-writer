@@ -8,7 +8,7 @@ import gradio.themes as gr_themes
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Finalise, NewRun
+from longform_writer.domain import Finalise, NewRun, StepEdit
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
 from longform_writer.ui import _guidance_slots, build_app, resolve_theme
@@ -18,6 +18,7 @@ from .conftest import (
     FakeLLM,
     create_run,
     finish_run,
+    make_editor,
     title_llm,
     write_workspace,
 )
@@ -181,6 +182,9 @@ def test_generate_uses_edited_guidance_and_background(
         gen.temperature,
         gen.min_p,
         gen.max_tokens,
+        "one-shot",
+        False,  # no editor
+        "(default)",
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -242,8 +246,11 @@ def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManag
 def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
     selected, tabs, model, genre, background, prompt, n_chapters, _words, temp, *rest = values
-    _min_p, _max_tokens, *per_step = rest
+    _min_p, _max_tokens, mode, use_editor, editor_model, *per_step = rest
     return {
+        "mode": mode,
+        "use_editor": use_editor,
+        "editor_model": editor_model,
         "selected": selected,
         "tabs": tabs,
         "model": model,
@@ -423,3 +430,140 @@ def test_escaped_slot_gets_no_guidance_box(tmp_path: Path):
     workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
     assert "plan" not in dict(_guidance_slots(workspace))
     assert "brainstorm" in dict(_guidance_slots(workspace))
+
+
+def test_generate_with_interactive_mode_and_editor(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    start_run = handler(build_app(workspace, repo, jobs), "start_run")
+    gen = workspace.config.generation
+    ids: list[str] = []
+    for editor_choice in ("(default)", "ed/model"):
+        _tabs, run_id, _ = start_run(
+            "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter, gen.temperature,
+            gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
+            *["(default)"] * 3, *NOIR_GUIDANCE,
+        )  # fmt: skip
+        jobs.wait(run_id, timeout=10)
+        ids.append(run_id)
+
+    runs = [repo.get_run(run_id) for run_id in ids]
+    assert [(r.mode, r.editor.model_id) for r in runs if r and r.editor] == [
+        ("interactive", "run/model"),  # (default): the all-steps model
+        ("interactive", "ed/model"),
+    ]
+    assert all(r and r.status == "awaiting_review" for r in runs)
+
+    # reusing a run brings its mode and editor back
+    select_in_table = handler(build_app(workspace, repo, jobs), "select_in_table")
+    newest_first = [r.id for r in repo.list_runs()]
+    form = unpack_form(select_in_table(newest_first, select(newest_first.index(ids[1]), 0)))
+    assert (form["mode"], form["use_editor"], form["editor_model"]) == (
+        "interactive",
+        True,
+        "ed/model",
+    )
+    form = unpack_form(select_in_table(newest_first, select(newest_first.index(ids[0]), 0)))
+    assert form["editor_model"] == "(default)"
+
+
+def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
+    """The review panel's parts of a forced render."""
+    values = handler(app, "force_render")(run_id)
+    header, complete, *_rest = values[4:]
+    panel, review_header, chat, send, accept, accept_finish, revisions = values[9:16]
+    return {
+        "header": header,
+        "complete": complete,
+        "panel": panel,
+        "review_header": review_header,
+        "chat": chat,
+        "buttons": (send, accept, accept_finish),
+        "revisions": revisions,
+        "steps": values[-1],
+    }
+
+
+class TestReview:
+    def test_interactive_run_waits_with_the_review_panel(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        view = review_view(build_app(workspace, repo, jobs))
+
+        assert view["panel"].visible
+        assert "💬 Waiting for your review: *Brainstorm*" in view["header"]
+        assert view["header"].count("<small>interactive · ") == 1
+        assert not view["complete"].visible  # accepting continues the run, not Complete
+        assert view["review_header"].startswith("### Reviewing *Brainstorm*")
+        assert [m["role"] for m in view["chat"]] == ["assistant"]
+        assert all(button.interactive for button in view["buttons"])
+        status, attempts, *_tokens_and_seconds, versions, notes = view["steps"]["data"][0][3:]
+        assert (status, attempts, versions, notes) == ("review", 1, "writer", "")
+        assert view["steps"]["headers"][5:8] == ["In tokens", "Cached", "Out tokens"]
+
+    def test_feedback_then_accept_then_finish(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+
+        with pytest.raises(gr.Error, match="Write some feedback first"):
+            handler(app, "send_feedback")("run1", "  ")
+        assert handler(app, "send_feedback")("run1", " Darker. ") == ""
+        jobs.wait("run1", timeout=10)
+        view = review_view(app)
+        assert [(m["role"], m["content"]) for m in view["chat"]][1:] == [
+            ("user", "Darker."),
+            ("assistant", "[run/model] Revise it: Darker."),
+        ]
+        assert "### 2. Revision on feedback" in view["revisions"]
+        assert view["steps"]["data"][0][-2] == "writer → 1 feedback"
+
+        handler(app, "accept_review")("run1")
+        jobs.wait("run1", timeout=10)
+        steps = repo.get_steps("run1")
+        assert (steps[0].output, steps[1].status) == ("[run/model] Revise it: Darker.", "review")
+
+        handler(app, "accept_finish")("run1")
+        jobs.wait("run1", timeout=10)
+        run = repo.get_run("run1")
+        assert run is not None
+        assert (run.status, run.mode, run.steps_done) == ("completed", "one-shot", 5)
+        assert not review_view(app)["panel"].visible
+        with pytest.raises(gr.Error, match="isn't waiting for review"):
+            handler(app, "accept_review")("run1")
+
+    def test_editor_versions_in_the_chat(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        editor = make_editor(workspace)
+        create_run(repo, workspace, mode="interactive", editor=editor)
+        repo.promote_step("run1", 1, output="Ideas.")
+        repo.promote_step("run1", 2, output="Plan.")
+        edits = [StepEdit(find="one", replace="One", reason="Capitalise.")]
+        repo.add_version("run1", 3, source="writer", model_id="run/model", output="Chapter one.")
+        repo.add_version(
+            "run1", 3, source="editor", model_id="ed/model", output="Chapter One.", edits=edits
+        )
+        repo.set_step_status("run1", 3, "review")
+        repo.set_status("run1", "awaiting_review")
+        view = review_view(build_app(workspace, repo, jobs))
+
+        draft, edit_list, edited = view["chat"]
+        assert draft["metadata"]["title"] == "Writer's draft (run/model)"
+        assert edit_list["metadata"]["title"] == "Editor (ed/model): 1 edits"
+        assert edit_list["content"] == "1. Capitalise.\n   - ~~one~~\n   - One"
+        assert edited["content"] == "Chapter One."
+        assert view["steps"]["data"][2][-2] == "writer → editor (1 edits)"
+        assert "editor ed/model" in view["header"]
+
+
+def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "editor": "Edit it.\n\n{genre_guidance}"}
+    workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
+    assert dict(_guidance_slots(workspace))["editor"] == "Editor (if on)"

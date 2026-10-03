@@ -16,14 +16,18 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Finalise, NewRun, PlannedStep, StepRecord
+from longform_writer.domain import Finalise, NewRun, PlannedStep, StepEdit, StepRecord
 from longform_writer.pipeline import (
+    FEEDBACK_ACK,
+    FEEDBACK_NOTE,
     StepFailedError,
     build_history,
     clean_output,
     generate_run,
     parse_finalise,
     plan_completion,
+    promote,
+    revise_prompt,
 )
 
 from .conftest import (
@@ -32,12 +36,15 @@ from .conftest import (
     TITLE_CONFIG,
     TITLE_PROMPTS,
     TITLE_REPLY,
+    Edits,
     FakeLLM,
     create_run,
     finish_run,
     last_prompt,
+    make_editor,
     make_steps,
     title_llm,
+    user_prompts,
     write_workspace,
 )
 
@@ -509,7 +516,7 @@ class TestPlanCompletion:
 
     def test_nothing_to_add_to_a_finalised_run(self, repo: Repository, title_workspace: Workspace):
         create_run(repo, title_workspace)
-        repo.complete_step("run1", 6, output=TITLE_REPLY, finalise=EXPECTED_FINALISE)
+        repo.promote_step("run1", 6, output=TITLE_REPLY, finalise=EXPECTED_FINALISE)
         finish_run(repo)
         assert self.completion(repo, title_workspace) == (7, [])
 
@@ -534,3 +541,230 @@ class TestPlanCompletion:
         create_run(repo, title_workspace)
         finish_run(repo)
         assert self.completion(repo, workspace) == (7, [])
+
+
+def replies(messages: list[ModelMessage]) -> list[str]:
+    return [
+        part.content
+        for message in messages
+        if isinstance(message, ModelResponse)
+        for part in message.parts
+        if isinstance(part, TextPart)
+    ]
+
+
+@pytest.mark.anyio
+async def test_cached_tokens_are_counted(repo: Repository, workspace: Workspace):
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        usage = RequestUsage(input_tokens=100, cache_read_tokens=60, output_tokens=10)
+        return ModelResponse(parts=[TextPart(last_prompt(messages))], usage=usage)
+
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+    brainstorm = repo.get_steps(run_id)[0]
+    assert (brainstorm.input_tokens, brainstorm.cache_read_tokens) == (100, 60)
+    assert brainstorm.versions[0].cache_read_tokens == 60
+
+
+EDITOR_CONFIG = MINIMAL_CONFIG + "editor:\n  context_steps: [plan]\n  recent_chapters: 1\n"
+
+
+@pytest.fixture
+def editor_workspace(tmp_path: Path) -> Workspace:
+    return load_workspace(write_workspace(tmp_path, config=EDITOR_CONFIG))
+
+
+def shout(_message: str) -> Edits:
+    return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]
+
+
+async def accept_current(repo: Repository, run_id: str, llm: FakeLLM) -> None:
+    """Accept the step in review and run on to the next one."""
+    record = next(r for r in repo.get_steps(run_id) if r.status == "review")
+    promote(repo, run_id, record)
+    await generate_run(run_id, repo, llm)
+
+
+def feedback(repo: Repository, workspace: Workspace, run_id: str, index: int, text: str) -> None:
+    prompt = revise_prompt(workspace, text)
+    repo.add_feedback(run_id, index, model_id="run/model", feedback=text, prompt=prompt)
+
+
+LAST_CHAPTER_PROMPT = "Finish with chapter 3.\n\nGenre guidance (Noir):\nEnd badly."
+
+
+@pytest.mark.anyio
+class TestEditor:
+    async def test_edits_each_chapter_and_promotes_the_edit(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
+        await generate_run(run_id, repo, llm)
+
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"
+        steps = repo.get_steps(run_id)
+        assert [len(r.versions) for r in steps] == [1, 1, 2, 2, 2]
+        chapter1 = steps[2]
+        assert chapter1.output == "[run/model] Write CHAPTER 1."
+        writer, editor = chapter1.versions
+        assert writer.output == "[run/model] Write chapter 1."
+        assert (editor.source, editor.model_id) == ("editor", "ed/model")
+        assert editor.edits == [StepEdit(find="chapter", replace="CHAPTER", reason="Emphasis.")]
+        assert chapter1.attempts == 1  # the editor's call isn't a writer attempt
+
+        # once per chapter, on the editor's model, with its instructions and context
+        assert [model for model, _ in llm.editor_calls] == ["ed/model"] * 3
+        _, messages = llm.editor_calls[1]
+        first = messages[0]
+        assert isinstance(first, ModelRequest)
+        assert first.instructions == "Edit this Noir chapter."
+        assert user_prompts(messages)[-1] == (
+            "## Plan\n\n[test/other] Make the plan.\n\n"
+            "## Chapter 1 (already edited, for context)\n\n[run/model] Write CHAPTER 1.\n\n"
+            "# Chapter 2: edit this chapter\n\n[run/model] Write chapter 2."
+        )
+        # later steps replay the edited chapters
+        _, last = llm.calls[-1]
+        assert replies(last)[2:] == ["[run/model] Write CHAPTER 1.", "[run/model] Write CHAPTER 2."]
+
+    async def test_failing_editor_fails_the_run_and_resuming_only_edits(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
+        run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
+        await generate_run(run_id, repo, bad)
+
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed"
+        assert run.error is not None and "failed after 3 editor attempts" in run.error
+        chapter1 = repo.get_steps(run_id)[2]
+        assert (chapter1.status, len(chapter1.versions), chapter1.attempts) == ("pending", 1, 1)
+        assert chapter1.notes[0].startswith("editor attempt 1: unexpected model behaviour")
+
+        good = FakeLLM(edits=shout)
+        await generate_run(run_id, repo, good)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"
+        # chapter 1's draft was kept: only chapters 2 and 3 were written
+        assert [last_prompt(m) for _, m in good.calls] == ["Write chapter 2.", LAST_CHAPTER_PROMPT]
+        assert repo.get_steps(run_id)[2].output == "[run/model] Write CHAPTER 1."
+
+
+@pytest.mark.anyio
+class TestInteractive:
+    async def test_pauses_after_each_step(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        run_id = create_run(repo, workspace, mode="interactive")
+        await generate_run(run_id, repo, fake_llm)
+
+        run = repo.get_run(run_id)
+        assert run is not None and (run.status, run.steps_done) == ("awaiting_review", 0)
+        assert [r.status for r in repo.get_steps(run_id)][:2] == ["review", "pending"]
+        # resuming with no feedback and nothing accepted changes nothing
+        await generate_run(run_id, repo, fake_llm)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "awaiting_review"
+        assert len(fake_llm.calls) == 1
+
+        await accept_current(repo, run_id, fake_llm)
+        steps = repo.get_steps(run_id)
+        assert [r.status for r in steps][:3] == ["done", "review", "pending"]
+        assert len(fake_llm.calls) == 2
+
+    async def test_feedback_revises_and_later_steps_recall_it(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        run_id = create_run(repo, workspace, mode="interactive")
+        await generate_run(run_id, repo, fake_llm)
+        for text in ("Darker.", "Shorter."):
+            feedback(repo, workspace, run_id, 1, text)
+            await generate_run(run_id, repo, fake_llm)
+
+        brainstorm = repo.get_steps(run_id)[0]
+        prompt = brainstorm.step.prompt
+        assert [v.output for v in brainstorm.versions] == [
+            f"[run/model] {prompt}",
+            "[run/model] Revise it: Darker.",
+            "[run/model] Revise it: Shorter.",
+        ]
+        # the second revision saw the first draft and the first round
+        _, messages = fake_llm.calls[-1]
+        assert user_prompts(messages) == [prompt, "Revise it: Darker.", "Revise it: Shorter."]
+        run = repo.get_run(run_id)
+        assert run is not None and (run.status, brainstorm.status) == ("awaiting_review", "review")
+
+        await accept_current(repo, run_id, fake_llm)
+        brainstorm, plan, *_ = repo.get_steps(run_id)
+        assert (brainstorm.output, plan.status) == ("[run/model] Revise it: Shorter.", "review")
+        # the plan saw the accepted revision and a note of the feedback, not the drafts
+        _, messages = fake_llm.calls[-1]
+        assert user_prompts(messages) == [
+            prompt,
+            f"{FEEDBACK_NOTE}\n\n- Darker.\n- Shorter.",
+            "Make the plan.",
+        ]
+        assert replies(messages) == ["[run/model] Revise it: Shorter.", FEEDBACK_ACK]
+
+    async def test_switching_to_one_shot_finishes_the_run(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        run_id = create_run(repo, workspace, mode="interactive")
+        await generate_run(run_id, repo, fake_llm)
+        repo.set_mode(run_id, "one-shot")
+        await accept_current(repo, run_id, fake_llm)
+
+        run = repo.get_run(run_id)
+        assert run is not None and (run.status, run.steps_done) == ("completed", 5)
+
+    async def test_editor_runs_before_review_and_not_after_feedback(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        editor = make_editor(editor_workspace)
+        run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):  # brainstorm and plan
+            await accept_current(repo, run_id, llm)
+
+        chapter1 = repo.get_steps(run_id)[2]
+        assert chapter1.status == "review"
+        assert [v.source for v in chapter1.versions] == ["writer", "editor"]
+        feedback(repo, editor_workspace, run_id, 3, "Longer.")
+        await generate_run(run_id, repo, llm)
+        # the revision starts from the edited chapter, and isn't edited again
+        _, messages = llm.calls[-1]
+        assert replies(messages)[-1] == "[run/model] Write CHAPTER 1."
+        assert len(llm.editor_calls) == 1
+        assert repo.get_steps(run_id)[2].versions[-1].output == "[run/model] Revise it: Longer."
+
+    async def test_title_revision_must_keep_the_format(
+        self, repo: Repository, title_workspace: Workspace
+    ):
+        revisions = iter(["Title: Only a title", TITLE_REPLY])
+
+        def reply(_model: str, prompt: str) -> str:
+            if prompt.startswith("Title it"):
+                return TITLE_REPLY
+            return next(revisions) if prompt.startswith("Revise it") else prompt
+
+        llm = FakeLLM(reply=reply)
+        run_id = create_run(repo, title_workspace, mode="interactive")
+        await generate_run(run_id, repo, llm)
+        while repo.get_steps(run_id)[-1].status != "review":
+            await accept_current(repo, run_id, llm)
+
+        feedback(repo, title_workspace, run_id, 6, "Snappier title.")
+        await generate_run(run_id, repo, llm)
+        title = repo.get_steps(run_id)[-1]
+        assert title.notes == [
+            "revision attempt 1: reply is missing `Teaser:`, `Synopsis:`, `Author's notes:`"
+        ]
+        assert title.versions[-1].output == TITLE_REPLY
+
+        await accept_current(repo, run_id, llm)
+        run = repo.get_run(run_id)
+        assert run is not None and (run.status, run.title) == ("completed", "The Last Witness")

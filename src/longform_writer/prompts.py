@@ -20,6 +20,12 @@ COMMON_PLACEHOLDERS = frozenset(
     }
 )
 CHAPTER_PLACEHOLDERS = COMMON_PLACEHOLDERS | {"chapter_number"}
+# revise.md, sent with the user's feedback in interactive runs
+REVISE_PLACEHOLDERS = frozenset({"feedback"})
+
+# the chapter editor's instructions (rendered with COMMON_PLACEHOLDERS) and the feedback prompt
+EDITOR_PROMPT = "editor"
+REVISE_PROMPT = "revise"
 
 _EXCESS_BLANK_LINES = re.compile(r"\n{3,}")
 
@@ -30,9 +36,8 @@ def load_prompts(prompts_dir: Path) -> dict[str, str]:
     return {path.stem: path.read_text() for path in sorted(prompts_dir.glob("*.md"))}
 
 
-def validate_template(template: str, *, chapter: bool) -> list[str]:
+def validate_template(template: str, allowed: frozenset[str]) -> list[str]:
     """Return a list of problems with the template's placeholders (empty if valid)."""
-    allowed = CHAPTER_PLACEHOLDERS if chapter else COMMON_PLACEHOLDERS
     try:
         fields = _field_names(template)
     except ValueError as e:
