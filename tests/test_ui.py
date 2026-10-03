@@ -12,13 +12,15 @@ from longform_writer.config import load_workspace
 from longform_writer.domain import Finalise, NewRun, StepEdit
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
-from longform_writer.ui import _guidance_slots, build_app, resolve_theme
+from longform_writer.ui import _guidance_slots, build_app, edit_diff_html, resolve_theme
 
 from .conftest import (
     MINIMAL_PROMPTS,
     FakeLLM,
+    Reply,
     create_run,
     finish_run,
+    last_prompt,
     make_editor,
     title_llm,
     write_workspace,
@@ -615,3 +617,161 @@ def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
     prompts = {**MINIMAL_PROMPTS, "editor": "Edit it.\n\n{genre_guidance}"}
     workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
     assert dict(_guidance_slots(workspace))["editor"] == "Editor (if on)"
+
+
+def revise_tab(values: list[Any]) -> dict[str, Any]:
+    """The Revise tab's parts of a render, in `view_outputs` order."""
+    note, chat, key, ticks, apply, reject, send, editor_pass, redo = values[16:25]
+    return {
+        "note": note,
+        "chat": chat,
+        "key": key,
+        "ticks": ticks,
+        "apply": apply,
+        "reject": reject,
+        "send": send,
+        "editor_pass": editor_pass,
+        "redo": redo,
+        "story": values[-4],
+    }
+
+
+VERB_EDITS: Reply = {
+    "message": "Changed the verbs.",
+    "edits": [
+        {"chapter": 1, "find": "Write", "replace": "Wrote", "reason": "Past tense."},
+        {"chapter": 2, "find": "Write", "replace": "Penned", "reason": "Livelier."},
+    ],
+}
+
+
+class TestRevise:
+    def finished_app(
+        self, repo: Repository, workspace: Workspace, llm: FakeLLM
+    ) -> tuple[gr.Blocks, JobManager]:
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        return build_app(workspace, repo, jobs), jobs
+
+    def test_chat_proposes_edits_to_tick_and_apply(self, repo: Repository, workspace: Workspace):
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
+        try:
+            idle = revise_tab(handler(app, "force_render")("run1"))
+            assert idle["send"].interactive and idle["editor_pass"].interactive
+            assert idle["key"] == gr.update()  # still no edits to decide on
+            assert not idle["apply"].visible
+            assert not idle["redo"].visible  # no title step
+
+            with pytest.raises(gr.Error, match="Write a message first"):
+                handler(app, "send_revision")("run1", "rev/model", " ")
+            assert handler(app, "send_revision")("run1", "rev/model", "Past tense.") == ""
+            jobs.wait("run1", timeout=10)
+
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticks"]) == ("run1:1", [1, 2])
+            assert view["apply"].visible and view["reject"].visible
+            assert not view["send"].interactive  # decide on the edits first
+            assert "**2 proposed edits** below" in view["note"]
+            assert [m["role"] for m in view["chat"]] == ["user", "assistant"]
+            assert view["chat"][1]["content"] == (
+                "Changed the verbs.\n\n- #1 Chapter 1: Past tense. •\n- #2 Chapter 2: Livelier. •"
+            )
+            with pytest.raises(gr.Error, match="Decide on the proposed edits first"):
+                handler(app, "send_revision")("run1", "rev/model", "More.")
+
+            # a render while the same round is pending leaves the cards (and ticks) alone
+            same = revise_tab(handler(app, "force_render")("run1", "run1:1"))
+            assert same["key"] == gr.update() and same["ticks"] == gr.update()
+
+            handler(app, "apply_ticked")("run1", [2])
+            view = revise_tab(handler(app, "force_render")("run1", "run1:1"))
+            assert (view["key"], view["ticks"]) == (None, [])
+            assert "[run/model] Penned chapter 2." in view["story"]
+            assert "[run/model] Write chapter 1." in view["story"]
+            assert view["chat"][1]["content"].endswith("Livelier. ✅")
+            assert view["send"].interactive
+        finally:
+            jobs.shutdown()
+
+    def test_editor_pass_then_reject_all(self, repo: Repository, workspace: Workspace):
+        def shout(_m: str) -> list[dict[str, str]]:
+            return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(edits=shout))
+        try:
+            handler(app, "run_editor_pass")("run1", "ed/model")
+            jobs.wait("run1", timeout=10)
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert view["ticks"] == [1, 2, 3]
+            assert view["chat"][0]["content"].startswith("Editor pass (ed/model)")
+
+            handler(app, "reject_all")("run1")
+            (current,) = repo.get_rounds("run1")
+            assert [e.status for e in current.edits] == ["rejected"] * 3
+            assert "CHAPTER" not in revise_tab(handler(app, "force_render")("run1"))["story"]
+        finally:
+            jobs.shutdown()
+
+    def test_redo_finalise_after_edits(self, repo: Repository, title_workspace: Workspace):
+        llm = title_llm()
+        llm.revise = lambda _m: VERB_EDITS
+        app, jobs = self.finished_app(repo, title_workspace, llm)
+        try:
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.")
+            jobs.wait("run1", timeout=10)
+            handler(app, "apply_ticked")("run1", [1, 2])
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert view["redo"].visible
+            assert "**Redo Finalise** updates the title" in view["note"]
+
+            handler(app, "redo_finalise")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and (run.status, run.steps_done) == ("completed", 6)
+            titles = [m for _, m in llm.calls if last_prompt(m).startswith("Title it")]
+            assert len(titles) == 2
+            # the second Finalise replayed the edited chapters
+            assert "Wrote chapter 1." in str(titles[-1])
+            assert not revise_tab(handler(app, "force_render")("run1"))["redo"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_only_for_finished_stories(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        app = build_app(workspace, repo, jobs)
+        view = revise_tab(handler(app, "force_render")("run1"))
+        assert view["note"] == "*Revising is for finished stories; this one is pending.*"
+        assert not view["send"].interactive
+        for name, args in (
+            ("send_revision", ("run1", "m", "Hi.")),
+            ("run_editor_pass", ("run1", "m")),
+            ("redo_finalise", ("run1",)),
+        ):
+            with pytest.raises(gr.Error, match="Revising is for finished stories"):
+                handler(app, name)(*args)
+
+
+class TestEditDiffHtml:
+    TEXT = "It was late. She let out a breath she didn't know she was holding. The hall was dark."
+
+    def test_marks_changed_words_with_context(self):
+        edit = StepEdit(
+            "She let out a breath she didn't know she was holding.", "She breathed.", ""
+        )
+        assert edit_diff_html(self.TEXT, edit) == (
+            '<div class="diff"><span class="diff-context">It was late. </span>She '
+            '<del class="diff-del">let out a breath she didn&#x27;t know she was holding.</del>'
+            '<ins class="diff-ins">breathed.</ins>'
+            '<span class="diff-context"> The hall was dark.</span></div>'
+        )
+
+    def test_escapes_html_and_trims_long_context(self):
+        text = "word " * 100 + "<b>bold</b>" + " word" * 100
+        html = edit_diff_html(text, StepEdit("<b>bold</b>", "<i>it</i>", ""))
+        assert "<b>" not in html and "&lt;b&gt;" in html and "&lt;i&gt;it" in html
+        assert html.count("…") == 2
+        assert html.index('<span class="diff-context">…word') >= 0

@@ -11,7 +11,7 @@ from longform_writer.domain import StepEdit, StepRecord
 from longform_writer.editor import (
     Edit,
     apply_edits,
-    edit_problems,
+    check_edits,
     editor_agent,
     editor_message,
 )
@@ -30,19 +30,19 @@ def edit(find: str, replace: str = "X") -> Edit:
     return Edit(find=find, replace=replace, reason="Because.")
 
 
-class TestEditProblems:
+class TestCheckEdits:
     def test_unique_non_overlapping_edits_are_fine(self):
-        assert edit_problems(CHAPTER, [edit("She waited."), edit("harder")]) == []
+        assert check_edits(CHAPTER, [edit("She waited."), edit("harder")]) == {}
 
     def test_missing_and_repeated_finds(self):
-        assert edit_problems(CHAPTER, [edit("Snow fell."), edit("Rain fell")]) == [
-            "edit 1 ('Snow fell.'): not found in the chapter",
-            "edit 2 ('Rain fell'): occurs 2 times",
-        ]
+        assert check_edits(CHAPTER, [edit("Snow fell."), edit("Rain fell")]) == {
+            0: "('Snow fell.'): not found in the chapter",
+            1: "('Rain fell'): occurs 2 times",
+        }
 
-    def test_overlapping_edits(self):
-        problems = edit_problems(CHAPTER, [edit("She waited. Rain"), edit("waited")])
-        assert problems == ["edits 1 and 2 overlap"]
+    def test_overlapping_edits_report_the_later_one(self):
+        problems = check_edits(CHAPTER, [edit("She waited. Rain"), edit("waited")])
+        assert problems == {1: "('waited'): overlaps edit 1"}
 
 
 def test_apply_edits_keeps_untouched_text():
@@ -74,7 +74,7 @@ async def test_validator_asks_again_until_every_edit_applies():
     result = await editor_agent.run("Edit it.", model=FunctionModel(respond), deps=CHAPTER)
     assert [e.find for e in result.output.edits] == ["She waited."]
     assert len(retries) == 1
-    assert "'Snow fell.'): not found in the chapter" in retries[0]
+    assert "- edit 1 ('Snow fell.'): not found in the chapter" in retries[0]
 
 
 def records(workspace: Workspace) -> list[StepRecord]:

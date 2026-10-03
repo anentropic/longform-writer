@@ -23,7 +23,7 @@ from longform_writer.domain import NewRun
 from longform_writer.pipeline import plan_editor, plan_steps
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Mapping
 
     from longform_writer.config import Workspace
     from longform_writer.domain import EditorSettings, PlannedStep, RunMode
@@ -63,6 +63,7 @@ MINIMAL_PROMPTS = {
     "chapter_last": "Finish with chapter {chapter_number}.\n\n{genre_guidance}",
     "editor": "Edit this {genre_name} chapter.",
     "revise": "Revise it: {feedback}",
+    "revise_story": "Revise this {genre_name} story.",
 }
 
 MINIMAL_GENRES = """\
@@ -200,6 +201,7 @@ def repo(tmp_path: Path) -> Repository:
 
 
 type Edits = list[dict[str, str]]
+type Reply = Mapping[str, object]  # the Revise chat's structured reply
 
 
 @dataclass
@@ -207,21 +209,29 @@ class FakeLLM:
     """
     Model factory producing FunctionModels that record every call.
 
-    Writer calls get `reply(model_id, prompt)`; editor calls (which have an output tool) get
-    `edits(editor_message)` as the editor's structured reply.
+    Writer calls get `reply(model_id, prompt)`. Calls with an output tool get structured
+    replies: the editor's `edits(editor_message)`, and the Revise chat's
+    `revise(user_message)` (a `{message, edits}` dict).
     """
 
     calls: list[tuple[str, list[ModelMessage]]] = field(default_factory=list)
     reply: Callable[[str, str], str] = lambda model_id, prompt: f"[{model_id}] {prompt}"
     edits: Callable[[str], Edits] = lambda _message: []
     editor_calls: list[tuple[str, list[ModelMessage]]] = field(default_factory=list)
+    revise: Callable[[str], Reply] = lambda _message: {"message": "OK.", "edits": []}
+    revise_calls: list[tuple[str, list[ModelMessage]]] = field(default_factory=list)
 
     def __call__(self, model_id: str) -> FunctionModel:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             if info.output_tools:
-                self.editor_calls.append((model_id, messages))
-                args = {"edits": self.edits(user_prompts(messages)[-1])}
-                return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
+                tool = info.output_tools[0]
+                if "message" in tool.parameters_json_schema.get("properties", {}):
+                    self.revise_calls.append((model_id, messages))
+                    args = dict(self.revise(user_prompts(messages)[-1]))
+                else:
+                    self.editor_calls.append((model_id, messages))
+                    args = {"edits": self.edits(user_prompts(messages)[-1])}
+                return ModelResponse(parts=[ToolCallPart(tool.name, args)])
             self.calls.append((model_id, messages))
             return ModelResponse(parts=[TextPart(self.reply(model_id, last_prompt(messages)))])
 

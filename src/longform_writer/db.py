@@ -10,9 +10,14 @@ from typing import TYPE_CHECKING, Any, cast
 from longform_writer.config import GenerationSettings
 from longform_writer.domain import (
     EditorSettings,
+    EditStatus,
     Finalise,
     NewRun,
     PlannedStep,
+    RevisionEdit,
+    RevisionRound,
+    RoundKind,
+    RoundStatus,
     RunMode,
     RunRecord,
     RunStatus,
@@ -27,10 +32,10 @@ from longform_writer.domain import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Sequence
+    from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -93,6 +98,33 @@ CREATE TABLE IF NOT EXISTS step_versions (
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS revision_rounds (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    round INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    request TEXT,
+    reply TEXT,
+    status TEXT NOT NULL,
+    error TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, round)
+);
+CREATE TABLE IF NOT EXISTS revision_edits (
+    run_id TEXT NOT NULL,
+    round INTEGER NOT NULL,
+    number INTEGER NOT NULL,
+    step_index INTEGER NOT NULL,
+    find TEXT NOT NULL,
+    replace TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'proposed',
+    PRIMARY KEY (run_id, round, number),
+    FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
 
@@ -113,6 +145,7 @@ _MIGRATIONS = {
         "ALTER TABLE runs ADD COLUMN editor_json TEXT",
         "ALTER TABLE steps ADD COLUMN cache_read_tokens INTEGER",
     ],
+    6: [],  # revision_rounds and revision_edits are new, so `_SCHEMA` creates them
 }
 
 _RUN_SELECT = """
@@ -316,24 +349,7 @@ class Repository:
         """Save a writer or editor output; a writer's also counts as one of the attempts."""
         now = _ts(_now())
         with self._connect() as conn:
-            conn.execute(
-                """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    output, edits, input_tokens, output_tokens, cache_read_tokens, created_at)
-                VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    run_id,
-                    step_index,
-                    run_id,
-                    step_index,
-                    source,
-                    model_id,
-                    output,
-                    json.dumps([asdict(edit) for edit in edits]),
-                    *usage,
-                    now,
-                ),
-            )
+            _insert_version(conn, run_id, step_index, source, model_id, output, edits, usage, now)
             _add_usage(conn, run_id, step_index, usage)
             if source == "writer":
                 conn.execute(
@@ -409,6 +425,133 @@ class Repository:
                 (mode, _ts(_now()), run_id),
             )
 
+    def start_round(
+        self, run_id: str, kind: RoundKind, model_id: str, *, request: str | None = None
+    ) -> int:
+        """Open a `working` revision round on a finished story; returns its number."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            (number,) = conn.execute(
+                "SELECT COALESCE(MAX(round), 0) + 1 FROM revision_rounds WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            conn.execute(
+                """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
+                    created_at)
+                VALUES (?, ?, ?, ?, ?, 'working', ?)""",
+                (run_id, number, kind, model_id, request, now),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+        return cast("int", number)
+
+    def add_round_edits(
+        self, run_id: str, round_number: int, edits: Sequence[tuple[int, StepEdit]]
+    ) -> None:
+        """Add proposed edits, as (chapter step index, edit), numbered after any already there."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            (count,) = conn.execute(
+                "SELECT COUNT(*) FROM revision_edits WHERE run_id = ? AND round = ?",
+                (run_id, round_number),
+            ).fetchone()
+            conn.executemany(
+                """INSERT INTO revision_edits (run_id, round, number, step_index, find, replace,
+                    reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                [
+                    (run_id, round_number, count + n, index, e.find, e.replace, e.reason)
+                    for n, (index, e) in enumerate(edits, 1)
+                ],
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def finish_round(
+        self,
+        run_id: str,
+        round_number: int,
+        *,
+        status: RoundStatus,
+        reply: str | None = None,
+        usage: Usage = _NO_USAGE,
+        error: str | None = None,
+    ) -> None:
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE revision_rounds SET status = ?, reply = ?, error = ?,
+                    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?
+                WHERE run_id = ? AND round = ?""",
+                (status, reply, error, *usage, run_id, round_number),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def get_rounds(self, run_id: str) -> list[RevisionRound]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM revision_rounds WHERE run_id = ? ORDER BY round", (run_id,)
+            ).fetchall()
+            edit_rows = conn.execute(
+                "SELECT * FROM revision_edits WHERE run_id = ? ORDER BY round, number", (run_id,)
+            ).fetchall()
+        edits: dict[int, list[RevisionEdit]] = {}
+        for row in edit_rows:
+            edits.setdefault(row["round"], []).append(
+                RevisionEdit(
+                    number=row["number"],
+                    step_index=row["step_index"],
+                    edit=StepEdit(find=row["find"], replace=row["replace"], reason=row["reason"]),
+                    status=cast("EditStatus", row["status"]),
+                )
+            )
+        return [_round_from_row(row, edits.get(row["round"], [])) for row in rows]
+
+    def apply_round(
+        self,
+        run_id: str,
+        round_number: int,
+        *,
+        source: VersionSource,
+        model_id: str,
+        statuses: Mapping[int, EditStatus],
+        updates: Sequence[tuple[int, str, Sequence[StepEdit]]],
+    ) -> None:
+        """
+        Record the decision on a round's edits and apply the accepted ones, all at once.
+
+        `statuses` maps edit numbers to their outcome; `updates` gives each changed chapter as
+        (step index, new text, edits applied), saved as a version that becomes its output.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.executemany(
+                """UPDATE revision_edits SET status = ?
+                WHERE run_id = ? AND round = ? AND number = ?""",
+                [(status, run_id, round_number, n) for n, status in statuses.items()],
+            )
+            for step_index, output, edits in updates:
+                _insert_version(
+                    conn, run_id, step_index, source, model_id, output, edits, _NO_USAGE, now
+                )
+                conn.execute(
+                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
+                    (output, run_id, step_index),
+                )
+            conn.execute(
+                "UPDATE revision_rounds SET status = 'done' WHERE run_id = ? AND round = ?",
+                (run_id, round_number),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def fail_working_rounds(self) -> int:
+        """Mark revision rounds left working by a previous process as failed; call at startup."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """UPDATE revision_rounds SET status = 'failed',
+                    error = 'interrupted: the app stopped while it was running'
+                WHERE status = 'working'"""
+            )
+            return cursor.rowcount
+
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
         with self._connect() as conn:
             _save_finalise(conn, run_id, finalise)
@@ -428,6 +571,37 @@ class Repository:
                 (now, now),
             )
             return cursor.rowcount
+
+
+def _insert_version(
+    conn: sqlite3.Connection,
+    run_id: str,
+    step_index: int,
+    source: VersionSource,
+    model_id: str,
+    output: str,
+    edits: Sequence[StepEdit],
+    usage: Usage,
+    now: str | None,
+) -> None:
+    conn.execute(
+        """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
+            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at)
+        VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
+            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            run_id,
+            step_index,
+            run_id,
+            step_index,
+            source,
+            model_id,
+            output,
+            json.dumps([asdict(edit) for edit in edits]),
+            *usage,
+            now,
+        ),
+    )
 
 
 def _add_usage(conn: sqlite3.Connection, run_id: str, step_index: int, usage: Usage) -> None:
@@ -497,6 +671,25 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         author_notes=row["author_notes"],
         mode=cast("RunMode", row["mode"]),
         editor=_editor_from_json(row["editor_json"]),
+    )
+
+
+def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRound:
+    created_at = _parse_ts(row["created_at"])
+    assert created_at is not None
+    return RevisionRound(
+        round=row["round"],
+        kind=cast("RoundKind", row["kind"]),
+        model_id=row["model_id"],
+        status=cast("RoundStatus", row["status"]),
+        created_at=created_at,
+        request=row["request"],
+        reply=row["reply"],
+        error=row["error"],
+        usage=Usage(
+            row["input_tokens"] or 0, row["output_tokens"] or 0, row["cache_read_tokens"] or 0
+        ),
+        edits=edits,
     )
 
 
