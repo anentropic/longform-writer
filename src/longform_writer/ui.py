@@ -5,6 +5,7 @@ import html
 import re
 import threading
 import uuid
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import gradio as gr
@@ -36,9 +37,13 @@ from longform_writer.pipeline import (
 from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
 from longform_writer.revise import (
     apply_decisions,
+    edit_fit,
     editor_pass,
     finalise_is_stale,
+    reopen_round,
+    restore_before_round,
     revise_story,
+    text_as_of,
 )
 
 if TYPE_CHECKING:
@@ -82,20 +87,8 @@ STEP_HEADERS = [
 ]
 MODE_CHOICES: list[tuple[str, RunMode]] = [("One-shot", "one-shot"), ("Interactive", "interactive")]
 
-# Gradio 6 takes custom CSS at launch(); see cli.main
-CSS = """
-#story-view .prose { font-size: calc(2 * var(--text-md)); }
-#story-view .prose h1 { font-size: calc(2 * var(--text-xxl)); }
-#story-view .prose h2 { font-size: calc(2 * var(--text-xl)); }
-#story-view .prose h3 { font-size: calc(2 * var(--text-lg)); }
-#story-view .prose code { font-size: calc(2 * var(--text-xs)); }
-.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-md); }
-.diff-context { color: var(--body-text-color-subdued); }
-.diff-del { background: #ffd7d5; color: #82071e; text-decoration: line-through; }
-.diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; }
-.dark .diff-del { background: rgba(248, 81, 73, 0.25); color: #ffa198; }
-.dark .diff-ins { background: rgba(46, 160, 67, 0.25); color: #7ee787; }
-"""
+# Gradio 6 takes custom CSS at launch(); see cli.main. Edit style.css to restyle
+CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
@@ -343,6 +336,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 )
                                 editor_pass_btn = gr.Button("Run editor")
                                 redo_finalise_btn = gr.Button("Redo Finalise", visible=False)
+                            with gr.Accordion("Past rounds", open=False):
+                                past_round = gr.Dropdown(
+                                    [],
+                                    value=None,
+                                    label="Round",
+                                    info="Every chat reply and editor pass, newest first. Edits "
+                                    "are shown against the text they were proposed for",
+                                )
+                                past_view = gr.HTML()
+                                with gr.Row():
+                                    reopen_btn = gr.Button(
+                                        "Reopen unapplied edits", interactive=False
+                                    )
+                                    restore_btn = gr.Button(
+                                        "Restore to before this round", interactive=False
+                                    )
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -591,6 +600,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             revise_send,
             editor_pass_btn,
             redo_finalise_btn,
+            past_round,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -615,7 +625,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if key == current_key:
                 key_outputs: list[Any] = [gr.update(), gr.update()]
             else:
-                key_outputs = [key, [e.number for e in ready.edits] if key and ready else []]
+                fit = edit_fit(ready, steps) if key and ready else {}
+                key_outputs = [key, [n for n, problem in fit.items() if problem is None]]
             can_start = finished and open_round is None
             return [
                 _revise_note(run, open_round, stale=stale),
@@ -626,6 +637,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_start),
                 gr.Button(interactive=can_start),
                 gr.Button(visible=stale, interactive=can_start),
+                gr.update(choices=_round_choices(rounds)),
             ]
 
         def force_render(run_id: str | None, current_key: str | None = None) -> list[Any]:
@@ -856,12 +868,49 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.reopen_step(run.id, title.step.index)
                 jobs.submit(run.id)
 
-        def revise_models(run_id: str | None) -> tuple[Any, Any]:
-            """Default the Revise tab's models for the selected run."""
+        def reopen_past(run_id: str | None, number: int | None) -> None:
+            """Offer the viewed round's unapplied edits again, for ticking."""
+            with review_lock:
+                run = finished_run(run_id)
+                no_open_round(run)
+                try:
+                    reopen_round(repo, run.id, int(number or 0))
+                except ValueError as e:
+                    raise gr.Error(str(e)) from e
+
+        def restore_past(run_id: str | None, number: int | None) -> None:
+            """Put the story back as it was just before the viewed round was applied."""
+            with review_lock:
+                run = finished_run(run_id)
+                no_open_round(run)
+                try:
+                    changed = restore_before_round(repo, run.id, int(number or 0))
+                except ValueError as e:
+                    raise gr.Error(str(e)) from e
+            gr.Info(f"Restored {changed} chapter(s) to before round {number}")
+
+        def view_round(run_id: str | None, number: int | None) -> tuple[str, Any, Any]:
+            """The viewed past round's edits, and whether it can be reopened or restored."""
+            off = ("", gr.Button(interactive=False), gr.Button(interactive=False))
+            if not run_id or not number:
+                return off
+            current = next((r for r in repo.get_rounds(run_id) if r.round == number), None)
+            if current is None:
+                return off
+            unapplied = any(e.status != "applied" for e in current.edits)
+            applied = any(e.status == "applied" for e in current.edits)
+            return (
+                _round_html(current, repo.get_steps(run_id)),
+                gr.Button(interactive=current.status in ("done", "failed") and unapplied),
+                gr.Button(interactive=current.applied_at is not None and applied),
+            )
+
+        def revise_models(run_id: str | None) -> tuple[Any, Any, Any]:
+            """Default the Revise tab's models for the selected run, and clear the round view."""
             run = repo.get_run(run_id) if run_id else None
             if run is None:
-                return gr.update(), gr.update()
-            return run.default_model, _editor_pass_model(run, config.editor.model)
+                return gr.update(), gr.update(), None
+            return run.default_model, _editor_pass_model(run, config.editor.model), None
 
         def cancel(run_id: str | None) -> None:
             if run_id and not jobs.cancel(run_id):
@@ -906,8 +955,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         selected_run.change(
-            revise_models, inputs=selected_run, outputs=[revise_model, editor_pass_model]
+            revise_models,
+            inputs=selected_run,
+            outputs=[revise_model, editor_pass_model, past_round],
         )
+        past_view_outputs: list[Any] = [past_view, reopen_btn, restore_btn]
+        past_round.change(view_round, inputs=[selected_run, past_round], outputs=past_view_outputs)
+        for button, action in ((reopen_btn, reopen_past), (restore_btn, restore_past)):
+            button.click(action, inputs=[selected_run, past_round]).success(
+                force_render, inputs=render_inputs, outputs=view_outputs
+            ).then(view_round, inputs=[selected_run, past_round], outputs=past_view_outputs)
         delete_btn.click(confirm_delete, outputs=[delete_btn, confirm_delete_btn])
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
@@ -1017,7 +1074,9 @@ def _revise_messages(
             f"{_EDIT_ICONS[e.status]}"
             for e in r.edits
         )
-        if r.kind == "chat":
+        if r.reopened_from is not None:
+            body = f"Reopened round #{r.reopened_from} ({r.model_id})"
+        elif r.kind == "chat":
             messages.append({"role": "user", "content": r.request or ""})
             body = r.reply or ""
         else:
@@ -1034,46 +1093,110 @@ def _revise_messages(
     return messages
 
 
+_EDIT_STATUS_LABELS = {
+    "proposed": "• proposed",
+    "applied": "✅ applied",
+    "rejected": "✖️ rejected",
+    "stale": "⚠️ stale",
+}
+
+
+def _round_title(r: RevisionRound) -> str:
+    if r.reopened_from is not None:
+        return f"Reopened round #{r.reopened_from}"
+    return "Chat" if r.kind == "chat" else "Editor pass"
+
+
+def _round_choices(rounds: Sequence[RevisionRound]) -> list[tuple[str, int]]:
+    """Decided rounds with edits, newest first, labelled with what became of them."""
+    choices: list[tuple[str, int]] = []
+    for r in reversed(rounds):
+        if r.status not in ("done", "failed") or not r.edits:
+            continue
+        counts = [
+            f"{n} {status}"
+            for status in ("applied", "rejected", "stale")
+            if (n := sum(e.status == status for e in r.edits))
+        ]
+        label = f"#{r.round} · {_round_title(r)} · {r.model_id} · {len(r.edits)} edits"
+        choices.append((f"{label}: {', '.join(counts)}" if counts else label, r.round))
+    return choices
+
+
+def _round_html(r: RevisionRound, steps: Sequence[StepRecord]) -> str:
+    """A past round's edits as diffs, against each chapter's text when they were proposed."""
+    records = {s.step.index: s for s in steps}
+    parts = [f"<p><strong>{html.escape(_round_title(r))}</strong> · {html.escape(r.model_id)}"]
+    if r.request:
+        parts.append(f" · “{html.escape(r.request)}”")
+    parts.append("</p>")
+    current_step: int | None = None
+    for e in sorted(r.edits, key=lambda e: (e.step_index, e.number)):
+        record = records.get(e.step_index)
+        if e.step_index != current_step:
+            current_step = e.step_index
+            label = record.step.label if record else "?"
+            parts.append(f"<h4>{html.escape(label)}</h4>")
+        # no context if the chapter's text from then wasn't kept
+        text = (text_as_of(record, r.created_at) if record else None) or ""
+        parts.append(
+            f"<p>#{e.number} {html.escape(e.edit.reason)} · "
+            f"{_EDIT_STATUS_LABELS[e.status]}</p>{edit_diff_html(text, e.edit)}"
+        )
+    return "".join(parts)
+
+
 _TOKENS = re.compile(r"\s+|\S+")
 _DIFF_CONTEXT = 150
 
 
 def edit_diff_html(text: str, edit: StepEdit) -> str:
     """
-    An edit as a word-level diff, with a little of the chapter around it for context.
+    An edit as separate before and after passages, with a little of the chapter around both.
 
-    Deletions are `<del class="diff-del">`, insertions `<ins class="diff-ins">`, and the
-    context `<span class="diff-context">` (styled in CSS); everything is escaped.
+    Words the edit removes are highlighted in the before (`<del class="diff-del">`), words it
+    adds in the after (`<ins class="diff-ins">`); a cut shows `[cut]` in the after. Context
+    is `<span class="diff-context">` (styled in style.css); everything is escaped.
     """
     start = text.find(edit.find)
-    before = after = ""
+    lead = trail = ""
     if start >= 0:
         end = start + len(edit.find)
-        before = text[max(0, start - _DIFF_CONTEXT) : start]
+        lead = text[max(0, start - _DIFF_CONTEXT) : start]
         if start > _DIFF_CONTEXT:
-            before = "…" + before.split(" ", 1)[-1]
-        after = text[end : end + _DIFF_CONTEXT]
+            lead = "…" + lead.split(" ", 1)[-1]
+        trail = text[end : end + _DIFF_CONTEXT]
         if end + _DIFF_CONTEXT < len(text):
-            after = after.rsplit(" ", 1)[0] + "…"
+            trail = trail.rsplit(" ", 1)[0] + "…"
     old, new = _TOKENS.findall(edit.find), _TOKENS.findall(edit.replace)
-    parts: list[str] = []
+    before: list[str] = []
+    after: list[str] = []
     matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
         if op == "equal":
-            parts.append(html.escape("".join(old[i1:i2])))
+            same = html.escape("".join(old[i1:i2]))
+            before.append(same)
+            after.append(same)
             continue
         if i2 > i1:
-            parts.append(f'<del class="diff-del">{html.escape("".join(old[i1:i2]))}</del>')
+            before.append(f'<del class="diff-del">{html.escape("".join(old[i1:i2]))}</del>')
         if j2 > j1:
-            parts.append(f'<ins class="diff-ins">{html.escape("".join(new[j1:j2]))}</ins>')
-    context = '<span class="diff-context">{}</span>'
-    return (
-        '<div class="diff">'
-        + (context.format(html.escape(before)) if before else "")
-        + "".join(parts)
-        + (context.format(html.escape(after)) if after else "")
-        + "</div>"
-    )
+            after.append(f'<ins class="diff-ins">{html.escape("".join(new[j1:j2]))}</ins>')
+    if not edit.replace:
+        after.append('<span class="diff-cut">[cut]</span>')
+    context = (_context_html(lead), _context_html(trail))
+
+    def side(label: str, body: list[str]) -> str:
+        return (
+            f'<div class="diff-side"><div class="diff-label">{label}</div>'
+            f'<div class="diff">{context[0]}{"".join(body)}{context[1]}</div></div>'
+        )
+
+    return f'<div class="diff-pair">{side("Before", before)}{side("After", after)}</div>'
+
+
+def _context_html(text: str) -> str:
+    return f'<span class="diff-context">{html.escape(text)}</span>' if text else ""
 
 
 def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
@@ -1082,7 +1205,9 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
     current = next((r for r in repo.get_rounds(run_id) if r.round == int(number)), None)
     if current is None:
         return
-    steps = {r.step.index: r for r in repo.get_steps(run_id)}
+    records = repo.get_steps(run_id)
+    steps = {r.step.index: r for r in records}
+    fit = edit_fit(current, records)
     by_step: dict[int, list[RevisionEdit]] = {}
     for proposed in current.edits:
         by_step.setdefault(proposed.step_index, []).append(proposed)
@@ -1091,10 +1216,14 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
         label = record.step.label if record else "?"
         gr.Markdown(f"#### {label} · {len(proposals)} proposed")
         for proposed in proposals:
+            problem = fit.get(proposed.number)
             with gr.Group():
                 # explicit: Gradio doesn't infer interactivity for components made in a render
                 box = gr.Checkbox(
-                    value=True, label=f"#{proposed.number} {proposed.edit.reason}", interactive=True
+                    value=problem is None,
+                    label=f"#{proposed.number} {proposed.edit.reason}"
+                    + (f" ⚠️ no longer fits: edit {problem}" if problem else ""),
+                    interactive=True,
                 )
                 gr.HTML(edit_diff_html(record.output or "" if record else "", proposed.edit))
             box.change(_toggle(proposed.number), inputs=[box, ticked], outputs=ticked, queue=False)
@@ -1149,6 +1278,14 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
                 }
             )
             messages.append({"role": "assistant", "content": version.output or ""})
+        elif version.source == "restore":
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": version.output or "",
+                    "metadata": {"title": f"Restored ({version.model_id})"},
+                }
+            )
         else:
             messages.append({"role": "user", "content": version.feedback or ""})
             messages.append({"role": "assistant", "content": version.output or "*Revising…*"})
@@ -1166,6 +1303,8 @@ def _versions_summary(record: StepRecord) -> str:
             parts.append("writer")
         elif version.source in ("editor", "revision"):
             parts.append(f"{version.source} ({len(version.edits)} edits)")
+        elif version.source == "restore":
+            parts.append(f"restored {version.model_id}")
         else:
             feedback += 1
     if feedback:

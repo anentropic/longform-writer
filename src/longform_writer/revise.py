@@ -7,7 +7,7 @@ applied ones become new chapter versions.
 
 import asyncio
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -45,6 +45,7 @@ from longform_writer.prompts import REVISE_STORY_PROMPT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from datetime import datetime
 
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
@@ -123,33 +124,82 @@ def chat_history(
     """
     Earlier chat rounds as turns, and a note of what became of the last one's edits.
 
-    The note starts the next user turn, so the model knows which edits were applied.
+    The note starts the next user turn, so the model knows which edits were applied. Edits
+    reopened (`reopen_round`) and decided on again update it: by number if they came from the
+    last reply, else as reconsidered earlier edits.
     """
     labels = {r.step.index: r.step.label for r in steps}
+    origins = _reopened_origins(rounds)
     history: list[ModelMessage] = []
-    note = ""
+    last: dict[int, RevisionEdit] = {}  # the last reply's edits, by number, as decided
+    last_round: int | None = None
+    reconsidered: list[RevisionEdit] = []
     for done in rounds:
-        if done.kind != "chat" or done.status != "done" or not done.reply:
+        if done.kind != "chat" or done.status != "done":
             continue
-        proposed = "".join(
-            f"\n{e.number}. {labels.get(e.step_index, '?')}: {e.edit.reason}" for e in done.edits
-        )
-        reply = done.reply + (f"\n\nProposed edits:{proposed}" if proposed else "")
-        history.append(ModelRequest(parts=[UserPromptPart(content=note + (done.request or ""))]))
-        history.append(ModelResponse(parts=[TextPart(content=reply)]))
-        note = decision_note(done.edits)
-    return history, note
+        if done.reply:
+            proposed = "".join(
+                f"\n{e.number}. {labels.get(e.step_index, '?')}: {e.edit.reason}"
+                for e in done.edits
+            )
+            reply = done.reply + (f"\n\nProposed edits:{proposed}" if proposed else "")
+            note = decision_note(list(last.values()), reconsidered, labels)
+            history.append(
+                ModelRequest(parts=[UserPromptPart(content=note + (done.request or ""))])
+            )
+            history.append(ModelResponse(parts=[TextPart(content=reply)]))
+            last, last_round, reconsidered = {e.number: e for e in done.edits}, done.round, []
+        elif done.reopened_from is not None:
+            for e in done.edits:
+                origin_round, number = origins.get((done.round, e.number), (done.round, e.number))
+                if origin_round == last_round and number in last:
+                    last[number] = replace(last[number], status=e.status)
+                else:
+                    reconsidered.append(e)
+    return history, decision_note(list(last.values()), reconsidered, labels)
 
 
-def decision_note(edits: Sequence[RevisionEdit]) -> str:
-    """E.g. '(Of your last edits: applied 1, 3; rejected 2.)', or '' if there were none."""
+def _reopened_origins(rounds: Sequence[RevisionRound]) -> dict[tuple[int, int], tuple[int, int]]:
+    """Each reopened edit, as (round, number): the round and number it was first proposed as."""
+    by_round = {r.round: r for r in rounds}
+    origins: dict[tuple[int, int], tuple[int, int]] = {}
+    for r in rounds:  # in order, so a reopened round's source is already resolved
+        source = by_round.get(r.reopened_from) if r.reopened_from is not None else None
+        if source is None:
+            continue
+        # as reopen_round copies them: the source's unapplied edits, in order
+        unapplied = [e for e in source.edits if e.status != "applied"]
+        for e, was in zip(r.edits, unapplied, strict=False):
+            origins[r.round, e.number] = origins.get(
+                (source.round, was.number), (source.round, was.number)
+            )
+    return origins
+
+
+def decision_note(
+    edits: Sequence[RevisionEdit],
+    reconsidered: Sequence[RevisionEdit] = (),
+    labels: Mapping[int, str] | None = None,
+) -> str:
+    """
+    E.g. '(Of your last edits: applied 1, 3; rejected 2.)', or '' if there were none.
+
+    `reconsidered` are earlier replies' edits, reopened and decided on again since.
+    """
     groups = {"applied": "applied", "rejected": "rejected", "stale": "no longer matched the text"}
     parts = [
         f"{label} {', '.join(str(e.number) for e in edits if e.status == status)}"
         for status, label in groups.items()
         if any(e.status == status for e in edits)
     ]
-    return f"(Of your last edits: {'; '.join(parts)}.)\n\n" if parts else ""
+    notes = [f"(Of your last edits: {'; '.join(parts)}.)"] if parts else []
+    if named := [
+        f"{(labels or {}).get(e.step_index, '?')}: {e.edit.reason} ({groups[e.status]})"
+        for e in reconsidered
+        if e.status in groups
+    ]:
+        notes.append(f"(Earlier edits, reconsidered: {'; '.join(named)}.)")
+    return "\n".join(notes) + "\n\n" if notes else ""
 
 
 @dataclass
@@ -350,6 +400,93 @@ def apply_decisions(
         updates=updates,
     )
     return statuses
+
+
+def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:
+    """
+    Each of a round's edits (by number): why it no longer fits the current text, or None.
+
+    Checked per chapter in proposal order, like `apply_decisions` will.
+    """
+    outputs = {r.step.index: r.output or "" for r in steps}
+    by_step: dict[int, list[RevisionEdit]] = {}
+    for proposed in current.edits:
+        by_step.setdefault(proposed.step_index, []).append(proposed)
+    fit: dict[int, str | None] = {}
+    for step_index, proposals in by_step.items():
+        problems = check_edits(outputs.get(step_index, ""), [p.edit for p in proposals])
+        fit.update({p.number: problems.get(i) for i, p in enumerate(proposals)})
+    return dict(sorted(fit.items()))
+
+
+def text_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> str | None:
+    """
+    A step's text at `when` (just before it, with `before`): its latest version by then.
+
+    A step with no versions predates them and hasn't changed since: its current output. One
+    whose versions all came later gives None: it was revised before the text it replaced
+    was kept (schema 6), so its text from then is lost.
+    """
+    kept = [v for v in record.versions if v.output is not None]
+    earlier = [
+        v.output for v in kept if v.created_at < when or (not before and v.created_at == when)
+    ]
+    if earlier:
+        return earlier[-1]
+    return None if kept else record.output or ""
+
+
+def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
+    """
+    Offer a decided round's unapplied edits again, as a new round; returns its number.
+
+    They're checked against the chapters as they are now when applied, as usual.
+    """
+    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if source is None or source.status not in ("done", "failed"):
+        raise ValueError(f"Round {round_number} hasn't been decided on")
+    unapplied = [e for e in source.edits if e.status != "applied"]
+    if not unapplied:
+        raise ValueError(f"Round {round_number} has no unapplied edits")
+    number = repo.start_round(run_id, source.kind, source.model_id, reopened_from=round_number)
+    repo.add_round_edits(run_id, number, [(e.step_index, e.edit) for e in unapplied])
+    repo.finish_round(run_id, number, status="ready")
+    return number
+
+
+def restore_before_round(repo: Repository, run_id: str, round_number: int) -> int:
+    """
+    Put every chapter back to its text from just before a round was applied.
+
+    Later changes are undone too: it's the story as it was then. Saved as new versions, so
+    nothing is lost. Returns how many chapters changed. Changes nothing if any chapter's text
+    from then is lost (see `text_as_of`).
+    """
+    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if (
+        source is None
+        or source.applied_at is None
+        or not any(e.status == "applied" for e in source.edits)
+    ):
+        raise ValueError(f"Round {round_number} wasn't applied")
+    applied_at = source.applied_at
+    # every written chapter, including any an edit cut to nothing
+    chapters = [
+        r for r in repo.get_steps(run_id) if r.step.kind == "chapter" and r.output is not None
+    ]
+    then = {r.step.index: text_as_of(r, applied_at, before=True) for r in chapters}
+    if lost := [r.step.label for r in chapters if then[r.step.index] is None]:
+        raise ValueError(
+            f"Can't restore: the text of {', '.join(lost)} from before round {round_number} "
+            "wasn't kept (it was revised before version history kept original text)"
+        )
+    updates = [
+        (r.step.index, text)
+        for r in chapters
+        if (text := then[r.step.index]) is not None and text != r.output
+    ]
+    repo.restore_chapters(run_id, round_number, updates)
+    return len(updates)
 
 
 def finalise_is_stale(steps: Sequence[StepRecord]) -> bool:

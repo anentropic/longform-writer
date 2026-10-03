@@ -94,7 +94,14 @@ A completed story has a **Revise** tab in the Library:
 
 Proposed edits appear as cards, grouped by chapter, each with a red/green word-level diff and some of the text around it. Untick any you don't want, then **Apply ticked**, or **Reject all**. Nothing changes until you do, and you decide on one batch before sending another message. Applied edits become new versions of their chapters, shown in the Revisions tab. An edit that no longer matches its chapter exactly once, for example because another applied edit changed the same text, is marked *stale* and skipped. The next chat reply is told which of its edits you applied.
 
-Once edits have changed the chapters, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now.
+Once edits have changed the chapters, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now. The previous Finalise stays in the step's history.
+
+**Past rounds** lists every chat reply and editor pass, with what became of its edits. Pick one to see its edits as diffs against the text they were proposed for, each marked applied, rejected or stale. From there:
+
+- **Reopen unapplied edits** offers a round's rejected (or stale) edits again as tick cards. They're checked against the story as it is now, and any that no longer fit start unticked, with the reason.
+- **Restore to before this round** puts every chapter back to its text from just before that round was applied, undoing it and any later rounds. The restore is saved as new versions, so nothing is lost and you can still reopen or restore other rounds afterwards. It refuses, changing nothing, if a chapter's text from then wasn't kept: stories revised before version history kept original text lost it.
+
+To compare editor models, run an editor pass with each and **Reject all** every time, so each model edits the same text. Then compare them in Past rounds and reopen the one you like best. Or apply one, read the story, restore, and try the next.
 
 Each chat message sends the context steps and the whole story: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation.
 

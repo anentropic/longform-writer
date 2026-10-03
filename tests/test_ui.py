@@ -846,23 +846,34 @@ class TestRevise:
 class TestEditDiffHtml:
     TEXT = "It was late. She let out a breath she didn't know she was holding. The hall was dark."
 
-    def test_marks_changed_words_with_context(self):
+    def test_before_and_after_with_their_changes_marked(self):
         edit = StepEdit(
             "She let out a breath she didn't know she was holding.", "She breathed.", ""
         )
+        lead = '<span class="diff-context">It was late. </span>'
+        trail = '<span class="diff-context"> The hall was dark.</span>'
         assert edit_diff_html(self.TEXT, edit) == (
-            '<div class="diff"><span class="diff-context">It was late. </span>She '
-            '<del class="diff-del">let out a breath she didn&#x27;t know she was holding.</del>'
-            '<ins class="diff-ins">breathed.</ins>'
-            '<span class="diff-context"> The hall was dark.</span></div>'
+            '<div class="diff-pair">'
+            '<div class="diff-side"><div class="diff-label">Before</div><div class="diff">'
+            f'{lead}She <del class="diff-del">let out a breath she didn&#x27;t know she was '
+            f"holding.</del>{trail}</div></div>"
+            '<div class="diff-side"><div class="diff-label">After</div><div class="diff">'
+            f'{lead}She <ins class="diff-ins">breathed.</ins>{trail}</div></div>'
+            "</div>"
         )
+
+    def test_a_cut_is_marked_in_the_after(self):
+        html = edit_diff_html(self.TEXT, StepEdit(" The hall was dark.", "", ""))
+        before, after = html.split('<div class="diff-label">After</div>')
+        assert '<del class="diff-del"> The hall was dark.</del>' in before
+        assert '<span class="diff-cut">[cut]</span>' in after and "hall" not in after
 
     def test_escapes_html_and_trims_long_context(self):
         text = "word " * 100 + "<b>bold</b>" + " word" * 100
         html = edit_diff_html(text, StepEdit("<b>bold</b>", "<i>it</i>", ""))
         assert "<b>" not in html and "&lt;b&gt;" in html and "&lt;i&gt;it" in html
-        assert html.count("…") == 2
-        assert html.index('<span class="diff-context">…word') >= 0
+        assert html.count("…") == 4  # both ends of both passages
+        assert '<span class="diff-context">…word' in html
 
 
 def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, workspace: Workspace):
@@ -870,3 +881,58 @@ def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, worksp
     create_run(repo, workspace)
     runs = repo.list_runs()
     assert _fingerprint(runs, runs[0], active=True) != _fingerprint(runs, runs[0], active=False)
+
+
+class TestPastRounds:
+    def test_view_reopen_and_restore(self, repo: Repository, workspace: Workspace):
+        jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        try:
+            # two editor passes: one rejected, one applied
+            for model, edit in (
+                ("a/model", StepEdit("Write", "Wrote", "Tense.")),
+                ("b/model", StepEdit("chapter", "part", "Word.")),
+            ):
+                number = repo.start_round("run1", "editor", model)
+                repo.add_round_edits("run1", number, [(3, edit)])
+                repo.finish_round("run1", number, status="ready")
+            handler(app, "reject_all")("run1", "run1:1")
+            handler(app, "apply_ticked")("run1", "run1:2", [1])
+
+            choices = handler(app, "force_render")("run1")[25]["choices"]
+            assert choices == [
+                ("#2 · Editor pass · b/model · 1 edits: 1 applied", 2),
+                ("#1 · Editor pass · a/model · 1 edits: 1 rejected", 1),
+            ]
+
+            view_round = handler(app, "view_round")
+            page, reopen, restore = view_round("run1", 1)
+            # shown against the text it was proposed for, with what became of it
+            assert "Tense. · ✖️ rejected" in page
+            assert '<del class="diff-del">Write</del>' in page
+            assert '<ins class="diff-ins">Wrote</ins>' in page
+            assert (reopen.interactive, restore.interactive) == (True, False)
+            _page, reopen, restore = view_round("run1", 2)
+            assert (reopen.interactive, restore.interactive) == (False, True)
+
+            handler(app, "reopen_past")("run1", 1)
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticks"]) == ("run1:3", [1])
+            assert view["chat"][-1]["content"].startswith("Reopened round #1 (a/model)")
+            with pytest.raises(gr.Error, match="Decide on the proposed edits first"):
+                handler(app, "restore_past")("run1", 2)
+            handler(app, "apply_ticked")("run1", "run1:3", [1])
+            assert (
+                "[run/model] Wrote part 1."
+                in revise_tab(handler(app, "force_render")("run1"))["story"]
+            )
+
+            handler(app, "restore_past")("run1", 2)
+            story = revise_tab(handler(app, "force_render")("run1"))["story"]
+            assert "[run/model] Write chapter 1." in story
+            assert view_round("run1", None)[0] == ""  # nothing picked
+        finally:
+            jobs.shutdown()

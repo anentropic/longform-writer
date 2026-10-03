@@ -14,10 +14,15 @@ from longform_writer.pipeline import generate_run
 from longform_writer.revise import (
     ChapterEdit,
     apply_decisions,
+    chat_history,
+    edit_fit,
     editor_pass,
     finalise_is_stale,
+    reopen_round,
     reply_problems,
+    restore_before_round,
     revise_story,
+    text_as_of,
 )
 
 from .conftest import (
@@ -289,3 +294,191 @@ async def test_finalise_goes_stale_when_a_chapter_changes(
     repo.finish_round(run_id, number, status="ready")
     apply_decisions(repo, run_id, number, {1})
     assert finalise_is_stale(repo.get_steps(run_id))
+
+
+def proposals(repo: Repository, run_id: str, kind: str, edits: list[tuple[int, StepEdit]]) -> int:
+    """A ready round with these edits, as if a model had proposed them."""
+    number = repo.start_round(run_id, "chat" if kind == "chat" else "editor", f"{kind}/model")
+    repo.add_round_edits(run_id, number, edits)
+    repo.finish_round(run_id, number, status="ready", reply="Done." if kind == "chat" else None)
+    return number
+
+
+def chapter_texts(repo: Repository, run_id: str) -> list[str | None]:
+    return [r.output for r in repo.get_steps(run_id) if r.step.kind == "chapter"][:2]
+
+
+class TestComparingAndRestoring:
+    async def test_reject_two_passes_then_reopen_the_better_one(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        model_a = proposals(repo, run_id, "a", [(3, StepEdit("Write", "Wrote", "Tense."))])
+        apply_decisions(repo, run_id, model_a, set())
+        model_b = proposals(repo, run_id, "b", [(3, StepEdit("chapter", "part", "Word."))])
+        apply_decisions(repo, run_id, model_b, set())
+        assert chapter_texts(repo, run_id) == [CHAPTER_1, CHAPTER_2]
+
+        again = reopen_round(repo, run_id, model_a)
+        current = repo.get_rounds(run_id)[-1]
+        assert (current.round, current.status, current.reopened_from) == (again, "ready", 1)
+        assert (current.kind, current.model_id) == ("editor", "a/model")
+        assert [e.edit for e in current.edits] == [StepEdit("Write", "Wrote", "Tense.")]
+        apply_decisions(repo, run_id, again, {1})
+        assert chapter_texts(repo, run_id) == ["[run/model] Wrote chapter 1.", CHAPTER_2]
+        assert repo.get_steps(run_id)[2].versions[-1].source == "editor"
+
+        with pytest.raises(ValueError, match="no unapplied edits"):
+            reopen_round(repo, run_id, again)
+
+    async def test_reopened_edits_that_no_longer_fit_are_flagged(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        first = proposals(
+            repo,
+            run_id,
+            "a",
+            [(3, StepEdit("Write", "Wrote", "Tense.")), (3, StepEdit("chapter", "part", "Word."))],
+        )
+        apply_decisions(repo, run_id, first, {1})
+        changed = proposals(repo, run_id, "b", [(3, StepEdit("chapter 1", "the opening", "R."))])
+        apply_decisions(repo, run_id, changed, {1})
+
+        again = reopen_round(repo, run_id, first)
+        current = repo.get_rounds(run_id)[-1]
+        assert [e.edit.find for e in current.edits] == ["chapter"]  # the unapplied one
+        assert edit_fit(current, repo.get_steps(run_id)) == {
+            1: "('chapter'): not found in the chapter"
+        }
+        assert apply_decisions(repo, run_id, again, {1}) == {1: "stale"}
+
+    async def test_restore_puts_the_story_back_as_it_was_before_a_round(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        first = proposals(repo, run_id, "chat", [(3, StepEdit("Write", "Wrote", "Tense."))])
+        apply_decisions(repo, run_id, first, {1})
+        second = proposals(
+            repo,
+            run_id,
+            "editor",
+            [(3, StepEdit("chapter", "part", "Word.")), (4, StepEdit("Write", "Penned", "V."))],
+        )
+        apply_decisions(repo, run_id, second, {1, 2})
+        assert chapter_texts(repo, run_id) == [
+            "[run/model] Wrote part 1.",
+            "[run/model] Penned chapter 2.",
+        ]
+
+        assert restore_before_round(repo, run_id, second) == 2
+        assert chapter_texts(repo, run_id) == ["[run/model] Wrote chapter 1.", CHAPTER_2]
+        chapter1 = repo.get_steps(run_id)[2]
+        assert [(v.source, v.model_id) for v in chapter1.versions][-1] == (
+            "restore",
+            "before round 2",
+        )
+        # restoring further back undoes the later rounds too; nothing is lost
+        assert restore_before_round(repo, run_id, first) == 1
+        assert chapter_texts(repo, run_id) == [CHAPTER_1, CHAPTER_2]
+        assert restore_before_round(repo, run_id, first) == 0
+        assert len(repo.get_steps(run_id)[2].versions) == 5
+        assert finalise_is_stale(repo.get_steps(run_id)) is False  # no title step here
+
+        with pytest.raises(ValueError, match="wasn't applied"):
+            restore_before_round(repo, run_id, 99)
+
+    async def test_text_from_before_versions_is_kept(self, repo: Repository, workspace: Workspace):
+        # a story written before versions were recorded: outputs only
+        run_id = create_run(repo, workspace)
+        for record in repo.get_steps(run_id):
+            repo.promote_step(run_id, record.step.index, output=f"Old {record.step.label}.")
+        repo.set_status(run_id, "completed")
+        number = proposals(repo, run_id, "chat", [(3, StepEdit("Old", "New", "Fresher."))])
+        apply_decisions(repo, run_id, number, {1})
+
+        chapter1 = repo.get_steps(run_id)[2]
+        assert [(v.source, v.output) for v in chapter1.versions] == [
+            ("writer", "Old Chapter 1."),
+            ("revision", "New Chapter 1."),
+        ]
+        assert text_as_of(chapter1, chapter1.versions[-1].created_at, before=True) == (
+            "Old Chapter 1."
+        )
+        restore_before_round(repo, run_id, number)
+        assert chapter_texts(repo, run_id)[0] == "Old Chapter 1."
+
+    async def test_rejecting_every_edit_leaves_nothing_to_restore(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = proposals(repo, run_id, "chat", [(3, StepEdit("Write", "Wrote", "Tense."))])
+        apply_decisions(repo, run_id, number, set())
+        assert repo.get_rounds(run_id)[0].applied_at is None
+        with pytest.raises(ValueError, match="wasn't applied"):
+            restore_before_round(repo, run_id, number)
+
+    async def test_restore_brings_back_a_chapter_cut_to_nothing(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = proposals(repo, run_id, "editor", [(3, StepEdit(CHAPTER_1, "", "Cut it."))])
+        apply_decisions(repo, run_id, number, {1})
+        assert chapter_texts(repo, run_id) == ["", CHAPTER_2]
+
+        assert restore_before_round(repo, run_id, number) == 1
+        assert chapter_texts(repo, run_id) == [CHAPTER_1, CHAPTER_2]
+
+    async def test_restore_refuses_when_earlier_text_was_not_kept(
+        self, repo: Repository, workspace: Workspace
+    ):
+        # a story written before versions were recorded
+        run_id = create_run(repo, workspace)
+        for record in repo.get_steps(run_id):
+            repo.promote_step(run_id, record.step.index, output=f"Old {record.step.label}.")
+        repo.set_status(run_id, "completed")
+        number = proposals(repo, run_id, "chat", [(4, StepEdit("Old", "New", "Fresher."))])
+        apply_decisions(repo, run_id, number, {1})
+        # then chapter 1 was revised under schema 6, which didn't keep the text it replaced
+        repo.add_version(run_id, 3, source="editor", model_id="ed/model", output="Edited.")
+        repo.promote_step(run_id, 3, output="Edited.")
+
+        chapter1 = repo.get_steps(run_id)[2]
+        assert text_as_of(chapter1, repo.get_rounds(run_id)[0].created_at) is None
+        with pytest.raises(ValueError, match="text of Chapter 1 from before round 1 wasn't kept"):
+            restore_before_round(repo, run_id, number)
+        assert chapter_texts(repo, run_id) == ["Edited.", "New Chapter 2."]  # nothing changed
+
+
+class TestChatHistoryAfterReopening:
+    async def test_reopened_edits_update_the_last_reply_note(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        first = proposals(
+            repo,
+            run_id,
+            "chat",
+            [(3, StepEdit("Write", "Wrote", "Tense.")), (4, StepEdit("Write", "Penned", "V."))],
+        )
+        apply_decisions(repo, run_id, first, {1})
+        again = reopen_round(repo, run_id, first)
+        apply_decisions(repo, run_id, again, {1})
+
+        history, note = chat_history(repo.get_rounds(run_id), repo.get_steps(run_id))
+        assert len(history) == 2  # the reopened round isn't a turn of its own
+        assert note == "(Of your last edits: applied 1, 2.)\n\n"
+
+    async def test_reopened_edits_from_an_earlier_reply_are_named(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        first = proposals(repo, run_id, "chat", [(3, StepEdit("Write", "Wrote", "Tense."))])
+        apply_decisions(repo, run_id, first, set())
+        second = repo.start_round(run_id, "chat", "chat/model", request="Anything else?")
+        repo.finish_round(run_id, second, status="done", reply="No.")
+        again = reopen_round(repo, run_id, first)
+        apply_decisions(repo, run_id, again, {1})
+
+        _, note = chat_history(repo.get_rounds(run_id), repo.get_steps(run_id))
+        assert note == "(Earlier edits, reconsidered: Chapter 1: Tense. (applied).)\n\n"
