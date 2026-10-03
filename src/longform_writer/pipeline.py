@@ -4,6 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from pydantic_ai import (
@@ -25,6 +26,7 @@ if TYPE_CHECKING:
 
     from longform_writer.config import GenerationSettings, PipelineStep, Workspace
     from longform_writer.db import Repository
+    from longform_writer.domain import RunRecord
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -188,6 +190,47 @@ def plan_steps(
                 chapter_number=number,
             )
     return planned
+
+
+def plan_completion(
+    workspace: Workspace, run: RunRecord, steps: Sequence[StepRecord]
+) -> tuple[int, list[PlannedStep]]:
+    """
+    Steps that bring a run up to the current pipeline, and the step index they start at.
+
+    Every step replays the ones before it, so only pipeline steps after the run's last one
+    can be added. A final `title` step from before synopsis and author's notes existed is
+    redone. Returns no steps if there's nothing to add.
+    """
+    pipeline = workspace.config.steps
+    names = [step.name for step in pipeline]
+    start = max((record.step.index for record in steps), default=0) + 1
+    last = steps[-1] if steps else None
+    if (
+        last is not None
+        and last.step.kind == "title"
+        and last.status == "done"
+        and not (run.synopsis and run.author_notes)
+        and any(step.config.type == "title" for step in pipeline)
+    ):
+        start = last.step.index
+    kept = [record for record in steps if record.step.index < start]
+    after = max((names.index(r.step.name) for r in kept if r.step.name in names), default=-1)
+    have = {record.step.name for record in kept}
+    wanted = {name for name in names[after + 1 :] if name not in have}
+    if not wanted:
+        return start, []
+    planned = plan_steps(
+        workspace,
+        genre_name=run.genre_name,
+        story_prompt=run.story_prompt,
+        default_model=run.default_model,
+        settings=run.settings,
+        genre_guidance=run.genre_guidance,
+        background=run.background,
+    )
+    added = [step for step in planned if step.name in wanted]
+    return start, [replace(step, index=start + i) for i, step in enumerate(added)]
 
 
 def _first[T](override: T | None, default: T) -> T:

@@ -13,7 +13,14 @@ from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
 from longform_writer.ui import _guidance_slots, build_app, resolve_theme
 
-from .conftest import MINIMAL_PROMPTS, FakeLLM, create_run, write_workspace
+from .conftest import (
+    MINIMAL_PROMPTS,
+    FakeLLM,
+    create_run,
+    finish_run,
+    title_llm,
+    write_workspace,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -53,13 +60,15 @@ def test_render_completed_run_shows_story_and_downloads(
     render = handler(build_app(workspace, repo, jobs), "force_render")
 
     (fingerprint, table, ids, _detail, header, *_buttons, story_dl, planning_dl, bundle_dl,
-     story, planning, steps) = render("run1")  # fmt: skip
+     story, planning, summary, steps) = render("run1")  # fmt: skip
 
     assert fingerprint and ids == ["run1"]
     # no title step, so no synopsis or author's notes to write a sequel from
     assert table["data"][0][:4] == ["↩ Reuse", "", table["data"][0][2], "✅ completed"]
     assert "**completed** · 5/5 steps" in header
     assert story.count("## Chapter") == 3
+    assert "> A detective who is also the victim." not in story  # it's on the Summary tab
+    assert "## Story prompt\n\n> A detective who is also the victim." in summary
     assert "## Plan" in planning
     assert len(steps["data"]) == 5
     for button in (story_dl, planning_dl, bundle_dl):
@@ -330,6 +339,66 @@ def test_library_shows_title_and_teaser(
     assert table["headers"][5] == "Title"
     assert table["data"][0][5] == "The Last Witness"
     assert header.startswith("## The Last Witness\n\n> She solved every case but her own.\n")
+
+
+def complete_button(app: gr.Blocks, run_id: str = "run1") -> gr.Button:
+    return handler(app, "force_render")(run_id)[5]
+
+
+class TestComplete:
+    def test_hidden_for_active_and_finished_runs(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        app = build_app(workspace, repo, jobs)
+        repo.set_status("run1", "running")
+        assert not complete_button(app).visible
+        finish_run(repo)
+        assert not complete_button(app).visible
+
+    def test_finishes_a_cancelled_run(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        repo.set_status("run1", "cancelled")
+        app = build_app(workspace, repo, jobs)
+        button = complete_button(app)
+        assert (button.visible, button.value) == (True, "Complete")
+
+        handler(app, "complete_run")("run1")
+        jobs.wait("run1", timeout=10)
+        run = repo.get_run("run1")
+        assert run is not None and (run.status, run.steps_done) == ("completed", 5)
+
+    def test_adds_finalise_to_an_old_run_so_it_can_have_a_sequel(
+        self, repo: Repository, workspace: Workspace, title_workspace: Workspace
+    ):
+        create_run(repo, workspace)  # before the pipeline had a title step
+        finish_run(repo)
+        jobs = JobManager(repo, title_llm(), max_concurrent=1)
+        try:
+            app = build_app(title_workspace, repo, jobs)
+            button = complete_button(app)
+            assert (button.visible, button.value) == (True, "Complete (+ Title)")
+
+            handler(app, "complete_run")("run1")
+            jobs.wait("run1", timeout=10)
+        finally:
+            jobs.shutdown()
+        run = repo.get_run("run1")
+        assert run is not None
+        assert (run.status, run.steps_total, run.title) == ("completed", 6, "The Last Witness")
+        _fingerprint, table, *_rest = handler(app, "force_render")("run1")
+        assert table["data"][0][1] == "➕ Sequel"
+        assert not complete_button(app).visible
+
+    def test_redoes_an_old_format_title(
+        self, repo: Repository, title_workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, title_workspace)
+        finish_run(repo)
+        button = complete_button(build_app(title_workspace, repo, jobs))
+        assert (button.visible, button.value) == (True, "Complete (redo Title)")
 
 
 class TestResolveTheme:

@@ -13,7 +13,6 @@ type StepKind = Literal["prompt", "chapter", "title"]
 type StepStatus = Literal["pending", "done"]
 
 ACTIVE_STATUSES: frozenset[RunStatus] = frozenset({"pending", "running"})
-RESUMABLE_STATUSES: frozenset[RunStatus] = frozenset({"failed", "cancelled", "interrupted"})
 
 
 @dataclass(frozen=True)

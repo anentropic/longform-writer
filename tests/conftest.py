@@ -121,6 +121,16 @@ def create_run(repo: Repository, workspace: Workspace, run_id: str = "run1") -> 
     return run_id
 
 
+def finish_run(repo: Repository, run_id: str = "run1") -> None:
+    """Mark pending steps done (titles in the old title-and-teaser format), run completed."""
+    for record in repo.get_steps(run_id):
+        if record.status == "done":
+            continue
+        output = "Title: Old\nTeaser: Old." if record.step.kind == "title" else "Done."
+        repo.complete_step(run_id, record.step.index, output=output)
+    repo.set_status(run_id, "completed")
+
+
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"

@@ -9,17 +9,18 @@ import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import GenerationSettings
-from longform_writer.domain import ACTIVE_STATUSES, RESUMABLE_STATUSES, NewRun
+from longform_writer.domain import ACTIVE_STATUSES, NewRun
 from longform_writer.export import (
     delete_exports,
     models_used,
     planning_markdown,
     story_markdown,
     story_title,
+    summary_markdown,
     write_exports,
 )
 from longform_writer.genres import Genre
-from longform_writer.pipeline import plan_steps
+from longform_writer.pipeline import plan_completion, plan_steps
 from longform_writer.prompts import has_guidance_slot
 
 if TYPE_CHECKING:
@@ -27,7 +28,7 @@ if TYPE_CHECKING:
 
     from longform_writer.config import PipelineStep, Workspace
     from longform_writer.db import Repository
-    from longform_writer.domain import RunRecord, StepRecord
+    from longform_writer.domain import PlannedStep, RunRecord, StepRecord
     from longform_writer.jobs import JobManager
 
 DEFAULT_CHOICE = "(default)"
@@ -193,7 +194,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 with gr.Column(visible=False) as detail:
                     run_header = gr.Markdown()
                     with gr.Row():
-                        resume_btn = gr.Button("Resume", variant="primary", visible=False)
+                        complete_btn = gr.Button("Complete", variant="primary", visible=False)
                         cancel_btn = gr.Button("Cancel", variant="stop", visible=False)
                         delete_btn = gr.Button("Delete", visible=False)
                         confirm_delete_btn = gr.Button(
@@ -212,6 +213,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             steps_table = gr.Dataframe(
                                 headers=STEP_HEADERS, interactive=False, wrap=True
                             )
+                        with gr.Tab("Summary"):
+                            # models often separate paragraphs with single newlines
+                            summary_view = gr.Markdown(line_breaks=True)
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -367,21 +371,30 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     return hidden
                 exports = write_exports(run, steps, config.exports_dir)
             active = run.status in ACTIVE_STATUSES
+            start, added = plan_completion(workspace, run, steps)
+            unfinished = any(r.status == "pending" for r in steps)
             return [
                 current,
                 table,
                 ids,
                 gr.Column(visible=True),
                 _run_header(run, steps),
-                gr.Button(visible=run.status in RESUMABLE_STATUSES),
+                gr.Button(
+                    _complete_label(steps, start, added),
+                    visible=not active and (unfinished or bool(added)),
+                ),
                 gr.Button(visible=active),
                 gr.Button(visible=not active),
                 gr.Button(visible=False),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
-                story_markdown(run, steps) if has_story else "*No chapters written yet.*",
+                # the prompt is on the Summary tab
+                story_markdown(run, steps, with_prompt=False)
+                if has_story
+                else "*No chapters written yet.*",
                 planning_markdown(run, steps),
+                summary_markdown(run),
                 {"headers": STEP_HEADERS, "data": [_step_row(r) for r in steps]},
             ]
 
@@ -391,7 +404,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             table_run_ids,
             detail,
             run_header,
-            resume_btn,
+            complete_btn,
             cancel_btn,
             delete_btn,
             confirm_delete_btn,
@@ -400,6 +413,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             bundle_dl,
             story_view,
             planning_view,
+            summary_view,
             steps_table,
         ]
 
@@ -480,9 +494,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         timer.tick(render, inputs=[selected_run, fingerprint], outputs=view_outputs)
         app.load(force_render, inputs=selected_run, outputs=view_outputs)
 
-        def resume(run_id: str | None) -> None:
-            if run_id:
-                jobs.submit(run_id)
+        def complete_run(run_id: str | None) -> None:
+            """Finish the run's pending steps, after adding any the pipeline now has."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None:
+                return
+            if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
+                gr.Warning("Run is already active")
+                return
+            # planned afresh, in case the view is stale
+            start, added = plan_completion(workspace, run, repo.get_steps(run.id))
+            if added:
+                repo.replace_steps_from(run.id, start, added)
+            jobs.submit(run.id)
 
         def cancel(run_id: str | None) -> None:
             if run_id and not jobs.cancel(run_id):
@@ -498,7 +522,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     repo.delete_run(run_id)
                     delete_exports(run_id, config.exports_dir)
 
-        resume_btn.click(resume, inputs=selected_run).then(
+        complete_btn.click(complete_run, inputs=selected_run).then(
             force_render, inputs=selected_run, outputs=view_outputs
         )
         cancel_btn.click(cancel, inputs=selected_run).then(
@@ -561,6 +585,17 @@ def _step_model_overrides(
         # steps the run didn't have (pipeline changed since) fall back to the default
         values.append(used[0] if used and used[0] != default else DEFAULT_CHOICE)
     return values
+
+
+def _complete_label(steps: list[StepRecord], start: int, added: list[PlannedStep]) -> str:
+    """'Complete', naming any steps it adds, e.g. 'Complete (+ Finalise)'."""
+    replaced = {r.step.name for r in steps if r.step.index >= start}
+    labels = dict.fromkeys(
+        ("redo " if step.name in replaced else "+ ")
+        + ("Chapters" if step.kind == "chapter" else step.label)
+        for step in added
+    )
+    return f"Complete ({', '.join(labels)})" if labels else "Complete"
 
 
 def _has_sequel_background(run: RunRecord) -> bool:

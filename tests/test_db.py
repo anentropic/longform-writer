@@ -1,5 +1,6 @@
 """Tests for SQLite persistence."""
 
+import dataclasses
 import sqlite3
 from typing import TYPE_CHECKING
 
@@ -260,6 +261,24 @@ def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     repo.delete_run("run1")
     assert repo.get_run("run1") is None
     assert repo.get_steps("run1") == []
+
+
+def test_replace_steps_from(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.complete_step("run1", 5, output="Old ending.")
+    last = repo.get_steps("run1")[-1].step
+    redone = dataclasses.replace(last, prompt="Redo it.")
+    added = dataclasses.replace(last, index=6, name="epilogue", kind="prompt", prompt="More.")
+    repo.replace_steps_from("run1", 5, [redone, added])
+
+    records = repo.get_steps("run1")
+    assert [(r.step.index, r.step.prompt, r.status) for r in records[3:]] == [
+        (4, "Write chapter 2.", "pending"),
+        (5, "Redo it.", "pending"),
+        (6, "More.", "pending"),
+    ]
+    run = repo.get_run("run1")
+    assert run is not None and (run.steps_done, run.steps_total) == (0, 6)
 
 
 def test_complete_step_saves_finalise_with_the_step(repo: Repository, workspace: Workspace):
