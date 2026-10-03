@@ -105,21 +105,69 @@ def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs
     assert steps["data"][0][-1] == "attempt 1: no text: max_tokens used up"
 
 
-def test_story_prompt_prefilled_with_genre_example(
+def textbox(app: gr.Blocks, label: str) -> gr.Textbox:
+    return next(b for b in app.blocks.values() if isinstance(b, gr.Textbox) and b.label == label)
+
+
+NOIR_EXAMPLE = "A detective who is also the victim."
+# guidance boxes in pipeline order: brainstorm, plan, chapter_first, chapter, chapter_last
+NOIR_GUIDANCE = ["Rain and regret.", "", "", "", "End badly."]
+NO_GUIDANCE = [""] * 5
+
+
+def test_new_story_form_prefilled_from_first_genre(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
-    prompt_box = next(
-        b for b in app.blocks.values() if isinstance(b, gr.Textbox) and b.label == "Story prompt"
-    )
-    assert prompt_box.value == "A detective who is also the victim."  # first genre (Noir)
+    assert textbox(app, "Story prompt").value == NOIR_EXAMPLE
+    assert textbox(app, "Brainstorm").value == "Rain and regret."
+    assert textbox(app, "Plan").value == ""
+    assert textbox(app, "Chapters: last chapter (chapter_last)").value == "End badly."
 
-    change_genre = handler(app, "change_genre")
-    # untouched example or empty field: swapped for the new genre's example ("" for Plain)
-    assert change_genre("Plain", "A detective who is also the victim.")[1] == ""
-    assert change_genre("Noir", "")[1] == "A detective who is also the victim."
-    # a prompt the user wrote is left alone
-    assert change_genre("Plain", "My own idea.")[1] == gr.update()
+
+def test_changing_genre_swaps_untouched_values_only(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
+
+    # untouched example and guidance: swapped for the new genre's (all empty for Plain)
+    assert change_genre("Plain", NOIR_EXAMPLE, *NOIR_GUIDANCE) == ["", *NO_GUIDANCE]
+    # empty fields are filled
+    assert change_genre("Noir", "", *NO_GUIDANCE) == [NOIR_EXAMPLE, *NOIR_GUIDANCE]
+    # anything the user wrote is left alone
+    edited = ["My brainstorm notes.", "", "", "", "End badly."]
+    prompt, brainstorm, *_rest, last = change_genre("Plain", "My own idea.", *edited)
+    assert (prompt, brainstorm) == (gr.update(), gr.update())
+    assert last == ""  # untouched yaml guidance still swaps
+
+
+def test_generate_uses_edited_guidance(repo: Repository, workspace: Workspace, jobs: JobManager):
+    start_run = handler(build_app(workspace, repo, jobs), "start_run")
+    gen = workspace.config.generation
+    _tabs, run_id, _ = start_run(
+        "run/model",
+        "Noir",
+        NOIR_EXAMPLE,
+        3,
+        gen.words_per_chapter,
+        gen.temperature,
+        gen.min_p,
+        gen.max_tokens,
+        *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
+        "Fog, not rain.",  # edited brainstorm guidance
+        "  ",  # blank: no plan guidance
+        "",
+        "",
+        "End badly.",
+    )
+    jobs.wait(run_id, timeout=10)
+
+    run = repo.get_run(run_id)
+    assert run is not None
+    assert run.genre_guidance == {"brainstorm": "Fog, not rain.", "chapter_last": "End badly."}
+    brainstorm = repo.get_steps(run_id)[0].step.prompt
+    assert "Genre guidance (Noir):\nFog, not rain." in brainstorm
+    assert "Rain and regret." not in brainstorm
 
 
 def select(row: int, col: int) -> gr.SelectData:
@@ -151,10 +199,11 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     )
     select_in_table = handler(build_app(workspace, repo, jobs), "select_in_table")
 
-    selected, tabs, model, genre, _preview, prompt, n_chapters, _words, temp, *rest = (
-        select_in_table(["run1"], select(0, 0))
+    selected, tabs, model, genre, prompt, n_chapters, _words, temp, *rest = select_in_table(
+        ["run1"], select(0, 0)
     )
-    _min_p, _max_tokens, *step_models = rest
+    _min_p, _max_tokens, *per_step = rest
+    step_models, guidance = per_step[:3], per_step[3:]
     assert selected == gr.update()  # reusing doesn't change the Library selection
     assert tabs.selected == "new"
     assert (model, genre, prompt, n_chapters, temp) == (
@@ -166,6 +215,8 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     )
     # brainstorm, plan, chapters: plan used its config default, so it shows "(default)"
     assert step_models == ["ui/override", "(default)", "ui/chapters"]
+    # guidance comes from what the run used (here, Noir's from genres.yaml)
+    assert guidance == NOIR_GUIDANCE
 
 
 def test_clicking_other_cells_selects_the_run(
