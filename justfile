@@ -1,0 +1,70 @@
+# longform-writer tasks. Run `just` to list recipes.
+
+set positional-arguments
+
+db := "data/longform.db"
+
+# List available recipes
+default:
+    @just --list --unsorted
+
+# Install dependencies and git hooks; create .env from the example if missing
+setup:
+    uv sync --dev
+    uv tool install prek
+    prek install
+    @test -f .env || (cp .env.example .env && echo "Created .env — set OPENROUTER_API_KEY")
+
+# Run the web UI (extra args are passed through, e.g. `just serve --port 8000`)
+serve *args:
+    uv run longform-writer "$@"
+
+# Run the web UI and open it in the browser
+open port="7860":
+    (sleep 3 && open "http://127.0.0.1:{{port}}") &
+    uv run longform-writer --port {{port}}
+
+# Run the tests (extra args are passed to pytest, e.g. `just test -k pipeline`)
+test *args:
+    uv run pytest "$@"
+
+# Run tests with a coverage report
+cov:
+    uv run pytest --cov=longform_writer --cov-report=term-missing
+
+# Type check
+typecheck:
+    uv run basedpyright
+
+# Lint and check formatting
+lint:
+    uv run ruff check
+    uv run ruff format --check
+
+# Auto-format and apply lint fixes
+fix:
+    uv run ruff format
+    uv run ruff check --fix
+
+# All quality gates (as required before committing)
+check:
+    prek run --all-files
+    uv run pytest
+
+# List runs in the database (status, progress, genre, model)
+runs:
+    @sqlite3 -header -column {{db}} "SELECT substr(id, 1, 8) AS id, datetime(created_at, 'localtime') AS created, status, (SELECT COUNT(*) FROM steps WHERE run_id = runs.id AND status = 'done') || '/' || (SELECT COUNT(*) FROM steps WHERE run_id = runs.id) AS progress, genre_name AS genre, default_model AS model FROM runs ORDER BY created_at DESC"
+
+# Open a SQLite shell on the database
+db:
+    sqlite3 {{db}}
+
+# Delete generated export files (they are regenerated on demand)
+clean-exports:
+    rm -rf data/exports
+
+# Delete ALL runs: database and exports (asks for confirmation)
+[confirm("Delete the database and all exports? This cannot be undone.")]
+reset:
+    rm -f {{db}} {{db}}-wal {{db}}-shm
+    rm -rf data/exports

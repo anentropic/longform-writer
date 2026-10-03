@@ -1,0 +1,150 @@
+"""Tests for markdown and ZIP exports."""
+
+import dataclasses
+import json
+import zipfile
+from typing import TYPE_CHECKING
+
+import pytest
+
+from longform_writer.config import load_workspace
+from longform_writer.export import (
+    file_stem,
+    planning_markdown,
+    story_markdown,
+    story_title,
+    write_exports,
+)
+from longform_writer.pipeline import generate_run
+
+from .conftest import (
+    MINIMAL_CONFIG,
+    MINIMAL_PROMPTS,
+    FakeLLM,
+    create_run,
+    title_llm,
+    write_workspace,
+)
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from longform_writer.config import Workspace
+    from longform_writer.db import Repository
+    from longform_writer.domain import RunRecord, StepRecord
+
+pytestmark = pytest.mark.anyio
+
+
+async def generated(repo: Repository, workspace: Workspace) -> tuple[RunRecord, list[StepRecord]]:
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, FakeLLM())
+    run = repo.get_run(run_id)
+    assert run is not None
+    return run, repo.get_steps(run_id)
+
+
+async def test_story_markdown_contains_chapters_in_order(repo: Repository, workspace: Workspace):
+    run, steps = await generated(repo, workspace)
+    story = story_markdown(run, steps)
+
+    assert story.startswith("# A detective who is also the victim.\n")
+    assert "> A detective who is also the victim." in story
+    assert story.count("## Chapter") == 3
+    assert story.index("## Chapter 1") < story.index("## Chapter 2") < story.index("## Chapter 3")
+    assert story.count("\n---\n") == 2
+    assert "Make the plan." not in story
+
+
+async def test_story_markdown_omits_unwritten_chapters(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    assert "## Chapter" not in story_markdown(run, repo.get_steps("run1"))
+
+
+async def test_planning_markdown_has_non_chapter_steps(repo: Repository, workspace: Workspace):
+    run, steps = await generated(repo, workspace)
+    planning = planning_markdown(run, steps)
+
+    assert "## Brainstorm\n\n*Model: run/model*" in planning
+    assert "## Plan\n\n*Model: test/other*\n\n[test/other] Make the plan." in planning
+    assert "## Genre guidance" in planning and "> Rain and regret." in planning
+    assert "Chapter 1" not in planning
+
+
+async def test_planning_includes_custom_step_after_chapters(repo: Repository, tmp_path: Path):
+    config = MINIMAL_CONFIG + "  titles:\n    label: Chapter titles\n"
+    prompts = {**MINIMAL_PROMPTS, "titles": "Title them."}
+    workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
+    run, steps = await generated(repo, workspace)
+    assert "## Chapter titles\n\n*Model: run/model*\n\n[run/model] Title them." in (
+        planning_markdown(run, steps)
+    )
+
+
+async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_path: Path):
+    run, steps = await generated(repo, workspace)
+    paths = write_exports(run, steps, tmp_path / "exports")
+
+    stem = file_stem(run)
+    assert stem == "a-detective-who-is-also-the-victim-run1"
+    assert paths.story.read_text() == story_markdown(run, steps)
+    with zipfile.ZipFile(paths.bundle) as bundle:
+        assert sorted(bundle.namelist()) == [
+            f"{stem}/metadata.json",
+            f"{stem}/planning.md",
+            f"{stem}/story.md",
+        ]
+        meta = json.loads(bundle.read(f"{stem}/metadata.json"))
+    assert meta["status"] == "completed"
+    assert meta["genre"] == "Noir"
+    assert [s["model"] for s in meta["steps"]][:2] == ["run/model", "test/other"]
+    assert meta["steps"][0]["input_tokens"] > 0
+
+
+def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    long_run = dataclasses.replace(run, story_prompt="word " * 40)
+    title = story_title(long_run)
+    assert len(title) <= 80 and title.endswith("…")
+
+
+async def test_exports_use_generated_title_and_teaser(
+    repo: Repository, title_workspace: Workspace, tmp_path: Path
+):
+    run_id = create_run(repo, title_workspace)
+    await generate_run(run_id, repo, title_llm())
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+
+    story = story_markdown(run, steps)
+    assert story.startswith("# The Last Witness\n\n**She solved every case but her own.**\n")
+    assert file_stem(run) == "the-last-witness-run1"
+    paths = write_exports(run, steps, tmp_path / "exports")
+    with zipfile.ZipFile(paths.bundle) as bundle:
+        meta = json.loads(bundle.read("the-last-witness-run1/metadata.json"))
+    assert (meta["title"], meta["teaser"]) == (
+        "The Last Witness",
+        "She solved every case but her own.",
+    )
+
+
+def test_write_exports_replaces_files_from_an_earlier_title(
+    repo: Repository, workspace: Workspace, tmp_path: Path
+):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    exports = tmp_path / "exports"
+    old = write_exports(run, repo.get_steps("run1"), exports)
+    titled = dataclasses.replace(run, title="The Last Witness")
+    new = write_exports(titled, repo.get_steps("run1"), exports)
+
+    assert not old.story.exists()
+    assert sorted(p.name for p in (exports / "run1").iterdir()) == sorted(
+        p.name for p in (new.story, new.planning, new.bundle)
+    )

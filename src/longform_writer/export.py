@@ -1,0 +1,140 @@
+"""Downloadable artefacts: story markdown, planning markdown and a ZIP bundle."""
+
+import json
+import re
+import shutil
+import zipfile
+from dataclasses import asdict, dataclass
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from pathlib import Path
+
+    from longform_writer.domain import RunRecord, StepRecord
+
+_TITLE_MAX = 80
+
+
+@dataclass(frozen=True)
+class ExportPaths:
+    story: Path
+    planning: Path
+    bundle: Path
+
+
+def story_title(run: RunRecord) -> str:
+    """The generated title, or a stand-in from the prompt until there is one."""
+    if run.title:
+        return run.title
+    first_line = run.story_prompt.strip().splitlines()[0] if run.story_prompt.strip() else ""
+    if len(first_line) > _TITLE_MAX:
+        first_line = first_line[: _TITLE_MAX - 1].rsplit(" ", 1)[0] + "…"
+    return first_line or f"Untitled {run.genre_name} story"
+
+
+def models_used(steps: Sequence[StepRecord]) -> list[str]:
+    return list(dict.fromkeys(record.step.model_id for record in steps))
+
+
+def story_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
+    chapters = [r for r in steps if r.step.kind == "chapter" and r.output]
+    header = [
+        f"# {story_title(run)}",
+        *([f"**{run.teaser}**"] if run.teaser else []),
+        f"*{run.genre_name} · {', '.join(models_used(steps))} · {run.created_at:%Y-%m-%d}*",
+        _quote(run.story_prompt),
+    ]
+    body = "\n\n---\n\n".join(f"## Chapter {r.step.chapter_number}\n\n{r.output}" for r in chapters)
+    return "\n\n".join(header) + "\n\n" + body + "\n"
+
+
+def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
+    parts = [
+        f"# Planning: {story_title(run)}",
+        f"**Genre:** {run.genre_name}",
+        f"**Story prompt:**\n\n{_quote(run.story_prompt)}",
+    ]
+    if run.genre_guidance:
+        guidance = "\n\n".join(
+            f"**{name}:**\n\n{_quote(text)}" for name, text in run.genre_guidance.items()
+        )
+        parts.append(f"## Genre guidance\n\n{guidance}")
+    for record in steps:
+        if record.step.kind == "chapter":
+            continue
+        output = record.output if record.output is not None else "*(not generated yet)*"
+        parts.append(f"## {record.step.label}\n\n*Model: {record.step.model_id}*\n\n{output}")
+    return "\n\n".join(parts) + "\n"
+
+
+def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
+    return {
+        "run_id": run.id,
+        "title": story_title(run),
+        "teaser": run.teaser,
+        "status": run.status,
+        "created_at": run.created_at.isoformat(),
+        "started_at": run.started_at.isoformat() if run.started_at else None,
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "default_model": run.default_model,
+        "genre": run.genre_name,
+        "genre_guidance": run.genre_guidance,
+        "story_prompt": run.story_prompt,
+        "settings": run.settings.model_dump(),
+        "steps": [
+            {
+                "index": r.step.index,
+                "name": r.step.name,
+                "label": r.step.label,
+                "kind": r.step.kind,
+                "prompt_name": r.step.prompt_name,
+                "model": r.step.model_id,
+                "settings": asdict(r.step.settings),
+                "status": r.status,
+                "attempts": r.attempts,
+                "retry_reasons": r.notes,
+                "input_tokens": r.input_tokens,
+                "output_tokens": r.output_tokens,
+                "started_at": r.started_at.isoformat() if r.started_at else None,
+                "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+            }
+            for r in steps
+        ],
+    }
+
+
+def file_stem(run: RunRecord) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", story_title(run).lower()).strip("-")[:40].strip("-")
+    return f"{slug or 'story'}-{run.id[:8]}"
+
+
+def delete_exports(run_id: str, exports_dir: Path) -> None:
+    shutil.rmtree(exports_dir / run_id, ignore_errors=True)
+
+
+def write_exports(run: RunRecord, steps: Sequence[StepRecord], exports_dir: Path) -> ExportPaths:
+    """Write story, planning and bundle files for a run; returns their paths."""
+    out_dir = exports_dir / run.id
+    # file names follow the title, so clear out any written under an earlier one
+    shutil.rmtree(out_dir, ignore_errors=True)
+    out_dir.mkdir(parents=True)
+    stem = file_stem(run)
+    story = story_markdown(run, steps)
+    planning = planning_markdown(run, steps)
+    meta = json.dumps(metadata(run, steps), indent=2)
+
+    story_path = out_dir / f"{stem}-story.md"
+    planning_path = out_dir / f"{stem}-planning.md"
+    bundle_path = out_dir / f"{stem}.zip"
+    story_path.write_text(story)
+    planning_path.write_text(planning)
+    with zipfile.ZipFile(bundle_path, "w", compression=zipfile.ZIP_DEFLATED) as bundle:
+        bundle.writestr(f"{stem}/story.md", story)
+        bundle.writestr(f"{stem}/planning.md", planning)
+        bundle.writestr(f"{stem}/metadata.json", meta)
+    return ExportPaths(story=story_path, planning=planning_path, bundle=bundle_path)
+
+
+def _quote(text: str) -> str:
+    return "\n".join(f"> {line}" if line else ">" for line in text.strip().splitlines())

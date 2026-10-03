@@ -1,0 +1,141 @@
+"""Tests for background job execution."""
+
+import asyncio
+import threading
+import time
+from typing import TYPE_CHECKING
+
+from pydantic_ai import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+
+from longform_writer.jobs import JobManager
+
+from .conftest import FakeLLM, create_run, last_prompt
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from longform_writer.config import Workspace
+    from longform_writer.db import Repository
+
+
+class BlockingLLM:
+    """Model factory whose chapter calls block until released."""
+
+    def __init__(self) -> None:
+        self.release = threading.Event()
+        self.blocked = threading.Event()
+
+    def __call__(self, model_id: str) -> FunctionModel:
+        async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            prompt = last_prompt(messages)
+            if prompt.startswith("Write chapter 1"):
+                self.blocked.set()
+                while not self.release.is_set():
+                    await asyncio.sleep(0.01)
+            return ModelResponse(parts=[TextPart(prompt)])
+
+        return FunctionModel(respond)
+
+
+def wait_for(condition: Callable[[], bool], timeout: float = 5) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "timed out"
+        time.sleep(0.01)
+
+
+def status(repo: Repository, run_id: str) -> str:
+    run = repo.get_run(run_id)
+    assert run is not None
+    return run.status
+
+
+def test_submit_runs_to_completion(repo: Repository, workspace: Workspace):
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=2)
+    try:
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        assert status(repo, "run1") == "completed"
+        assert not jobs.is_active("run1")
+    finally:
+        jobs.shutdown()
+
+
+def test_cancel_running_job(repo: Repository, workspace: Workspace):
+    llm = BlockingLLM()
+    jobs = JobManager(repo, llm, max_concurrent=1)
+    try:
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        assert llm.blocked.wait(5)
+        assert jobs.cancel("run1")
+        jobs.wait("run1", timeout=5)
+        assert status(repo, "run1") == "cancelled"
+        run = repo.get_run("run1")
+        assert run is not None and run.steps_done == 2
+    finally:
+        llm.release.set()
+        jobs.shutdown()
+
+
+def test_cancel_queued_job(repo: Repository, workspace: Workspace):
+    llm = BlockingLLM()
+    jobs = JobManager(repo, llm, max_concurrent=1)
+    try:
+        create_run(repo, workspace, "first")
+        create_run(repo, workspace, "queued")
+        jobs.submit("first")
+        assert llm.blocked.wait(5)
+        jobs.submit("queued")
+        assert status(repo, "queued") == "pending"
+        assert jobs.cancel("queued")
+        jobs.wait("queued", timeout=5)
+        wait_for(lambda: status(repo, "queued") == "cancelled")
+        run = repo.get_run("queued")
+        assert run is not None and run.steps_done == 0
+    finally:
+        llm.release.set()
+        jobs.shutdown()
+
+
+def test_resume_after_cancel_completes(repo: Repository, workspace: Workspace):
+    llm = BlockingLLM()
+    jobs = JobManager(repo, llm, max_concurrent=1)
+    try:
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        assert llm.blocked.wait(5)
+        jobs.cancel("run1")
+        jobs.wait("run1", timeout=5)
+        llm.release.set()
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        assert status(repo, "run1") == "completed"
+    finally:
+        llm.release.set()
+        jobs.shutdown()
+
+
+def test_shutdown_leaves_runs_interrupted(repo: Repository, workspace: Workspace):
+    llm = BlockingLLM()
+    jobs = JobManager(repo, llm, max_concurrent=1)
+    create_run(repo, workspace)
+    jobs.submit("run1")
+    assert llm.blocked.wait(5)
+    jobs.shutdown()
+    assert status(repo, "run1") == "interrupted"
+
+
+def test_shutdown_leaves_queued_runs_interrupted(repo: Repository, workspace: Workspace):
+    llm = BlockingLLM()
+    jobs = JobManager(repo, llm, max_concurrent=1)
+    create_run(repo, workspace, "first")
+    create_run(repo, workspace, "queued")
+    jobs.submit("first")
+    assert llm.blocked.wait(5)
+    jobs.submit("queued")
+    jobs.shutdown()
+    assert status(repo, "first") == "interrupted"
+    assert status(repo, "queued") == "interrupted"
