@@ -64,7 +64,9 @@ models:
     openrouter_reasoning: {enabled: false}
   deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
     openrouter_reasoning: {enabled: false}
-  nvidia/nemotron-3-super-120b-a12b:free: # free; the better free writer and editor
+  nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
+    openrouter_reasoning: {enabled: false}
+  nvidia/nemotron-3-super-120b-a12b:free: # free; faster, sticks to small edits
     openrouter_reasoning: {enabled: false}
   qwen/qwen3.8-27b:free:                  # free; fast, lighter edits
     openrouter_reasoning: {enabled: false}
