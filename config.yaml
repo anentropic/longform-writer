@@ -30,6 +30,12 @@ ui:
 # cost. Anthropic models need it switched on (openrouter_cache_messages: true for a 5 minute
 # cache, or '1h', which outlasts pauses for review in interactive runs but costs more to
 # write). Other providers cache automatically. The Steps table shows cached input tokens.
+#
+# OpenAI models don't accept temperature while they reason (and ignore min_p), so with
+# reasoning on, as it must be for the gpt-6.1 models, those settings don't apply to them.
+#
+# Free models (`:free`) cost nothing but have daily request limits, are often rate limited
+# by their providers, and may log prompts: fine for test runs, not for private writing.
 models:
   anthropic/claude-sonnet-5.5:
     openrouter_reasoning: {effort: low}   # reasoning is mandatory
@@ -57,6 +63,10 @@ models:
   deepseek/deepseek-v4-pro:
     openrouter_reasoning: {enabled: false}
   deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
+    openrouter_reasoning: {enabled: false}
+  nvidia/nemotron-3-super-120b-a12b:free: # free; the better free writer and editor
+    openrouter_reasoning: {enabled: false}
+  qwen/qwen3.8-27b:free:                  # free; fast, lighter edits
     openrouter_reasoning: {enabled: false}
 
 default_model: google/gemini-3.8-flash
