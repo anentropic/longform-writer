@@ -58,7 +58,7 @@ class StepConfig(_Strict):
     """One entry of the `pipeline` map; an empty YAML value means all defaults."""
 
     type: Literal["prompt", "chapters", "title"] = "prompt"
-    """`title`: the reply must give `Title:` and `Teaser:` lines, stored on the run."""
+    """`title`: the reply gives title, teaser, synopsis and author's notes, stored on the run."""
     prompt: str | None = None
     label: str | None = None
     model: str | None = None

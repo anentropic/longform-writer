@@ -10,7 +10,14 @@ if TYPE_CHECKING:
 GUIDANCE_SLOT = "{genre_guidance}"
 
 COMMON_PLACEHOLDERS = frozenset(
-    {"story_prompt", "genre_name", "genre_guidance", "n_chapters", "words_per_chapter"}
+    {
+        "story_prompt",
+        "background_context",
+        "genre_name",
+        "genre_guidance",
+        "n_chapters",
+        "words_per_chapter",
+    }
 )
 CHAPTER_PLACEHOLDERS = COMMON_PLACEHOLDERS | {"chapter_number"}
 
@@ -60,6 +67,12 @@ def guidance_block(genre_name: str, guidance: str | None) -> str:
     if not guidance or not guidance.strip():
         return ""
     return f"Genre guidance ({genre_name}):\n{guidance.strip()}"
+
+
+def background_block(background: str | None) -> str:
+    if not background or not background.strip():
+        return ""
+    return f"Background context:\n\n{background.strip()}"
 
 
 def render_prompt(template: str, **values: object) -> str:

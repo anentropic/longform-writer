@@ -7,6 +7,7 @@ import pytest
 
 from longform_writer import db
 from longform_writer.db import SCHEMA_VERSION, Repository
+from longform_writer.domain import Finalise, NewRun
 
 from .conftest import create_run, make_steps
 
@@ -144,6 +145,7 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     run = repo.get_run("old")
     assert run is not None
     assert (run.status, run.title, run.teaser) == ("completed", None, None)
+    assert (run.background, run.synopsis, run.author_notes) == ("", None, None)
     step = repo.get_steps("old")[0]
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
 
@@ -176,12 +178,42 @@ def test_refuses_database_from_newer_app(tmp_path: Path):
         Repository(path)
 
 
-def test_set_title(repo: Repository, workspace: Workspace):
+FINALISE = Finalise(
+    title="The Water Baron",
+    teaser="A drone saw everything.",
+    synopsis="The drone testifies.",
+    author_notes="Dry, wry, near future.",
+)
+
+
+def test_set_finalise(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
-    repo.set_title("run1", title="The Water Baron", teaser="A drone saw everything.")
+    repo.set_finalise("run1", FINALISE)
     run = repo.get_run("run1")
     assert run is not None
-    assert (run.title, run.teaser) == ("The Water Baron", "A drone saw everything.")
+    assert (run.title, run.teaser, run.synopsis, run.author_notes) == (
+        "The Water Baron",
+        "A drone saw everything.",
+        "The drone testifies.",
+        "Dry, wry, near future.",
+    )
+
+
+def test_background_round_trips(repo: Repository, workspace: Workspace):
+    repo.create_run(
+        NewRun(
+            id="run1",
+            default_model="run/model",
+            genre_name="Noir",
+            genre_guidance={},
+            story_prompt="A prompt.",
+            settings=workspace.config.generation,
+            background="Part one ended in fire.",
+        ),
+        make_steps(workspace),
+    )
+    run = repo.get_run("run1")
+    assert run is not None and run.background == "Part one ended in fire."
 
 
 def test_status_timestamps(repo: Repository, workspace: Workspace):
@@ -230,9 +262,14 @@ def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     assert repo.get_steps("run1") == []
 
 
-def test_complete_step_saves_title_with_the_step(repo: Repository, workspace: Workspace):
+def test_complete_step_saves_finalise_with_the_step(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
-    repo.complete_step("run1", 1, output="Title: X\nTeaser: Y", title=("X", "Y"))
+    repo.complete_step("run1", 1, output="Title: ...", finalise=FINALISE)
     run = repo.get_run("run1")
     assert run is not None
-    assert (run.title, run.teaser, run.steps_done) == ("X", "Y", 1)
+    assert (run.title, run.synopsis, run.author_notes, run.steps_done) == (
+        FINALISE.title,
+        FINALISE.synopsis,
+        FINALISE.author_notes,
+        1,
+    )
