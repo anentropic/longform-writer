@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS steps (
     finished_at TEXT,
     notes TEXT NOT NULL DEFAULT '[]',
     cache_read_tokens INTEGER,
+    rewrite INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, step_index)
 );
 CREATE TABLE IF NOT EXISTS step_versions (
@@ -145,7 +146,8 @@ _MIGRATIONS = {
         "ALTER TABLE runs ADD COLUMN editor_json TEXT",
         "ALTER TABLE steps ADD COLUMN cache_read_tokens INTEGER",
     ],
-    6: [],  # revision_rounds and revision_edits are new, so `_SCHEMA` creates them
+    # revision_rounds and revision_edits are new, so `_SCHEMA` creates them
+    6: ["ALTER TABLE steps ADD COLUMN rewrite INTEGER NOT NULL DEFAULT 0"],
 }
 
 _RUN_SELECT = """
@@ -353,7 +355,8 @@ class Repository:
             _add_usage(conn, run_id, step_index, usage)
             if source == "writer":
                 conn.execute(
-                    "UPDATE steps SET attempts = attempts + 1 WHERE run_id = ? AND step_index = ?",
+                    """UPDATE steps SET attempts = attempts + 1, rewrite = 0
+                    WHERE run_id = ? AND step_index = ?""",
                     (run_id, step_index),
                 )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -387,6 +390,20 @@ class Repository:
             )
             _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def reopen_step(self, run_id: str, step_index: int) -> None:
+        """
+        Have a done step written again (with the history as it is now), keeping its versions.
+
+        Its output stays until the new version is promoted.
+        """
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE steps SET status = 'pending', rewrite = 1
+                WHERE run_id = ? AND step_index = ?""",
+                (run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def set_step_status(self, run_id: str, step_index: int, status: StepStatus) -> None:
         now = _ts(_now())
@@ -541,6 +558,17 @@ class Repository:
                 (run_id, round_number),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def fail_round_if_working(self, run_id: str, round_number: int, *, error: str) -> None:
+        """Mark a round failed unless it already finished (safe to call more than once)."""
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """UPDATE revision_rounds SET status = 'failed', error = ?
+                WHERE run_id = ? AND round = ? AND status = 'working'""",
+                (error, run_id, round_number),
+            )
+            if cursor.rowcount:
+                conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def fail_working_rounds(self) -> int:
         """Mark revision rounds left working by a previous process as failed; call at startup."""
@@ -749,4 +777,5 @@ def _step_from_row(row: sqlite3.Row, versions: list[StepVersion]) -> StepRecord:
         notes=cast("list[str]", json.loads(row["notes"])),
         cache_read_tokens=row["cache_read_tokens"],
         versions=versions,
+        rewrite=bool(row["rewrite"]),
     )

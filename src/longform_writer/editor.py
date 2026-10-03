@@ -54,10 +54,11 @@ def check_edits(text: str, edits: Sequence[Edit | StepEdit]) -> dict[int, str]:
     """
     Edits that can't be applied to `text`, by index: why not, prefixed with a snippet.
 
-    A `find` must occur exactly once, and edits mustn't overlap (the later one is reported).
+    A `find` must occur exactly once, and mustn't overlap an earlier usable edit: checking
+    against all of those, in order, means the edits left over never overlap each other.
     """
     problems: dict[int, str] = {}
-    spans: list[tuple[int, int, int]] = []
+    usable: list[tuple[int, int, int]] = []  # (start, end, index)
     for index, edit in enumerate(edits):
         count = text.count(edit.find)
         if count != 1:
@@ -65,15 +66,13 @@ def check_edits(text: str, edits: Sequence[Edit | StepEdit]) -> dict[int, str]:
             problems[index] = f"({_snippet(edit.find)}): {where}"
             continue
         start = text.index(edit.find)
-        spans.append((start, start + len(edit.find), index))
-    spans.sort()
-    for (_, end, first), (start, _, second) in zip(spans, spans[1:], strict=False):
-        if start < end:
-            problems[max(first, second)] = (
-                f"({_snippet(edits[max(first, second)].find)}): overlaps edit "
-                f"{min(first, second) + 1}"
-            )
-    return dict(sorted(problems.items()))
+        end = start + len(edit.find)
+        clash = next((other for s, e, other in usable if start < e and s < end), None)
+        if clash is not None:
+            problems[index] = f"({_snippet(edit.find)}): overlaps edit {clash + 1}"
+            continue
+        usable.append((start, end, index))
+    return problems
 
 
 def apply_edits(text: str, edits: Sequence[StepEdit]) -> str:

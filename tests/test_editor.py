@@ -44,6 +44,16 @@ class TestCheckEdits:
         problems = check_edits(CHAPTER, [edit("She waited. Rain"), edit("waited")])
         assert problems == {1: "('waited'): overlaps edit 1"}
 
+    def test_overlaps_are_checked_against_every_earlier_edit(self):
+        # BC and EF don't overlap each other, but EF overlaps the first edit too
+        edits = [edit("ABCDEFGH"), edit("BC"), edit("EF")]
+        assert check_edits("ABCDEFGHIJ", edits) == {
+            1: "('BC'): overlaps edit 1",
+            2: "('EF'): overlaps edit 1",
+        }
+        usable = [StepEdit(e.find, e.replace, e.reason) for e in edits[:1]]
+        assert apply_edits("ABCDEFGHIJ", usable) == "XIJ"
+
 
 def test_apply_edits_keeps_untouched_text():
     edits = [

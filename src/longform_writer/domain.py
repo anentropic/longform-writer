@@ -113,6 +113,8 @@ class StepRecord:
     notes: list[str] = field(default_factory=list[str])
     cache_read_tokens: int | None = None
     versions: list[StepVersion] = field(default_factory=list[StepVersion])
+    # reopened to be written again (e.g. Redo Finalise), though it already has versions
+    rewrite: bool = False
 
     @property
     def pending_feedback(self) -> StepVersion | None:
