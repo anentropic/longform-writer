@@ -120,6 +120,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     gen = config.generation
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
+    # review actions check the step is in review, then act on it: one at a time, so a
+    # concurrent accept can't promote a step that feedback was just queued on
+    review_lock = threading.Lock()
 
     with gr.Blocks(title="Longform Writer") as app:
         selected_run = gr.State(None)
@@ -621,26 +624,28 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Ask for a revision of the step in review; clears the feedback box."""
             if not feedback or not feedback.strip():
                 raise gr.Error("Write some feedback first")
-            run, record = step_in_review(run_id)
-            repo.add_feedback(
-                run.id,
-                record.step.index,
-                model_id=record.step.model_id,
-                feedback=feedback.strip(),
-                prompt=revise_prompt(workspace, feedback),
-            )
-            jobs.submit(run.id)
+            with review_lock:
+                run, record = step_in_review(run_id)
+                repo.add_feedback(
+                    run.id,
+                    record.step.index,
+                    model_id=record.step.model_id,
+                    feedback=feedback.strip(),
+                    prompt=revise_prompt(workspace, feedback),
+                )
+                jobs.submit(run.id)
             return ""
 
         def accept(run_id: str | None, *, finish: bool) -> None:
-            run, record = step_in_review(run_id)
-            try:
-                promote(repo, run.id, record)
-            except StepFailedError as e:
-                raise gr.Error(str(e)) from e
-            if finish:
-                repo.set_mode(run.id, "one-shot")
-            jobs.submit(run.id)
+            with review_lock:
+                run, record = step_in_review(run_id)
+                try:
+                    promote(repo, run.id, record)
+                except StepFailedError as e:
+                    raise gr.Error(str(e)) from e
+                if finish:
+                    repo.set_mode(run.id, "one-shot")
+                jobs.submit(run.id)
 
         def accept_review(run_id: str | None) -> None:
             """Accept the step's latest version and continue to the next step."""

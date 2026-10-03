@@ -1,5 +1,6 @@
 """Smoke tests for the Gradio UI."""
 
+import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -537,6 +538,53 @@ class TestReview:
         assert not review_view(app)["panel"].visible
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "accept_review")("run1")
+
+    def test_accept_during_feedback_is_rejected(
+        self,
+        repo: Repository,
+        workspace: Workspace,
+        jobs: JobManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        # hold send_feedback after its check, while accept is clicked
+        checked, release = threading.Event(), threading.Event()
+        add_feedback = repo.add_feedback
+
+        def slow_add_feedback(*args: Any, **kwargs: Any) -> None:
+            checked.set()
+            assert release.wait(timeout=10)
+            add_feedback(*args, **kwargs)
+
+        monkeypatch.setattr(repo, "add_feedback", slow_add_feedback)
+        errors: list[gr.Error] = []
+
+        def accept() -> None:
+            try:
+                handler(app, "accept_review")("run1")
+            except gr.Error as e:
+                errors.append(e)
+
+        feedback = threading.Thread(target=handler(app, "send_feedback"), args=("run1", "Darker."))
+        feedback.start()
+        assert checked.wait(timeout=10)
+        accepting = threading.Thread(target=accept)
+        accepting.start()
+        accepting.join(timeout=0.2)  # without the lock, it would promote the step here
+        release.set()
+        feedback.join(timeout=10)
+        accepting.join(timeout=10)
+        jobs.wait("run1", timeout=10)
+
+        assert [e.message for e in errors] == ["This run isn't waiting for review"]
+        step = repo.get_steps("run1")[0]
+        assert (step.status, step.versions[-1].output) == (
+            "review",
+            "[run/model] Revise it: Darker.",
+        )
 
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
