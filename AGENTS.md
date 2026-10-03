@@ -18,6 +18,15 @@ Private Python application (not a published library). Docs live in README.md onl
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise`; keep it in
   sync with `prompts/title.md`
+- Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
+  `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
+  pending feedback, then promotes the latest version to `steps.output` or, in an interactive
+  run, pauses the run as `awaiting_review` with the step in `review`
+- `build_history` replays a revised step as its accepted output plus a feedback note
+  (`FEEDBACK_NOTE`/`FEEDBACK_ACK`), not its drafts
+- The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
+  that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits in
+  sync with it
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`
   to match (a test compares migrated vs fresh)
 - UI (`ui.py`, Gradio): `render` returns values positionally for `view_outputs`, and tests

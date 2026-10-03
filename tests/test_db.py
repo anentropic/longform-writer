@@ -8,7 +8,7 @@ import pytest
 
 from longform_writer import db
 from longform_writer.db import SCHEMA_VERSION, Repository
-from longform_writer.domain import Finalise, NewRun
+from longform_writer.domain import EditorSettings, Finalise, NewRun, StepEdit, Usage
 
 from .conftest import create_run, make_steps
 
@@ -33,16 +33,24 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     assert all(r.status == "pending" and r.output is None for r in records)
 
 
-def test_complete_step_updates_progress(repo: Repository, workspace: Workspace):
+def test_promote_step_updates_progress(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     repo.start_step("run1", 1)
     started = repo.get_steps("run1")[0].started_at
     assert started is not None
 
-    repo.complete_step("run1", 1, output="Brainstormed.", input_tokens=10, output_tokens=20)
+    repo.add_version(
+        "run1",
+        1,
+        source="writer",
+        model_id="run/model",
+        output="Brainstormed.",
+        usage=Usage(10, 20, 4),
+    )
+    repo.promote_step("run1", 1, output="Brainstormed.")
     first = repo.get_steps("run1")[0]
     assert (first.status, first.output, first.attempts) == ("done", "Brainstormed.", 1)
-    assert (first.input_tokens, first.output_tokens) == (10, 20)
+    assert (first.input_tokens, first.output_tokens, first.cache_read_tokens) == (10, 20, 4)
     assert first.started_at == started
     assert first.finished_at is not None and first.finished_at >= started
     run = repo.get_run("run1")
@@ -51,16 +59,73 @@ def test_complete_step_updates_progress(repo: Repository, workspace: Workspace):
 
 def test_failed_attempts_accumulate_notes_and_tokens(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
-    repo.record_failed_attempt("run1", 1, note="attempt 1: no text", output_tokens=4000)
-    repo.record_failed_attempt("run1", 1, note="attempt 2: too short", input_tokens=5)
+    repo.record_failed_attempt("run1", 1, note="attempt 1: no text", usage=Usage(0, 4000))
+    repo.record_failed_attempt("run1", 1, note="attempt 2: too short", usage=Usage(5, 0))
     pending = repo.get_steps("run1")[0]
     assert (pending.status, pending.attempts) == ("pending", 2)
     assert pending.notes == ["attempt 1: no text", "attempt 2: too short"]
 
-    repo.complete_step("run1", 1, output="Done.", input_tokens=10, output_tokens=20)
+    repo.add_version("run1", 1, source="writer", model_id="m", output="Done.", usage=Usage(10, 20))
+    # the editor's attempts are noted, but aren't the writer's attempts
+    repo.record_failed_attempt(
+        "run1", 1, note="editor attempt 1: bad", usage=Usage(1, 1), count_attempt=False
+    )
     done = repo.get_steps("run1")[0]
-    assert (done.attempts, done.input_tokens, done.output_tokens) == (3, 15, 4020)
-    assert len(done.notes) == 2
+    assert (done.attempts, done.input_tokens, done.output_tokens) == (3, 16, 4021)
+    assert len(done.notes) == 3
+
+
+EDITS = [StepEdit(find="Old", replace="New", reason="Fresher.")]
+
+
+def test_versions_round_trip_in_order(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.add_version("run1", 3, source="writer", model_id="run/model", output="Old text.")
+    repo.add_version(
+        "run1",
+        3,
+        source="editor",
+        model_id="ed/model",
+        output="New text.",
+        edits=EDITS,
+        usage=Usage(100, 10, 50),
+    )
+    repo.add_feedback("run1", 3, model_id="run/model", feedback="Shorter.", prompt="Revise.")
+
+    record = repo.get_steps("run1")[2]
+    writer, editor, feedback = record.versions
+    assert (writer.version, writer.source, writer.output, writer.edits) == (
+        1,
+        "writer",
+        "Old text.",
+        [],
+    )
+    assert (editor.version, editor.model_id, editor.edits) == (2, "ed/model", EDITS)
+    assert (editor.input_tokens, editor.output_tokens, editor.cache_read_tokens) == (100, 10, 50)
+    assert (feedback.source, feedback.feedback, feedback.prompt, feedback.output) == (
+        "feedback",
+        "Shorter.",
+        "Revise.",
+        None,
+    )
+    assert record.pending_feedback == feedback
+    assert record.attempts == 1  # only the writer's version counts as an attempt
+
+    repo.fill_version("run1", 3, 3, output="Short text.", usage=Usage(7, 3))
+    record = repo.get_steps("run1")[2]
+    assert record.pending_feedback is None
+    assert record.versions[-1].output == "Short text."
+    assert (record.input_tokens, record.output_tokens) == (107, 13)
+    assert all(not r.versions for r in repo.get_steps("run1") if r.step.index != 3)
+
+
+def test_step_status_and_mode(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.set_step_status("run1", 1, "review")
+    assert repo.get_steps("run1")[0].status == "review"
+    repo.set_mode("run1", "interactive")
+    run = repo.get_run("run1")
+    assert run is not None and (run.mode, run.steps_done) == ("interactive", 0)
 
 
 # The schema as first shipped (version 1), frozen: migrations must upgrade this exact
@@ -265,7 +330,7 @@ def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
 
 def test_replace_steps_from(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
-    repo.complete_step("run1", 5, output="Old ending.")
+    repo.promote_step("run1", 5, output="Old ending.")
     last = repo.get_steps("run1")[-1].step
     redone = dataclasses.replace(last, prompt="Redo it.")
     added = dataclasses.replace(last, index=6, name="epilogue", kind="prompt", prompt="More.")
@@ -281,9 +346,9 @@ def test_replace_steps_from(repo: Repository, workspace: Workspace):
     assert run is not None and (run.steps_done, run.steps_total) == (0, 6)
 
 
-def test_complete_step_saves_finalise_with_the_step(repo: Repository, workspace: Workspace):
+def test_promote_step_saves_finalise_with_the_step(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
-    repo.complete_step("run1", 1, output="Title: ...", finalise=FINALISE)
+    repo.promote_step("run1", 1, output="Title: ...", finalise=FINALISE)
     run = repo.get_run("run1")
     assert run is not None
     assert (run.title, run.synopsis, run.author_notes, run.steps_done) == (
@@ -292,3 +357,44 @@ def test_complete_step_saves_finalise_with_the_step(repo: Repository, workspace:
         FINALISE.author_notes,
         1,
     )
+
+
+def test_versions_go_with_their_steps(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    for index in (4, 5):
+        repo.add_version("run1", index, source="writer", model_id="m", output="Draft.")
+    last = repo.get_steps("run1")[-1].step
+    repo.replace_steps_from("run1", 5, [dataclasses.replace(last, prompt="Redo it.")])
+    assert [len(r.versions) for r in repo.get_steps("run1")] == [0, 0, 0, 1, 0]
+
+    repo.delete_run("run1")
+    with sqlite3.connect(repo.path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM step_versions").fetchone()[0] == 0
+
+
+def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
+    editor = EditorSettings(
+        model_id="ed/model",
+        instructions="Edit it.",
+        context_steps=["plan"],
+        recent_chapters=1,
+        settings=make_steps(workspace)[0].settings,
+    )
+    repo.create_run(
+        NewRun(
+            id="run1",
+            default_model="run/model",
+            genre_name="Noir",
+            genre_guidance={},
+            story_prompt="A prompt.",
+            settings=workspace.config.generation,
+            mode="interactive",
+            editor=editor,
+        ),
+        make_steps(workspace),
+    )
+    run = repo.get_run("run1")
+    assert run is not None and (run.mode, run.editor) == ("interactive", editor)
+    create_run(repo, workspace, "plain")
+    plain = repo.get_run("plain")
+    assert plain is not None and (plain.mode, plain.editor) == ("one-shot", None)

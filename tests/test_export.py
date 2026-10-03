@@ -10,7 +10,9 @@ import pytest
 from longform_writer.config import load_workspace
 from longform_writer.export import (
     file_stem,
+    metadata,
     planning_markdown,
+    revisions_markdown,
     story_markdown,
     story_title,
     summary_markdown,
@@ -21,8 +23,10 @@ from longform_writer.pipeline import generate_run
 from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
+    Edits,
     FakeLLM,
     create_run,
+    make_editor,
     title_llm,
     write_workspace,
 )
@@ -184,3 +188,38 @@ def test_write_exports_replaces_files_from_an_earlier_title(
     assert sorted(p.name for p in (exports / "run1").iterdir()) == sorted(
         p.name for p in (new.story, new.planning, new.bundle)
     )
+
+
+async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: Workspace):
+    def shout(_message: str) -> Edits:
+        return [{"find": "chapter", "replace": "CHAPTER", "reason": "Shout."}]
+
+    run_id = create_run(repo, workspace, editor=make_editor(workspace))
+    await generate_run(run_id, repo, FakeLLM(edits=shout))
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+
+    meta = metadata(run, steps)
+    assert (meta["mode"], meta["editor"]["model"]) == ("one-shot", "ed/model")
+    chapter1 = meta["steps"][2]
+    assert [(v["version"], v["source"], v["model"]) for v in chapter1["versions"]] == [
+        (1, "writer", "run/model"),
+        (2, "editor", "ed/model"),
+    ]
+    assert chapter1["versions"][1]["edits"] == [
+        {"find": "chapter", "replace": "CHAPTER", "reason": "Shout."}
+    ]
+    assert chapter1["versions"][1]["output"] == "[run/model] Write CHAPTER 1."
+    json.dumps(meta)  # serialisable
+
+    revisions = revisions_markdown(steps)
+    assert revisions.count("## Chapter") == 3
+    assert "## Brainstorm" not in revisions  # one version: nothing to show
+    assert "### 2. Editor\n\n*ed/model" in revisions
+    assert "1. Shout.\n   - ~~chapter~~\n   - CHAPTER" in revisions
+
+
+def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    assert revisions_markdown(repo.get_steps("run1")).startswith("*No revisions")
