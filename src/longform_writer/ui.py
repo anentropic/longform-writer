@@ -33,10 +33,13 @@ if TYPE_CHECKING:
 DEFAULT_CHOICE = "(default)"
 REFRESH_SECONDS = 3
 
-RUN_HEADERS = ["", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
+RUN_HEADERS = ["", "", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
 # clicking this column copies the run's parameters to the New story form
 REUSE_COLUMN = 0
 REUSE_LABEL = "↩ Reuse"
+# clicking this one does too, but with the run's synopsis and author's notes as background
+SEQUEL_COLUMN = 1
+SEQUEL_LABEL = "➕ Sequel"
 STEP_HEADERS = [
     "#",
     "Step",
@@ -120,6 +123,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         info="Pick a preset or type any OpenRouter model code",
                     )
                     genre = gr.Dropdown(genre_names, value=genre_names[0], label="Genre")
+                    background = gr.Textbox(
+                        workspace.genres[genre_names[0]].background or "",
+                        lines=4,
+                        max_lines=20,
+                        label="Background context",
+                        info="Optional. Added to the brainstorm prompt, before the story prompt",
+                    )
                     story_prompt = gr.Textbox(
                         workspace.genres[genre_names[0]].example or "",
                         lines=6,
@@ -207,6 +217,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         # --- New story ---
 
         examples = {g.example for g in workspace.genres.values() if g.example}
+        backgrounds = {g.background for g in workspace.genres.values() if g.background}
         # every genre's text per prompt, to tell yaml-provided guidance from user edits
         known_guidance = {
             prompt_name: {
@@ -215,13 +226,23 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             for prompt_name, _ in guidance_slots
         }
 
-        def change_genre(name: str, current_prompt: str | None, *current: str | None) -> list[Any]:
-            """Swap in the new genre's example and guidance, keeping anything the user wrote."""
+        def change_genre(
+            name: str,
+            current_background: str | None,
+            current_prompt: str | None,
+            *current: str | None,
+        ) -> list[Any]:
+            """Swap in the new genre's yaml values, keeping anything the user wrote."""
             chosen = workspace.genres.get(name, Genre())
 
             def untouched(value: str | None, known: set[str]) -> bool:
                 return not (value or "").strip() or value in known
 
+            context = (
+                chosen.background or ""
+                if untouched(current_background, backgrounds)
+                else gr.update()
+            )
             prompt = chosen.example or "" if untouched(current_prompt, examples) else gr.update()
             boxes = [
                 chosen.steps.get(prompt_name, "")
@@ -229,13 +250,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 else gr.update()
                 for (prompt_name, _), value in zip(guidance_slots, current, strict=True)
             ]
-            return [prompt, *boxes]
+            return [context, prompt, *boxes]
 
         # `input` (user changes only), so reusing a run doesn't swap out its values
         genre.input(
             change_genre,
-            inputs=[genre, story_prompt, *guidance_boxes],
-            outputs=[story_prompt, *guidance_boxes],
+            inputs=[genre, background, story_prompt, *guidance_boxes],
+            outputs=[background, story_prompt, *guidance_boxes],
         )
 
         def update_default_infos(all_steps_model: str) -> list[Any]:
@@ -249,6 +270,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def start_run(
             model_id: str | None,
             genre_name: str | None,
+            context: str | None,
             prompt: str | None,
             chapters: float,
             words: float | None,
@@ -296,6 +318,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 settings=settings,
                 model_overrides=overrides,
                 genre_guidance=guidance,
+                background=context or "",
             )
             run = repo.create_run(
                 NewRun(
@@ -305,6 +328,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     genre_guidance=guidance,
                     story_prompt=prompt.strip(),
                     settings=settings,
+                    background=(context or "").strip(),
                 ),
                 steps,
             )
@@ -382,26 +406,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def force_render(run_id: str | None) -> list[Any]:
             return render(run_id, previous=None)
 
-        generate.click(
-            start_run,
-            inputs=[
-                model,
-                genre,
-                story_prompt,
-                n_chapters,
-                words_per_chapter,
-                temperature,
-                min_p,
-                max_tokens,
-                *step_models,
-                *guidance_boxes,
-            ],
-            outputs=[tabs, selected_run, fingerprint],
-        ).success(force_render, inputs=selected_run, outputs=view_outputs)
-
         new_story_inputs: list[Any] = [
             model,
             genre,
+            background,
             story_prompt,
             n_chapters,
             words_per_chapter,
@@ -412,11 +420,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             *guidance_boxes,
         ]
 
-        def reuse_run(run_id: str) -> list[Any]:
-            """Values for the New story form that reproduce a past run's parameters."""
-            run = repo.get_run(run_id)
-            if run is None:
-                raise gr.Error("That run no longer exists")
+        generate.click(
+            start_run,
+            inputs=new_story_inputs,
+            outputs=[tabs, selected_run, fingerprint],
+        ).success(force_render, inputs=selected_run, outputs=view_outputs)
+
+        def reuse_run(run: RunRecord, *, sequel: bool = False) -> list[Any]:
+            """
+            Values for the New story form that reproduce a past run's parameters.
+
+            A sequel keeps them too, but starts from the run's synopsis and author's notes
+            as background, with an empty story prompt.
+            """
             genre_value: Any = run.genre_name
             if run.genre_name not in workspace.genres:
                 gr.Warning(f"Genre {run.genre_name!r} is no longer in genres.yaml")
@@ -425,13 +441,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return [
                 run.default_model,
                 genre_value,
-                run.story_prompt,
+                _sequel_background(run) if sequel else run.background,
+                "" if sequel else run.story_prompt,
                 s.n_chapters,
                 s.words_per_chapter,
                 s.temperature,
                 s.min_p,
                 s.max_tokens,
-                *_step_model_overrides(pipeline, run, repo.get_steps(run_id)),
+                *_step_model_overrides(pipeline, run, repo.get_steps(run.id)),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
             ]
@@ -440,11 +457,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             # Dataframe selections report [row, col]
             index = cast("int | Sequence[int]", evt.index)
             row, col = (index, None) if isinstance(index, int) else (index[0], index[1])
+            unchanged = [gr.update()] * (2 + len(new_story_inputs))
             if not 0 <= row < len(run_ids):
-                return [gr.update()] * (2 + len(new_story_inputs))
-            if col == REUSE_COLUMN:
-                return [gr.update(), gr.Tabs(selected="new"), *reuse_run(run_ids[row])]
-            return [run_ids[row], *[gr.update()] * (1 + len(new_story_inputs))]
+                return unchanged
+            if col not in (REUSE_COLUMN, SEQUEL_COLUMN):
+                return [run_ids[row], *unchanged[1:]]
+            run = repo.get_run(run_ids[row])
+            if run is None:
+                raise gr.Error("That run no longer exists")
+            sequel = col == SEQUEL_COLUMN
+            if sequel and not _has_sequel_background(run):
+                gr.Warning("This story has no synopsis or author's notes yet")
+                return unchanged
+            return [gr.update(), gr.Tabs(selected="new"), *reuse_run(run, sequel=sequel)]
 
         runs_table.select(
             select_in_table,
@@ -538,10 +563,28 @@ def _step_model_overrides(
     return values
 
 
+def _has_sequel_background(run: RunRecord) -> bool:
+    return bool(run.synopsis or run.author_notes)
+
+
+def _sequel_background(run: RunRecord) -> str:
+    """Background context for a sequel: the run's author's notes and synopsis."""
+    parts = [
+        f'This story is a sequel to "{story_title(run)}". '
+        "The previous story's author's notes and synopsis follow."
+    ]
+    if run.author_notes:
+        parts.append(f"## Author's notes\n\n{run.author_notes}")
+    if run.synopsis:
+        parts.append(f"## Synopsis\n\n{run.synopsis}")
+    return "\n\n".join(parts)
+
+
 def _run_row(run: RunRecord) -> list[str]:
     prompt = run.story_prompt.replace("\n", " ")
     return [
         REUSE_LABEL,
+        SEQUEL_LABEL if _has_sequel_background(run) else "",
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",

@@ -55,6 +55,16 @@ class StepRecord:
 
 
 @dataclass(frozen=True)
+class Finalise:
+    """What a `type: title` step's reply gives: parsed, then stored on the run."""
+
+    title: str
+    teaser: str
+    synopsis: str
+    author_notes: str
+
+
+@dataclass(frozen=True)
 class NewRun:
     id: str
     default_model: str
@@ -62,6 +72,7 @@ class NewRun:
     genre_guidance: dict[str, str]
     story_prompt: str
     settings: GenerationSettings
+    background: str = ""
 
 
 @dataclass(frozen=True)
@@ -80,6 +91,9 @@ class RunRecord:
     finished_at: datetime | None
     steps_done: int
     steps_total: int
+    background: str = ""
     # written by the pipeline's `type: title` step, if it has one
     title: str | None = None
     teaser: str | None = None
+    synopsis: str | None = None
+    author_notes: str | None = None

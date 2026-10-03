@@ -53,6 +53,7 @@ def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     parts = [
         f"# Planning: {story_title(run)}",
         f"**Genre:** {run.genre_name}",
+        *([f"**Background context:**\n\n{_quote(run.background)}"] if run.background else []),
         f"**Story prompt:**\n\n{_quote(run.story_prompt)}",
     ]
     if run.genre_guidance:
@@ -73,6 +74,8 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
         "run_id": run.id,
         "title": story_title(run),
         "teaser": run.teaser,
+        "synopsis": run.synopsis,
+        "author_notes": run.author_notes,
         "status": run.status,
         "created_at": run.created_at.isoformat(),
         "started_at": run.started_at.isoformat() if run.started_at else None,
@@ -80,6 +83,7 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
         "default_model": run.default_model,
         "genre": run.genre_name,
         "genre_guidance": run.genre_guidance,
+        "background": run.background,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),
         "steps": [

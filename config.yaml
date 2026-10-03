@@ -62,7 +62,8 @@ generation:
 # min_response_chars.
 # Exactly one step must be `type: chapters`; it expands into n_chapters turns using the
 # chapter_first / chapter / chapter_last prompts (override with `prompts: {first, middle, last}`).
-# An optional `type: title` step (after the chapters) sets the run's title and teaser.
+# An optional `type: title` step (after the chapters) sets the run's title, teaser, synopsis
+# and author's notes (the last two feed a sequel's background context).
 pipeline:
   brainstorm:
   plan:
@@ -72,9 +73,9 @@ pipeline:
   characters:
   chapters:
     type: chapters
-  title:                     # a title and teaser for the finished story, shown in the Library
-    type: title              # its reply must give `Title:` and `Teaser:` lines (teaser <= 280 chars)
-    label: Title & teaser
+  title:      # title, teaser, synopsis and author's notes for the finished story
+    type: title   # reply must give `Title:`, `Teaser:` (<= 280 chars), `Synopsis:`, `Author's notes:`
+    label: Finalise
   # To add a step, create prompts/<name>.md and list it here, e.g.:
   # titles:
   #   label: Chapter titles

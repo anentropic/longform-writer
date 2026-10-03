@@ -2,6 +2,7 @@
 #
 # <genre name>:
 #   example: <example story prompt; pre-fills the UI's story prompt field>
+#   background: <pre-fills the UI's background context field, injected before the story prompt>
 #   steps:
 #     <prompt name>: <guidance injected into that prompt's {genre_guidance} slot>
 #

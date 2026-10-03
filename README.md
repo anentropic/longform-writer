@@ -28,9 +28,10 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Pick a model for all steps.
   - Optionally override the model for individual steps.
   - Pick a genre and enter your story prompt.
+  - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
-- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, prompt, settings and per-step models back into the New story form, where you can edit them and generate again.
+- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Resume** it. Resuming continues from the first unfinished step.
 
@@ -40,13 +41,13 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 
 | Step | Prompt file | Purpose |
 |---|---|---|
-| Brainstorm | `brainstorm.md` | Genre, story prompt, then brainstorming and reflection |
+| Brainstorm | `brainstorm.md` | Genre, background context, story prompt, then brainstorming and reflection |
 | Plan | `plan.md` | Intention and chapter plan |
 | Critique | `critique.md` | How a human would approach it; LLM tropes to avoid |
 | Final plan | `final_plan.md` | Revised intention and chapter plan |
 | Characters | `characters.md` | Character profiles |
 | Chapters | `chapter_first.md`, `chapter.md`, `chapter_last.md` | One turn per chapter |
-| Title & teaser | `title.md` | A title and a tweet-length teaser for the finished story |
+| Finalise | `title.md` | A title, a tweet-length teaser, a synopsis, and author's notes summarising the inputs and planning decisions |
 
 When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs or resumes.
 
@@ -77,7 +78,7 @@ Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 a
 
   Exactly one step must have `type: chapters`. It expands into one turn per chapter.
 
-  An optional `type: title` step, placed after the chapters, names the story. Its reply must contain a `Title:` line and a `Teaser:` line, and the teaser can be at most 280 characters. A reply that doesn't match is retried with the reason recorded. The parsed title and teaser are stored on the run and shown in the Library, and the title is used in the downloads. The title step is judged on this format rather than on `min_response_chars`.
+  An optional `type: title` step, placed after the chapters, finalises the story. Its reply must contain four labelled sections: `Title:`, `Teaser:` (at most 280 characters), `Synopsis:` and `Author's notes:`. Each section runs to the next label, so the synopsis and notes can span several paragraphs. A reply that is missing a section or leaves one empty is retried, with the reason recorded. The parsed fields are stored on the run. The title and teaser are shown in the Library and used in the downloads, all four are in `metadata.json`, and the synopsis and author's notes feed **➕ Sequel**. The title step is judged on this format rather than on `min_response_chars`.
 
 **Model priority per step:** UI per-step override, then the step's `model` in config, then the run's all-steps model.
 
@@ -103,6 +104,7 @@ Prompts use Python `str.format` placeholders. Write literal braces as `{{` and `
 | Placeholder | Value |
 |---|---|
 | `{story_prompt}` | the story prompt entered in the UI |
+| `{background_context}` | the background context entered in the UI, under a `Background context:` heading (empty if none) |
 | `{genre_name}` | the selected genre |
 | `{genre_guidance}` | the genre's guidance for *this prompt* (empty if none) |
 | `{n_chapters}`, `{words_per_chapter}` | run settings |
@@ -115,11 +117,14 @@ Unknown placeholders and missing prompt files are reported at startup.
 Genres are keyed by name. Everything inside a genre is optional:
 
 - `example` is an example story prompt. It pre-fills the story prompt field when you choose the genre. Switching genre swaps in the new example, unless you've written your own prompt.
+- `background` pre-fills the background context field in the same way. The example stays in the story prompt field.
 - `steps` maps prompt names to guidance text, which is injected into that prompt's `{genre_guidance}` slot. Guidance can target any stage, including individual chapter prompts and prompts you add yourself.
 
 ```yaml
 Space Western:
   example: Captain, something's... moving in that crate we picked up.
+  background: |
+    The Outer Reach: water is currency and the Concord's law ends at the asteroid belt.
   steps:
     brainstorm: |
       Frontier justice among dust-blown colonies...
