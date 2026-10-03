@@ -45,6 +45,7 @@ from longform_writer.prompts import REVISE_STORY_PROMPT
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from datetime import datetime
 
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
@@ -350,6 +351,75 @@ def apply_decisions(
         updates=updates,
     )
     return statuses
+
+
+def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:
+    """
+    Each of a round's edits (by number): why it no longer fits the current text, or None.
+
+    Checked per chapter in proposal order, like `apply_decisions` will.
+    """
+    outputs = {r.step.index: r.output or "" for r in steps}
+    by_step: dict[int, list[RevisionEdit]] = {}
+    for proposed in current.edits:
+        by_step.setdefault(proposed.step_index, []).append(proposed)
+    fit: dict[int, str | None] = {}
+    for step_index, proposals in by_step.items():
+        problems = check_edits(outputs.get(step_index, ""), [p.edit for p in proposals])
+        fit.update({p.number: problems.get(i) for i, p in enumerate(proposals)})
+    return dict(sorted(fit.items()))
+
+
+def text_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> str:
+    """
+    A step's text at `when` (just before it, with `before`): its latest version by then.
+
+    Steps that predate versions, or had none by then, give their current output.
+    """
+    earlier = [
+        v.output
+        for v in record.versions
+        if v.output is not None and (v.created_at < when if before else v.created_at <= when)
+    ]
+    return earlier[-1] if earlier else record.output or ""
+
+
+def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
+    """
+    Offer a decided round's unapplied edits again, as a new round; returns its number.
+
+    They're checked against the chapters as they are now when applied, as usual.
+    """
+    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if source is None or source.status not in ("done", "failed"):
+        raise ValueError(f"Round {round_number} hasn't been decided on")
+    unapplied = [e for e in source.edits if e.status != "applied"]
+    if not unapplied:
+        raise ValueError(f"Round {round_number} has no unapplied edits")
+    number = repo.start_round(run_id, source.kind, source.model_id, reopened_from=round_number)
+    repo.add_round_edits(run_id, number, [(e.step_index, e.edit) for e in unapplied])
+    repo.finish_round(run_id, number, status="ready")
+    return number
+
+
+def restore_before_round(repo: Repository, run_id: str, round_number: int) -> int:
+    """
+    Put every chapter back to its text from just before a round was applied.
+
+    Later changes are undone too: it's the story as it was then. Saved as new versions, so
+    nothing is lost. Returns how many chapters changed.
+    """
+    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if source is None or source.applied_at is None:
+        raise ValueError(f"Round {round_number} wasn't applied")
+    applied_at = source.applied_at
+    updates = [
+        (r.step.index, then)
+        for r in chapters_of(repo.get_steps(run_id)).values()
+        if (then := text_as_of(r, applied_at, before=True)) != r.output
+    ]
+    repo.restore_chapters(run_id, round_number, updates)
+    return len(updates)
 
 
 def finalise_is_stale(steps: Sequence[StepRecord]) -> bool:

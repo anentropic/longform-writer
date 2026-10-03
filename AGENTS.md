@@ -32,11 +32,16 @@ Private Python application (not a published library). Docs live in README.md onl
 - Revising a finished story (`revise.py`) works in rounds (`revision_rounds`/`revision_edits`):
   a Revise chat reply or an editor pass proposes edits, and `apply_decisions` applies the ticked
   ones as chapter versions. Rounds run via `JobManager.submit_revision`, which leaves the run's
-  status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator
+  status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator.
+  `reopen_round` offers a decided round's unapplied edits as a new round; `restore_before_round`
+  puts chapters back to their text from before a round's `applied_at` (as `restore` versions).
+  `apply_round`/`restore_chapters` first save a step's output as a version if it has none, so
+  pre-version text is never lost
 - The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes
   that key when a different round awaits a decision, so the timer doesn't reset the ticks
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`
-  to match (a test compares migrated vs fresh)
+  to match (a test compares migrated vs fresh). A new table goes in its migration too
+  (`CREATE TABLE IF NOT EXISTS`, as first added): `_SCHEMA` runs after the migrations
 - UI (`ui.py`, Gradio): `render` returns values positionally for `view_outputs`, and tests
   call handlers by function name via `handler(app, name)`; keep both in step when editing
 

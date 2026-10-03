@@ -15,8 +15,9 @@ type RunMode = Literal["one-shot", "interactive"]
 type StepKind = Literal["prompt", "chapter", "title"]
 # review: generated, waiting for the user to give feedback or accept it (interactive runs)
 type StepStatus = Literal["pending", "review", "done"]
-# revision: edits applied from the Revise chat on a finished story
-type VersionSource = Literal["writer", "editor", "feedback", "revision"]
+# revision: edits applied from the Revise chat on a finished story; restore: the text from
+# before a revision round, put back
+type VersionSource = Literal["writer", "editor", "feedback", "revision", "restore"]
 type RoundKind = Literal["chat", "editor"]
 # working: model calls running; ready: edits await a decision; done: decided (or none proposed)
 type RoundStatus = Literal["working", "ready", "done", "failed"]
@@ -148,6 +149,8 @@ class RevisionRound:
     error: str | None = None
     usage: Usage = Usage()
     edits: list[RevisionEdit] = field(default_factory=list[RevisionEdit])
+    applied_at: datetime | None = None  # when its edits were decided on (and any applied)
+    reopened_from: int | None = None  # the round whose unapplied edits this one offers again
 
 
 @dataclass(frozen=True)

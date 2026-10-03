@@ -449,6 +449,43 @@ def test_apply_round_saves_versions_and_decisions(repo: Repository, workspace: W
     assert [e.status for e in current.edits] == ["applied", "rejected"]
     chapter = repo.get_steps("run1")[2]
     assert chapter.output == "New text."
-    assert [(v.source, v.model_id, v.edits) for v in chapter.versions] == [
-        ("revision", "rev/model", EDITS)
+    # it had no versions, so its original text was kept as one first
+    assert [(v.source, v.model_id, v.output, v.edits) for v in chapter.versions] == [
+        ("writer", "run/model", "Old text.", []),
+        ("revision", "rev/model", "New text.", EDITS),
     ]
+    assert current.applied_at is not None
+
+
+def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.add_version("run1", 3, source="writer", model_id="m", output="Old text.")
+    repo.promote_step("run1", 3, output="Old text.")
+    applied = repo.start_round("run1", "chat", "rev/model", request="Fix.")
+    repo.add_round_edits("run1", applied, [(3, StepEdit("Old", "New", "Fresher."))])
+    repo.finish_round("run1", applied, status="ready")
+    repo.apply_round(
+        "run1",
+        applied,
+        source="revision",
+        model_id="rev/model",
+        statuses={1: "applied"},
+        updates=[(3, "New text.", [StepEdit("Old", "New", "Fresher.")])],
+    )
+    rejected = repo.start_round("run1", "editor", "ed/model")
+    repo.add_round_edits("run1", rejected, [(3, StepEdit("New", "Newer", "R."))])
+    repo.finish_round("run1", rejected, status="ready")
+    repo.apply_round(
+        "run1", rejected, source="editor", model_id="ed/model", statuses={1: "rejected"}, updates=[]
+    )
+    first_applied_at = repo.get_rounds("run1")[0].applied_at
+    # back to how a version 6 database stored them
+    with sqlite3.connect(repo.path) as conn:
+        conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
+        conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
+        conn.execute("PRAGMA user_version = 6")
+
+    migrated = Repository(repo.path)
+    first, second = migrated.get_rounds("run1")
+    assert first.applied_at == first_applied_at  # when its version was saved
+    assert second.applied_at is None  # nothing of it was applied
