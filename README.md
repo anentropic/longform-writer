@@ -66,6 +66,7 @@ Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 a
 - `models`: the model presets shown in the UI, keyed by OpenRouter model code. Each value holds extra model settings sent with every request to that model, for example `openrouter_reasoning: {enabled: false}` or `openrouter_provider: {...}`. You can also type any model code into the UI.
 
   Reasoning tokens count towards `max_tokens`. A reasoning model left on its default effort can spend the whole budget thinking and return little or no text, so the presets turn reasoning off where the model allows it, and otherwise use `effort: low`. A model code you type in yourself gets OpenRouter's defaults, so add an entry for it here if it reasons.
+- `ui.theme`: the Gradio theme. Use a built-in name (`base`, `citrus`, `cyberpunk`, `default`, `ember`, `glass`, `mario`, `monochrome`, `neon`, `ocean`, `origin`, `soft`), a Hugging Face Hub theme as `owner/name`, or `null` for Gradio's default. An unknown name stops the app at startup.
 - `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, retries).
 - `pipeline`: the ordered steps, keyed by step name. An empty value uses defaults. Each step can optionally set:
   - `prompt`: which prompt file to use (default: the step name)

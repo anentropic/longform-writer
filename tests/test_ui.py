@@ -4,12 +4,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 import gradio as gr
+import gradio.themes as gr_themes
 import pytest
 
 from longform_writer.domain import NewRun
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
-from longform_writer.ui import build_app
+from longform_writer.ui import build_app, resolve_theme
 
 from .conftest import FakeLLM, create_run
 
@@ -241,3 +242,20 @@ def test_library_shows_title_and_teaser(
     assert table["headers"][4] == "Title"
     assert table["data"][0][4] == "The Last Witness"
     assert header.startswith("## The Last Witness\n\n> She solved every case but her own.\n")
+
+
+class TestResolveTheme:
+    @pytest.mark.parametrize("name", [None, "", "  "])
+    def test_unset_means_gradio_default(self, name: str | None):
+        assert resolve_theme(name) is None
+
+    @pytest.mark.parametrize(("name", "cls"), [("soft", gr_themes.Soft), ("Neon", gr_themes.Neon)])
+    def test_builtin_names_any_case(self, name: str, cls: type[gr_themes.Base]):
+        assert type(resolve_theme(name)) is cls
+
+    def test_hub_theme_passed_through(self):
+        assert resolve_theme("gstaff/xkcd") == "gstaff/xkcd"
+
+    def test_unknown_name_rejected(self):
+        with pytest.raises(ValueError, match="Unknown theme 'sofft'"):
+            resolve_theme("sofft")

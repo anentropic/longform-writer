@@ -3,11 +3,12 @@
 from typing import TYPE_CHECKING, Any
 
 import gradio as gr
+import gradio.themes as gr_themes
 import pytest
 
 from longform_writer.cli import main, parse_args
 
-from .conftest import write_workspace
+from .conftest import MINIMAL_CONFIG, write_workspace
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -47,4 +48,25 @@ def test_launches_app_with_api_key_from_dotenv(tmp_path: Path, monkeypatch: pyte
     assert launched["server_port"] == 9999
     assert launched["allowed_paths"] == [str(tmp_path / "data" / "exports")]
     assert "#story-view" in launched["css"]
+    assert launched["theme"] is None  # no ui.theme in the test config
     assert (tmp_path / "data" / "longform.db").exists()
+
+
+def test_launches_with_configured_theme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    config = write_workspace(tmp_path, config=MINIMAL_CONFIG + "ui:\n  theme: ocean\n")
+    launched: dict[str, Any] = {}
+
+    def fake_launch(self: gr.Blocks, **kwargs: Any) -> None:
+        launched.update(kwargs)
+
+    monkeypatch.setattr(gr.Blocks, "launch", fake_launch)
+    main(["--config", str(config)])
+    assert isinstance(launched["theme"], gr_themes.Ocean)
+
+
+def test_unknown_theme_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    config = write_workspace(tmp_path, config=MINIMAL_CONFIG + "ui:\n  theme: sofft\n")
+    with pytest.raises(SystemExit, match="Invalid ui.theme"):
+        main(["--config", str(config)])

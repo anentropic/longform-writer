@@ -24,6 +24,11 @@ class ServerSettings(_Strict):
     port: int = 7860
 
 
+class UISettings(_Strict):
+    theme: str | None = None
+    """A Gradio theme: a built-in name like `soft` or `ocean`, or a Hub theme `owner/name`."""
+
+
 class GenerationSettings(_Strict):
     """Run-wide generation defaults; the effective values are snapshotted on each run."""
 
@@ -100,6 +105,7 @@ class AppConfig(_Strict):
     api_key_env: str = "OPENROUTER_API_KEY"
     max_concurrent_runs: int = Field(default=2, ge=1)
     server: ServerSettings = ServerSettings()
+    ui: UISettings = UISettings()
     models: dict[str, dict[str, Any]] = Field(min_length=1)
     default_model: str
     generation: GenerationSettings = GenerationSettings()
