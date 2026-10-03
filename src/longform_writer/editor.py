@@ -8,7 +8,7 @@ from pydantic_ai import Agent, ModelRetry, RunContext
 from longform_writer.domain import StepEdit
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Iterable, Sequence
 
     from longform_writer.domain import EditorSettings, StepRecord
 
@@ -34,36 +34,50 @@ editor_agent = Agent(output_type=EditorReply, deps_type=str, name="longform-edit
 
 @editor_agent.output_validator
 def _check_edits(ctx: RunContext[str], reply: EditorReply) -> EditorReply:
-    if problems := edit_problems(ctx.deps, reply.edits):
+    problems = check_edits(ctx.deps, reply.edits)
+    if problems:
         raise ModelRetry(
-            "Some edits can't be applied. Each `find` must be copied exactly from the chapter, "
-            "occur in it only once, and not overlap another edit's. Fix these and send the "
-            "full list of edits again:\n" + "\n".join(f"- {p}" for p in problems)
+            retry_message(f"edit {i + 1} {problem}" for i, problem in problems.items())
         )
     return reply
 
 
-def edit_problems(text: str, edits: Sequence[Edit | StepEdit]) -> list[str]:
-    """Why each unusable edit can't be applied: not found, ambiguous, or overlapping."""
-    problems: list[str] = []
+def retry_message(problems: Iterable[str]) -> str:
+    return (
+        "Some edits can't be applied. Each `find` must be copied exactly from the chapter, "
+        "occur in it only once, and not overlap another edit's. Fix these and send the "
+        "full list of edits again:\n" + "\n".join(f"- {p}" for p in problems)
+    )
+
+
+def check_edits(text: str, edits: Sequence[Edit | StepEdit]) -> dict[int, str]:
+    """
+    Edits that can't be applied to `text`, by index: why not, prefixed with a snippet.
+
+    A `find` must occur exactly once, and edits mustn't overlap (the later one is reported).
+    """
+    problems: dict[int, str] = {}
     spans: list[tuple[int, int, int]] = []
-    for number, edit in enumerate(edits, 1):
+    for index, edit in enumerate(edits):
         count = text.count(edit.find)
         if count != 1:
             where = "not found in the chapter" if count == 0 else f"occurs {count} times"
-            problems.append(f"edit {number} ({_snippet(edit.find)}): {where}")
+            problems[index] = f"({_snippet(edit.find)}): {where}"
             continue
         start = text.index(edit.find)
-        spans.append((start, start + len(edit.find), number))
+        spans.append((start, start + len(edit.find), index))
     spans.sort()
     for (_, end, first), (start, _, second) in zip(spans, spans[1:], strict=False):
         if start < end:
-            problems.append(f"edits {first} and {second} overlap")
-    return problems
+            problems[max(first, second)] = (
+                f"({_snippet(edits[max(first, second)].find)}): overlaps edit "
+                f"{min(first, second) + 1}"
+            )
+    return dict(sorted(problems.items()))
 
 
 def apply_edits(text: str, edits: Sequence[StepEdit]) -> str:
-    """Apply edits that `edit_problems` accepted, working back from the end of the text."""
+    """Apply edits that `check_edits` accepted, working back from the end of the text."""
     spans = sorted(((text.index(edit.find), edit) for edit in edits), key=lambda s: s[0])
     for start, edit in reversed(spans):
         text = text[:start] + edit.replace + text[start + len(edit.find) :]

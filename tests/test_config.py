@@ -252,3 +252,12 @@ class TestEditorAndRevise:
         genres = "Noir:\n  steps:\n    editor: Keep the slang.\n"
         workspace = load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
         assert workspace.genres["Noir"].steps == {"editor": "Keep the slang."}
+
+
+def test_revise_story_prompt_is_required_and_checked(tmp_path: Path):
+    prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != "revise_story"}
+    with pytest.raises(ConfigError, match=r"prompt file 'revise_story'.md \(.*\) not found"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts))
+    prompts = {**MINIMAL_PROMPTS, "revise_story": "Revise chapter {chapter_number}."}
+    with pytest.raises(ConfigError, match=r"prompt 'revise_story': unknown placeholder"):
+        load_workspace(write_workspace(tmp_path / "bad", prompts=prompts))

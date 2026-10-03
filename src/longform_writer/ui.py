@@ -1,5 +1,8 @@
 """Gradio web UI: start new runs and browse, monitor and download past ones."""
 
+import difflib
+import html
+import re
 import threading
 import uuid
 from typing import TYPE_CHECKING, Any, cast
@@ -30,14 +33,27 @@ from longform_writer.pipeline import (
     promote,
     revise_prompt,
 )
-from longform_writer.prompts import EDITOR_PROMPT, has_guidance_slot
+from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
+from longform_writer.revise import (
+    apply_decisions,
+    editor_pass,
+    finalise_is_stale,
+    revise_story,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from longform_writer.config import PipelineStep, Workspace
     from longform_writer.db import Repository
-    from longform_writer.domain import PlannedStep, RunRecord, StepRecord
+    from longform_writer.domain import (
+        PlannedStep,
+        RevisionEdit,
+        RevisionRound,
+        RunRecord,
+        StepEdit,
+        StepRecord,
+    )
     from longform_writer.jobs import JobManager
 
 DEFAULT_CHOICE = "(default)"
@@ -72,6 +88,12 @@ CSS = """
 #story-view .prose h2 { font-size: calc(2 * var(--text-xl)); }
 #story-view .prose h3 { font-size: calc(2 * var(--text-lg)); }
 #story-view .prose code { font-size: calc(2 * var(--text-xs)); }
+.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-md); }
+.diff-context { color: var(--body-text-color-subdued); }
+.diff-del { background: #ffd7d5; color: #82071e; text-decoration: line-through; }
+.diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; }
+.dark .diff-del { background: rgba(248, 81, 73, 0.25); color: #ffa198; }
+.dark .diff-ins { background: rgba(46, 160, 67, 0.25); color: #7ee787; }
 """
 
 
@@ -274,6 +296,51 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             summary_view = gr.Markdown(line_breaks=True)
                         with gr.Tab("Revisions"):
                             revisions_view = gr.Markdown()
+                        with gr.Tab("Revise"):
+                            revise_note = gr.Markdown()
+                            revise_chat = gr.Chatbot(
+                                label="Revise",
+                                height=500,
+                                feedback_options=None,
+                                group_consecutive_messages=False,
+                            )
+                            # "run_id:round" while a round's edits await a decision; the
+                            # cards below are rebuilt only when it changes, keeping ticks
+                            proposal_key = gr.State(None)
+                            ticked = gr.State([])
+
+                            @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
+                            def proposed_edits(key: str | None) -> None:
+                                if key:
+                                    _edit_cards(repo, key, ticked)
+
+                            with gr.Row():
+                                apply_btn = gr.Button("Apply ticked", variant="primary")
+                                reject_btn = gr.Button("Reject all")
+                            revise_box = gr.Textbox(
+                                lines=3,
+                                max_lines=12,
+                                label="Message",
+                                placeholder="Ask about the story, or ask for a change. "
+                                "Changes come back as edits for you to apply or reject.",
+                            )
+                            with gr.Row():
+                                revise_model = gr.Dropdown(
+                                    model_choices,
+                                    allow_custom_value=True,
+                                    label="Model",
+                                    info="For the chat; defaults to the run's writer model",
+                                )
+                                revise_send = gr.Button("Send", variant="primary")
+                            with gr.Row():
+                                editor_pass_model = gr.Dropdown(
+                                    model_choices,
+                                    allow_custom_value=True,
+                                    label="Editor model",
+                                    info="For Run editor",
+                                )
+                                editor_pass_btn = gr.Button("Run editor")
+                                redo_finalise_btn = gr.Button("Redo Finalise", visible=False)
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -417,8 +484,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         # --- Library ---
 
-        def render(run_id: str | None, previous: str | None) -> list[Any]:
-            """Refresh the library; `previous=None` forces it, else unchanged views are skipped."""
+        def render(
+            run_id: str | None, previous: str | None, current_key: str | None = None
+        ) -> list[Any]:
+            """
+            Refresh the library; `previous=None` forces it, else unchanged views are skipped.
+
+            `current_key` is `proposal_key`'s value: it's only replaced (rebuilding the edit
+            cards and their ticks) when a different round's edits await a decision.
+            """
             runs = repo.list_runs()
             run = next((r for r in runs if r.id == run_id), None)
             current = _fingerprint(runs, run)
@@ -429,22 +503,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 "data": [_run_row(r) for r in runs],
             }
             ids = [r.id for r in runs]
-            hidden = [
+            hidden: list[Any] = [
                 current,
                 table,
                 ids,
                 gr.Column(visible=False),
                 *[gr.update()] * (len(view_outputs) - 4),
             ]
+            if current_key is not None:
+                hidden[view_outputs.index(proposal_key)] = None
             if run is None:
                 return hidden
             steps = repo.get_steps(run.id)
+            rounds = repo.get_rounds(run.id)
             has_story = any(r.step.kind == "chapter" and r.output for r in steps)
             with exports_lock:
                 # the run may have been deleted since it was listed; don't recreate its files
                 if repo.get_run(run.id) is None:
                     return hidden
-                exports = write_exports(run, steps, config.exports_dir)
+                exports = write_exports(run, steps, config.exports_dir, rounds)
             active = run.status in ACTIVE_STATUSES
             waiting = run.status == "awaiting_review"
             start, added = plan_completion(workspace, run, steps)
@@ -472,6 +549,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
                 revisions_markdown(steps),
+                *revise_view(run, steps, rounds, current_key),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
@@ -501,6 +579,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept_btn,
             accept_finish_btn,
             revisions_view,
+            revise_note,
+            revise_chat,
+            proposal_key,
+            ticked,
+            apply_btn,
+            reject_btn,
+            revise_send,
+            editor_pass_btn,
+            redo_finalise_btn,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -510,8 +597,38 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             steps_table,
         ]
 
-        def force_render(run_id: str | None) -> list[Any]:
-            return render(run_id, previous=None)
+        def revise_view(
+            run: RunRecord,
+            steps: list[StepRecord],
+            rounds: list[RevisionRound],
+            current_key: str | None,
+        ) -> list[Any]:
+            """The Revise tab's outputs, in `view_outputs` order."""
+            finished = run.status == "completed" and not jobs.is_active(run.id)
+            open_round = next((r for r in rounds if r.status in ("working", "ready")), None)
+            ready = open_round if open_round and open_round.status == "ready" else None
+            key = f"{run.id}:{ready.round}" if ready and finished else None
+            stale = finished and finalise_is_stale(steps)
+            if key == current_key:
+                key_outputs: list[Any] = [gr.update(), gr.update()]
+            else:
+                key_outputs = [key, [e.number for e in ready.edits] if key and ready else []]
+            can_start = finished and open_round is None
+            return [
+                _revise_note(run, open_round, stale=stale),
+                _revise_messages(rounds, steps),
+                *key_outputs,
+                gr.Button(visible=key is not None),
+                gr.Button(visible=key is not None),
+                gr.Button(interactive=can_start),
+                gr.Button(interactive=can_start),
+                gr.Button(visible=stale, interactive=can_start),
+            ]
+
+        def force_render(run_id: str | None, current_key: str | None = None) -> list[Any]:
+            return render(run_id, previous=None, current_key=current_key)
+
+        render_inputs: list[Any] = [selected_run, proposal_key]
 
         new_story_inputs: list[Any] = [
             model,
@@ -534,7 +651,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             start_run,
             inputs=new_story_inputs,
             outputs=[tabs, selected_run, fingerprint],
-        ).success(force_render, inputs=selected_run, outputs=view_outputs)
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
 
         def reuse_run(run: RunRecord, *, sequel: bool = False) -> list[Any]:
             """
@@ -588,10 +705,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             select_in_table,
             inputs=table_run_ids,
             outputs=[selected_run, tabs, *new_story_inputs],
-        ).then(force_render, inputs=selected_run, outputs=view_outputs)
-        refresh.click(force_render, inputs=selected_run, outputs=view_outputs)
-        timer.tick(render, inputs=[selected_run, fingerprint], outputs=view_outputs)
-        app.load(force_render, inputs=selected_run, outputs=view_outputs)
+        ).then(force_render, inputs=render_inputs, outputs=view_outputs)
+        refresh.click(force_render, inputs=render_inputs, outputs=view_outputs)
+        timer.tick(render, inputs=[selected_run, fingerprint, proposal_key], outputs=view_outputs)
+        app.load(force_render, inputs=render_inputs, outputs=view_outputs)
 
         def complete_run(run_id: str | None) -> None:
             """Finish the run's pending steps, after adding any the pipeline now has."""
@@ -655,6 +772,78 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
 
+        # --- Revise (finished stories) ---
+
+        def finished_run(run_id: str | None) -> RunRecord:
+            """A completed run with no job running; a gr.Error otherwise."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None or run.status != "completed" or jobs.is_active(run.id):
+                raise gr.Error("Revising is for finished stories, while nothing is running")
+            return run
+
+        def no_open_round(run: RunRecord) -> None:
+            if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
+                raise gr.Error("Decide on the proposed edits first")
+
+        def send_revision(run_id: str | None, model_id: str | None, message: str | None) -> str:
+            """Start a Revise chat round with the user's message; clears the message box."""
+            if not message or not message.strip():
+                raise gr.Error("Write a message first")
+            run = finished_run(run_id)
+            no_open_round(run)
+            number = repo.start_round(
+                run.id,
+                "chat",
+                (model_id or "").strip() or run.default_model,
+                request=message.strip(),
+            )
+            jobs.submit_revision(
+                run.id, lambda factory: revise_story(repo, workspace, run.id, number, factory)
+            )
+            return ""
+
+        def run_editor_pass(run_id: str | None, model_id: str | None) -> None:
+            """Have the editor propose edits to every chapter."""
+            run = finished_run(run_id)
+            no_open_round(run)
+            chosen = (model_id or "").strip() or _editor_pass_model(run, config.editor.model)
+            number = repo.start_round(run.id, "editor", chosen)
+            jobs.submit_revision(
+                run.id, lambda factory: editor_pass(repo, workspace, run.id, number, factory)
+            )
+
+        def decide(run_id: str | None, numbers: list[int] | None) -> None:
+            run = finished_run(run_id)
+            ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
+            if ready is None:
+                raise gr.Error("No edits are waiting for a decision")
+            outcome = apply_decisions(repo, run.id, ready.round, set(numbers or []))
+            counts = {s: sum(1 for v in outcome.values() if v == s) for s in set(outcome.values())}
+            gr.Info(", ".join(f"{n} {status}" for status, n in sorted(counts.items())))
+
+        def apply_ticked(run_id: str | None, numbers: list[int] | None) -> None:
+            """Apply the ticked proposed edits and reject the rest."""
+            decide(run_id, numbers)
+
+        def reject_all(run_id: str | None) -> None:
+            decide(run_id, [])
+
+        def redo_finalise(run_id: str | None) -> None:
+            """Rerun the title step, replaying the story as it is now."""
+            run = finished_run(run_id)
+            title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
+            if title is None:
+                raise gr.Error("This run has no Finalise step")
+            repo.replace_steps_from(run.id, title.step.index, [title.step])
+            jobs.submit(run.id)
+
+        def revise_models(run_id: str | None) -> tuple[Any, Any]:
+            """Default the Revise tab's models for the selected run."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None:
+                return gr.update(), gr.update()
+            return run.default_model, _editor_pass_model(run, config.editor.model)
+
         def cancel(run_id: str | None) -> None:
             if run_id and not jobs.cancel(run_id):
                 gr.Warning("Run is not active")
@@ -670,22 +859,40 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     delete_exports(run_id, config.exports_dir)
 
         complete_btn.click(complete_run, inputs=selected_run).then(
-            force_render, inputs=selected_run, outputs=view_outputs
+            force_render, inputs=render_inputs, outputs=view_outputs
         )
         cancel_btn.click(cancel, inputs=selected_run).then(
-            force_render, inputs=selected_run, outputs=view_outputs
+            force_render, inputs=render_inputs, outputs=view_outputs
         )
         send_btn.click(
             send_feedback, inputs=[selected_run, feedback_box], outputs=feedback_box
-        ).success(force_render, inputs=selected_run, outputs=view_outputs)
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         for button, accept_fn in ((accept_btn, accept_review), (accept_finish_btn, accept_finish)):
             button.click(accept_fn, inputs=selected_run).success(
-                force_render, inputs=selected_run, outputs=view_outputs
+                force_render, inputs=render_inputs, outputs=view_outputs
             )
+        revise_send.click(
+            send_revision, inputs=[selected_run, revise_model, revise_box], outputs=revise_box
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        apply_btn.click(apply_ticked, inputs=[selected_run, ticked]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        reject_btn.click(reject_all, inputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        redo_finalise_btn.click(redo_finalise, inputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        selected_run.change(
+            revise_models, inputs=selected_run, outputs=[revise_model, editor_pass_model]
+        )
         delete_btn.click(confirm_delete, outputs=[delete_btn, confirm_delete_btn])
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
-        ).then(force_render, inputs=selected_run, outputs=view_outputs)
+        ).then(force_render, inputs=render_inputs, outputs=view_outputs)
 
     return app
 
@@ -720,6 +927,8 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
                 slots.setdefault(name, label)
     if has_guidance_slot(workspace.prompts.get(EDITOR_PROMPT, "")):
         slots.setdefault(EDITOR_PROMPT, "Editor (if on)")
+    if has_guidance_slot(workspace.prompts.get(REVISE_STORY_PROMPT, "")):
+        slots.setdefault(REVISE_STORY_PROMPT, "Revise chat (finished story)")
     return list(slots.items())
 
 
@@ -741,6 +950,142 @@ def _step_model_overrides(
         # steps the run didn't have (pipeline changed since) fall back to the default
         values.append(used[0] if used and used[0] != default else DEFAULT_CHOICE)
     return values
+
+
+def _editor_pass_model(run: RunRecord, config_default: str | None) -> str:
+    """Run editor's default model: the run's editor's, else the configured one, else the run's."""
+    if run.editor is not None:
+        return run.editor.model_id
+    return config_default or run.default_model
+
+
+_EDIT_ICONS = {"proposed": "•", "applied": "✅", "rejected": "✖️", "stale": "⚠️ stale"}
+
+
+def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: bool) -> str:
+    if run.status != "completed":
+        return f"*Revising is for finished stories; this one is {run.status}.*"
+    lines = [
+        "Ask about the story or ask for changes, or have the editor go over every chapter. "
+        "Proposed edits appear here for you to apply or reject; nothing changes until then."
+    ]
+    if open_round is not None and open_round.status == "working":
+        what = "the editor pass" if open_round.kind == "editor" else "your message"
+        lines.append(f"*Working on {what} ({open_round.model_id})…*")
+    elif open_round is not None:
+        lines.append(
+            f"**{len(open_round.edits)} proposed edits** below: untick any you don't want, "
+            "then **Apply ticked**."
+        )
+    if stale:
+        lines.append(
+            "Chapters have changed since Finalise: **Redo Finalise** updates the title, "
+            "teaser, synopsis and author's notes."
+        )
+    return "\n\n".join(lines)
+
+
+def _revise_messages(
+    rounds: Sequence[RevisionRound], steps: Sequence[StepRecord]
+) -> list[dict[str, Any]]:
+    """Revision rounds as a chat; edits listed briefly with what became of them."""
+    labels = {r.step.index: r.step.label for r in steps}
+    messages: list[dict[str, Any]] = []
+    for r in rounds:
+        edits = "\n".join(
+            f"- #{e.number} {labels.get(e.step_index, '?')}: {e.edit.reason} "
+            f"{_EDIT_ICONS[e.status]}"
+            for e in r.edits
+        )
+        if r.kind == "chat":
+            messages.append({"role": "user", "content": r.request or ""})
+            body = r.reply or ""
+        else:
+            body = f"Editor pass ({r.model_id})"
+        if edits:
+            body += f"\n\n{edits}"
+        elif r.status == "done":
+            body += "\n\n*No edits proposed.*" if r.kind == "editor" else ""
+        if r.status == "working":
+            body += "\n\n*Working…*"
+        if r.error:
+            body += f"\n\n⚠️ {r.error}"
+        messages.append({"role": "assistant", "content": body.strip()})
+    return messages
+
+
+_TOKENS = re.compile(r"\s+|\S+")
+_DIFF_CONTEXT = 150
+
+
+def edit_diff_html(text: str, edit: StepEdit) -> str:
+    """
+    An edit as a word-level diff, with a little of the chapter around it for context.
+
+    Deletions are `<del class="diff-del">`, insertions `<ins class="diff-ins">`, and the
+    context `<span class="diff-context">` (styled in CSS); everything is escaped.
+    """
+    start = text.find(edit.find)
+    before = after = ""
+    if start >= 0:
+        end = start + len(edit.find)
+        before = text[max(0, start - _DIFF_CONTEXT) : start]
+        if start > _DIFF_CONTEXT:
+            before = "…" + before.split(" ", 1)[-1]
+        after = text[end : end + _DIFF_CONTEXT]
+        if end + _DIFF_CONTEXT < len(text):
+            after = after.rsplit(" ", 1)[0] + "…"
+    old, new = _TOKENS.findall(edit.find), _TOKENS.findall(edit.replace)
+    parts: list[str] = []
+    matcher = difflib.SequenceMatcher(a=old, b=new, autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "equal":
+            parts.append(html.escape("".join(old[i1:i2])))
+            continue
+        if i2 > i1:
+            parts.append(f'<del class="diff-del">{html.escape("".join(old[i1:i2]))}</del>')
+        if j2 > j1:
+            parts.append(f'<ins class="diff-ins">{html.escape("".join(new[j1:j2]))}</ins>')
+    context = '<span class="diff-context">{}</span>'
+    return (
+        '<div class="diff">'
+        + (context.format(html.escape(before)) if before else "")
+        + "".join(parts)
+        + (context.format(html.escape(after)) if after else "")
+        + "</div>"
+    )
+
+
+def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
+    """The proposed edits of round `key` ("run_id:round"), one ticked card each by chapter."""
+    run_id, _, number = key.rpartition(":")
+    current = next((r for r in repo.get_rounds(run_id) if r.round == int(number)), None)
+    if current is None:
+        return
+    steps = {r.step.index: r for r in repo.get_steps(run_id)}
+    by_step: dict[int, list[RevisionEdit]] = {}
+    for proposed in current.edits:
+        by_step.setdefault(proposed.step_index, []).append(proposed)
+    for step_index, proposals in sorted(by_step.items()):
+        record = steps.get(step_index)
+        label = record.step.label if record else "?"
+        gr.Markdown(f"#### {label} · {len(proposals)} proposed")
+        for proposed in proposals:
+            with gr.Group():
+                # explicit: Gradio doesn't infer interactivity for components made in a render
+                box = gr.Checkbox(
+                    value=True, label=f"#{proposed.number} {proposed.edit.reason}", interactive=True
+                )
+                gr.HTML(edit_diff_html(record.output or "" if record else "", proposed.edit))
+            box.change(_toggle(proposed.number), inputs=[box, ticked], outputs=ticked, queue=False)
+
+
+def _toggle(number: int) -> Any:
+    def toggle(checked: bool, current: list[int] | None) -> list[int]:
+        rest = [n for n in current or [] if n != number]
+        return sorted([*rest, number]) if checked else rest
+
+    return toggle
 
 
 def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
@@ -772,13 +1117,14 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
             if superseded:
                 message["metadata"] = {"title": f"Writer's draft ({version.model_id})"}
             messages.append(message)
-        elif version.source == "editor":
+        elif version.source in ("editor", "revision"):
+            who = "Editor" if version.source == "editor" else "Revise chat"
             messages.append(
                 {
                     "role": "assistant",
                     "content": edits_markdown(version.edits) or "No edits needed.",
                     "metadata": {
-                        "title": f"Editor ({version.model_id}): {len(version.edits)} edits"
+                        "title": f"{who} ({version.model_id}): {len(version.edits)} edits"
                     },
                 }
             )
@@ -798,8 +1144,8 @@ def _versions_summary(record: StepRecord) -> str:
     for version in record.versions:
         if version.source == "writer":
             parts.append("writer")
-        elif version.source == "editor":
-            parts.append(f"editor ({len(version.edits)} edits)")
+        elif version.source in ("editor", "revision"):
+            parts.append(f"{version.source} ({len(version.edits)} edits)")
         else:
             feedback += 1
     if feedback:

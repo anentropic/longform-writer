@@ -1,0 +1,385 @@
+"""
+Revising a finished story: the Revise chat and editor passes.
+
+Both propose edits in rounds. Nothing changes until the user decides which to apply; the
+applied ones become new chapter versions.
+"""
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pydantic import BaseModel, Field
+from pydantic_ai import (
+    Agent,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    ModelRetry,
+    RunContext,
+    TextPart,
+    UserPromptPart,
+    capture_run_messages,
+)
+
+from longform_writer.domain import StepEdit, StepSettings, Usage
+from longform_writer.editor import (
+    Edit,
+    apply_edits,
+    check_edits,
+    editor_agent,
+    editor_message,
+    retry_message,
+    step_edits,
+)
+from longform_writer.llm import make_model_settings
+from longform_writer.pipeline import (
+    Sleep,
+    call_with_http_retries,
+    plan_editor,
+    render_run_prompt,
+    usage_of,
+)
+from longform_writer.prompts import REVISE_STORY_PROMPT
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+
+    from longform_writer.config import Workspace
+    from longform_writer.db import Repository
+    from longform_writer.domain import (
+        EditStatus,
+        RevisionEdit,
+        RevisionRound,
+        RoundStatus,
+        RunRecord,
+        StepRecord,
+    )
+    from longform_writer.llm import ModelFactory
+
+logger = logging.getLogger(__name__)
+
+
+class ChapterEdit(Edit):
+    chapter: int = Field(description="The number of the chapter this edit changes")
+
+
+class ReviseReply(BaseModel):
+    message: str = Field(description="What you say to the author")
+    edits: list[ChapterEdit] = Field(
+        description="Edits you propose; empty when you're only discussing the story"
+    )
+
+
+# deps: each chapter's current text by chapter number, which the validator checks edits against
+revise_agent = Agent(
+    output_type=ReviseReply, deps_type=dict[int, str], name="longform-reviser", retries=2
+)
+
+
+@revise_agent.output_validator
+def _check_reply(ctx: RunContext[dict[int, str]], reply: ReviseReply) -> ReviseReply:
+    if problems := reply_problems(ctx.deps, reply.edits):
+        raise ModelRetry(retry_message(problems))
+    return reply
+
+
+def reply_problems(chapters: Mapping[int, str], edits: Sequence[ChapterEdit]) -> list[str]:
+    """Why each of a reply's edits can't be applied, numbered by its place in the reply."""
+    problems: dict[int, str] = {}
+    by_chapter: dict[int, list[int]] = {}
+    for index, edit in enumerate(edits):
+        if edit.chapter in chapters:
+            by_chapter.setdefault(edit.chapter, []).append(index)
+        else:
+            problems[index] = f"there is no chapter {edit.chapter}"
+    for chapter, indices in by_chapter.items():
+        found = check_edits(chapters[chapter], [edits[i] for i in indices])
+        problems.update({indices[i]: f"in chapter {chapter} {p}" for i, p in found.items()})
+    return [f"edit {index + 1} {problems[index]}" for index in sorted(problems)]
+
+
+def chapters_of(steps: Sequence[StepRecord]) -> dict[int, StepRecord]:
+    """The written chapters by number."""
+    return {
+        r.step.chapter_number: r
+        for r in steps
+        if r.step.kind == "chapter" and r.step.chapter_number is not None and r.output
+    }
+
+
+def story_context(steps: Sequence[StepRecord], context_steps: Collection[str]) -> str:
+    """The planning steps the reviser sees, then every chapter's current text."""
+    plan = [f"## {r.step.label}\n\n{r.output}" for r in steps if r.step.name in context_steps]
+    chapters = [f"## {r.step.label}\n\n{r.output}" for r in chapters_of(steps).values()]
+    parts = [*(["# The plan", *plan] if plan else []), "# The story", *chapters]
+    return "\n\n".join(parts)
+
+
+def chat_history(
+    rounds: Sequence[RevisionRound], steps: Sequence[StepRecord]
+) -> tuple[list[ModelMessage], str]:
+    """
+    Earlier chat rounds as turns, and a note of what became of the last one's edits.
+
+    The note starts the next user turn, so the model knows which edits were applied.
+    """
+    labels = {r.step.index: r.step.label for r in steps}
+    history: list[ModelMessage] = []
+    note = ""
+    for done in rounds:
+        if done.kind != "chat" or done.status != "done" or not done.reply:
+            continue
+        proposed = "".join(
+            f"\n{e.number}. {labels.get(e.step_index, '?')}: {e.edit.reason}" for e in done.edits
+        )
+        reply = done.reply + (f"\n\nProposed edits:{proposed}" if proposed else "")
+        history.append(ModelRequest(parts=[UserPromptPart(content=note + (done.request or ""))]))
+        history.append(ModelResponse(parts=[TextPart(content=reply)]))
+        note = decision_note(done.edits)
+    return history, note
+
+
+def decision_note(edits: Sequence[RevisionEdit]) -> str:
+    """E.g. '(Of your last edits: applied 1, 3; rejected 2.)', or '' if there were none."""
+    groups = {"applied": "applied", "rejected": "rejected", "stale": "no longer matched the text"}
+    parts = [
+        f"{label} {', '.join(str(e.number) for e in edits if e.status == status)}"
+        for status, label in groups.items()
+        if any(e.status == status for e in edits)
+    ]
+    return f"(Of your last edits: {'; '.join(parts)}.)\n\n" if parts else ""
+
+
+@dataclass
+class _Spent:
+    usage: Usage = Usage()
+
+    def add(self, more: Usage) -> None:
+        self.usage = Usage(*(a + b for a, b in zip(self.usage, more, strict=True)))
+
+
+async def revise_story(
+    repo: Repository,
+    workspace: Workspace,
+    run_id: str,
+    round_number: int,
+    model_factory: ModelFactory,
+    *,
+    sleep: Sleep = asyncio.sleep,
+) -> None:
+    """Get the model's reply to a chat round's request, with any edits it proposes."""
+
+    async def work(run: RunRecord, current: RevisionRound, spent: _Spent) -> RoundStatus:
+        steps = repo.get_steps(run_id)
+        chapters = chapters_of(steps)
+        instructions = (
+            _run_prompt(workspace, run, REVISE_STORY_PROMPT)
+            + "\n\n"
+            + story_context(steps, workspace.config.editor.context_steps)
+        )
+        history, note = chat_history(
+            [r for r in repo.get_rounds(run_id) if r.round < round_number], steps
+        )
+        model = model_factory(current.model_id)
+        settings = make_model_settings(_settings(workspace, run, current.model_id))
+        with capture_run_messages() as messages:
+            try:
+                result = await call_with_http_retries(
+                    lambda: revise_agent.run(
+                        note + (current.request or ""),
+                        model=model,
+                        message_history=history,
+                        instructions=instructions,
+                        deps={number: r.output or "" for number, r in chapters.items()},
+                        model_settings=settings,
+                    ),
+                    run.settings,
+                    sleep,
+                )
+            finally:
+                spent.add(usage_of(messages))
+        reply = result.output
+        repo.add_round_edits(
+            run_id,
+            round_number,
+            [
+                (chapters[e.chapter].step.index, StepEdit(e.find, e.replace, e.reason))
+                for e in reply.edits
+            ],
+        )
+        status: RoundStatus = "ready" if reply.edits else "done"
+        repo.finish_round(
+            run_id, round_number, status=status, reply=reply.message, usage=spent.usage
+        )
+        return status
+
+    await _round_job(repo, run_id, round_number, work)
+
+
+async def editor_pass(
+    repo: Repository,
+    workspace: Workspace,
+    run_id: str,
+    round_number: int,
+    model_factory: ModelFactory,
+    *,
+    sleep: Sleep = asyncio.sleep,
+) -> None:
+    """Run the editor over every chapter, proposing its edits rather than applying them."""
+
+    async def work(run: RunRecord, current: RevisionRound, spent: _Spent) -> RoundStatus:
+        editor = plan_editor(
+            workspace,
+            model_id=current.model_id,
+            genre_name=run.genre_name,
+            story_prompt=run.story_prompt,
+            settings=run.settings,
+            genre_guidance=run.genre_guidance,
+            background=run.background,
+        )
+        model = model_factory(editor.model_id)
+        settings = make_model_settings(editor.settings)
+        steps = repo.get_steps(run_id)
+        errors: list[str] = []
+        proposed = 0
+
+        async def edit(record: StepRecord, chapter: str) -> None:
+            message = editor_message(steps, record, chapter, editor)
+            with capture_run_messages() as messages:
+                try:
+                    result = await call_with_http_retries(
+                        lambda: editor_agent.run(
+                            message,
+                            model=model,
+                            deps=chapter,
+                            instructions=editor.instructions,
+                            model_settings=settings,
+                        ),
+                        run.settings,
+                        sleep,
+                    )
+                finally:
+                    spent.add(usage_of(messages))
+            edits = step_edits(result.output)
+            repo.add_round_edits(run_id, round_number, [(record.step.index, e) for e in edits])
+            nonlocal proposed
+            proposed += len(edits)
+
+        for record in chapters_of(steps).values():
+            try:
+                await edit(record, record.output or "")
+            except Exception as e:  # one chapter failing shouldn't lose the others' edits
+                logger.warning("Editor pass on %s failed: %s", record.step.label, e)
+                errors.append(f"{record.step.label}: {type(e).__name__}: {e}")
+        status: RoundStatus = "ready" if proposed else ("failed" if errors else "done")
+        error = "; ".join(errors) or None
+        repo.finish_round(run_id, round_number, status=status, usage=spent.usage, error=error)
+        return status
+
+    await _round_job(repo, run_id, round_number, work)
+
+
+async def _round_job(
+    repo: Repository,
+    run_id: str,
+    round_number: int,
+    work: Callable[[RunRecord, RevisionRound, _Spent], Awaitable[RoundStatus]],
+) -> None:
+    """Run a round's work, marking the round failed if it raises or is cancelled."""
+    run = repo.get_run(run_id)
+    current = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if run is None or current is None:
+        raise KeyError(f"{run_id} round {round_number}")
+    spent = _Spent()
+    try:
+        await work(run, current, spent)
+    except asyncio.CancelledError:
+        repo.finish_round(
+            run_id, round_number, status="failed", usage=spent.usage, error="cancelled"
+        )
+        raise
+    except Exception as e:
+        logger.exception("Revision round %d of run %s failed", round_number, run_id)
+        repo.finish_round(
+            run_id,
+            round_number,
+            status="failed",
+            usage=spent.usage,
+            error=f"{type(e).__name__}: {e}",
+        )
+
+
+def apply_decisions(
+    repo: Repository, run_id: str, round_number: int, ticked: Collection[int]
+) -> dict[int, EditStatus]:
+    """
+    Apply a ready round's ticked edits and reject the rest; returns each edit's outcome.
+
+    Ticked edits are checked against each chapter's current text first: one that no longer
+    matches it exactly once, or overlaps another ticked edit, is marked stale instead.
+    """
+    current = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if current is None or current.status != "ready":
+        raise ValueError(f"Round {round_number} has no edits waiting for a decision")
+    outputs = {r.step.index: r.output or "" for r in repo.get_steps(run_id)}
+    statuses: dict[int, EditStatus] = {}
+    by_step: dict[int, list[RevisionEdit]] = {}
+    for proposed in current.edits:
+        if proposed.number in ticked:
+            by_step.setdefault(proposed.step_index, []).append(proposed)
+        else:
+            statuses[proposed.number] = "rejected"
+    updates: list[tuple[int, str, list[StepEdit]]] = []
+    for step_index, proposals in by_step.items():
+        text = outputs.get(step_index, "")
+        problems = check_edits(text, [p.edit for p in proposals])
+        good = [p.edit for i, p in enumerate(proposals) if i not in problems]
+        for i, proposal in enumerate(proposals):
+            statuses[proposal.number] = "stale" if i in problems else "applied"
+        if good:
+            updates.append((step_index, apply_edits(text, good), good))
+    statuses = dict(sorted(statuses.items()))
+    repo.apply_round(
+        run_id,
+        round_number,
+        source="revision" if current.kind == "chat" else "editor",
+        model_id=current.model_id,
+        statuses=statuses,
+        updates=updates,
+    )
+    return statuses
+
+
+def finalise_is_stale(steps: Sequence[StepRecord]) -> bool:
+    """Whether a chapter has changed since the run's title step was last done."""
+    title = next((r for r in steps if r.step.kind == "title" and r.status == "done"), None)
+    if title is None or title.finished_at is None:
+        return False
+    finished = title.finished_at
+    return any(
+        v.created_at > finished for r in steps if r.step.kind == "chapter" for v in r.versions
+    )
+
+
+def _run_prompt(workspace: Workspace, run: RunRecord, prompt_name: str) -> str:
+    return render_run_prompt(
+        workspace,
+        prompt_name,
+        genre_name=run.genre_name,
+        story_prompt=run.story_prompt,
+        settings=run.settings,
+        genre_guidance=run.genre_guidance,
+        background=run.background,
+    )
+
+
+def _settings(workspace: Workspace, run: RunRecord, model_id: str) -> StepSettings:
+    return StepSettings(
+        temperature=run.settings.temperature,
+        min_p=run.settings.min_p,
+        max_tokens=run.settings.max_tokens,
+        min_response_chars=0,
+        extras=dict(workspace.config.models.get(model_id, {})),
+    )

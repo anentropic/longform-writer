@@ -15,6 +15,7 @@ from longform_writer.prompts import (
     GUIDANCE_SLOT,
     REVISE_PLACEHOLDERS,
     REVISE_PROMPT,
+    REVISE_STORY_PROMPT,
     has_guidance_slot,
     load_prompts,
     validate_template,
@@ -235,6 +236,7 @@ def validate_workspace(
             )
     for prompt_name, allowed, purpose in (
         (EDITOR_PROMPT, COMMON_PLACEHOLDERS, "the chapter editor's instructions"),
+        (REVISE_STORY_PROMPT, COMMON_PLACEHOLDERS, "the Revise chat's instructions"),
         (REVISE_PROMPT, REVISE_PLACEHOLDERS, "sent with feedback in interactive runs"),
     ):
         if prompt_name not in prompts:

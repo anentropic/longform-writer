@@ -11,7 +11,13 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from longform_writer.domain import RunRecord, StepEdit, StepRecord
+    from longform_writer.domain import (
+        RevisionRound,
+        RunRecord,
+        StepEdit,
+        StepRecord,
+        VersionSource,
+    )
 
 _TITLE_MAX = 80
 
@@ -85,7 +91,12 @@ def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
-_SOURCE_LABELS = {"writer": "Writer", "editor": "Editor", "feedback": "Revision on feedback"}
+_SOURCE_LABELS: dict[VersionSource, str] = {
+    "writer": "Writer",
+    "editor": "Editor",
+    "feedback": "Revision on feedback",
+    "revision": "Edits from the Revise chat",
+}
 
 
 def revisions_markdown(steps: Sequence[StepRecord]) -> str:
@@ -100,7 +111,7 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
             parts.append(f"### {v.version}. {_SOURCE_LABELS[v.source]}\n\n*{v.model_id}{tokens}*")
             if v.feedback:
                 parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
-            if v.source == "editor":
+            if v.source in ("editor", "revision"):
                 parts.append(edits_markdown(v.edits) if v.edits else "*No edits.*")
             parts.append(
                 f"<details><summary>Output</summary>\n\n{v.output}\n\n</details>"
@@ -129,7 +140,9 @@ def _flat(text: str) -> str:
     return " ".join(text.split())
 
 
-def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
+def metadata(
+    run: RunRecord, steps: Sequence[StepRecord], rounds: Sequence[RevisionRound] = ()
+) -> dict[str, Any]:
     return {
         "run_id": run.id,
         "title": story_title(run),
@@ -189,6 +202,27 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
             }
             for r in steps
         ],
+        "revision_rounds": [
+            {
+                "round": r.round,
+                "kind": r.kind,
+                "model": r.model_id,
+                "status": r.status,
+                "request": r.request,
+                "reply": r.reply,
+                "error": r.error,
+                "input_tokens": r.usage.input_tokens,
+                "output_tokens": r.usage.output_tokens,
+                "cache_read_tokens": r.usage.cache_read_tokens,
+                "created_at": r.created_at.isoformat(),
+                "edits": [
+                    {"number": e.number, "step_index": e.step_index, "status": e.status}
+                    | asdict(e.edit)
+                    for e in r.edits
+                ],
+            }
+            for r in rounds
+        ],
     }
 
 
@@ -201,7 +235,12 @@ def delete_exports(run_id: str, exports_dir: Path) -> None:
     shutil.rmtree(exports_dir / run_id, ignore_errors=True)
 
 
-def write_exports(run: RunRecord, steps: Sequence[StepRecord], exports_dir: Path) -> ExportPaths:
+def write_exports(
+    run: RunRecord,
+    steps: Sequence[StepRecord],
+    exports_dir: Path,
+    rounds: Sequence[RevisionRound] = (),
+) -> ExportPaths:
     """Write story, planning and bundle files for a run; returns their paths."""
     out_dir = exports_dir / run.id
     # file names follow the title, so clear out any written under an earlier one
@@ -210,7 +249,7 @@ def write_exports(run: RunRecord, steps: Sequence[StepRecord], exports_dir: Path
     stem = file_stem(run)
     story = story_markdown(run, steps)
     planning = planning_markdown(run, steps)
-    meta = json.dumps(metadata(run, steps), indent=2)
+    meta = json.dumps(metadata(run, steps, rounds), indent=2)
 
     story_path = out_dir / f"{stem}-story.md"
     planning_path = out_dir / f"{stem}-planning.md"

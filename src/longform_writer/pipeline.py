@@ -221,16 +221,18 @@ def plan_editor(
 ) -> EditorSettings:
     """The chapter editor's settings for a new run, with its instructions rendered."""
     config = workspace.config
-    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
     model_id = model_id.strip()
-    instructions = render_prompt(
-        workspace.prompts[EDITOR_PROMPT],
-        **_common_values(genre_name, story_prompt, settings, background),
-        genre_guidance=guidance_block(genre_name, guidance.get(EDITOR_PROMPT)),
-    )
     return EditorSettings(
         model_id=model_id,
-        instructions=instructions,
+        instructions=render_run_prompt(
+            workspace,
+            EDITOR_PROMPT,
+            genre_name=genre_name,
+            story_prompt=story_prompt,
+            settings=settings,
+            genre_guidance=genre_guidance,
+            background=background,
+        ),
         context_steps=list(config.editor.context_steps),
         recent_chapters=config.editor.recent_chapters,
         settings=StepSettings(
@@ -240,6 +242,25 @@ def plan_editor(
             min_response_chars=0,  # an empty list of edits is a fine reply
             extras=dict(config.models.get(model_id, {})),
         ),
+    )
+
+
+def render_run_prompt(
+    workspace: Workspace,
+    prompt_name: str,
+    *,
+    genre_name: str,
+    story_prompt: str,
+    settings: GenerationSettings,
+    genre_guidance: Mapping[str, str] | None = None,
+    background: str = "",
+) -> str:
+    """Render a prompt that isn't a pipeline step (e.g. instructions) with a run's values."""
+    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
+    return render_prompt(
+        workspace.prompts[prompt_name],
+        **_common_values(genre_name, story_prompt, settings, background),
+        genre_guidance=guidance_block(genre_name, guidance.get(prompt_name)),
     )
 
 
@@ -618,12 +639,12 @@ async def _attempts[T](
         result: AgentRunResult[T] | None = None
         with capture_run_messages() as messages:
             try:
-                result = await _call_with_http_retries(call, settings, sleep)
+                result = await call_with_http_retries(call, settings, sleep)
             except UnexpectedModelBehavior as e:
                 problem, limit = _describe_model_failure(e, max_tokens)
                 hit_token_limit |= limit
         # failed attempts cost tokens too (often all reasoning), so count every response
-        usage = _usage(messages)
+        usage = usage_of(messages)
         if result is not None:
             hit_token_limit |= result.response.finish_reason == "length"
             found = check(result)
@@ -670,7 +691,7 @@ def _describe_model_failure(error: UnexpectedModelBehavior, max_tokens: int) -> 
     return f"unexpected model behaviour: {error.message}", False
 
 
-def _usage(messages: Sequence[ModelMessage]) -> Usage:
+def usage_of(messages: Sequence[ModelMessage]) -> Usage:
     # replayed history responses carry zero usage, so summing everything is safe
     responses = [m for m in messages if isinstance(m, ModelResponse)]
     return Usage(
@@ -680,7 +701,7 @@ def _usage(messages: Sequence[ModelMessage]) -> Usage:
     )
 
 
-async def _call_with_http_retries[T](
+async def call_with_http_retries[T](
     call: Callable[[], Awaitable[AgentRunResult[T]]],
     settings: GenerationSettings,
     sleep: Sleep,

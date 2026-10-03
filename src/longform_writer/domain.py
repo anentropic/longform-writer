@@ -15,7 +15,12 @@ type RunMode = Literal["one-shot", "interactive"]
 type StepKind = Literal["prompt", "chapter", "title"]
 # review: generated, waiting for the user to give feedback or accept it (interactive runs)
 type StepStatus = Literal["pending", "review", "done"]
-type VersionSource = Literal["writer", "editor", "feedback"]
+# revision: edits applied from the Revise chat on a finished story
+type VersionSource = Literal["writer", "editor", "feedback", "revision"]
+type RoundKind = Literal["chat", "editor"]
+# working: model calls running; ready: edits await a decision; done: decided (or none proposed)
+type RoundStatus = Literal["working", "ready", "done", "failed"]
+type EditStatus = Literal["proposed", "applied", "rejected", "stale"]
 
 ACTIVE_STATUSES: frozenset[RunStatus] = frozenset({"pending", "running"})
 
@@ -115,6 +120,32 @@ class StepRecord:
         if self.versions and self.versions[-1].output is None:
             return self.versions[-1]
         return None
+
+
+@dataclass(frozen=True)
+class RevisionEdit:
+    """An edit proposed for a finished story's chapter, and what became of it."""
+
+    number: int  # 1-based within its round
+    step_index: int  # the chapter step it edits
+    edit: StepEdit
+    status: EditStatus = "proposed"
+
+
+@dataclass(frozen=True)
+class RevisionRound:
+    """One Revise chat reply, or one editor pass, over a finished story."""
+
+    round: int
+    kind: RoundKind
+    model_id: str
+    status: RoundStatus
+    created_at: datetime
+    request: str | None = None  # the user's message (chat)
+    reply: str | None = None  # the model's message (chat)
+    error: str | None = None
+    usage: Usage = Usage()
+    edits: list[RevisionEdit] = field(default_factory=list[RevisionEdit])
 
 
 @dataclass(frozen=True)
