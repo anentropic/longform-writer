@@ -50,7 +50,7 @@ def main(argv: list[str] | None = None) -> None:
     from longform_writer.db import Repository
     from longform_writer.jobs import JobManager
     from longform_writer.llm import OpenRouterModels
-    from longform_writer.ui import build_app
+    from longform_writer.ui import CSS, build_app
 
     repo = Repository(config.database_path)
     if interrupted := repo.mark_stale_running_as_interrupted():
@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> None:
             server_name=args.host or config.server.host,
             server_port=args.port or config.server.port,
             allowed_paths=[str(config.exports_dir)],
+            css=CSS,
         )
     finally:
         jobs.shutdown()

@@ -17,6 +17,7 @@ from longform_writer.export import (
     story_title,
     write_exports,
 )
+from longform_writer.genres import Genre
 from longform_writer.pipeline import plan_steps
 
 if TYPE_CHECKING:
@@ -30,7 +31,10 @@ if TYPE_CHECKING:
 DEFAULT_CHOICE = "(default)"
 REFRESH_SECONDS = 3
 
-RUN_HEADERS = ["Created", "Status", "Progress", "Genre", "Model(s)", "Prompt"]
+RUN_HEADERS = ["", "Created", "Status", "Progress", "Genre", "Model(s)", "Prompt"]
+# clicking this column copies the run's parameters to the New story form
+REUSE_COLUMN = 0
+REUSE_LABEL = "↩ Reuse"
 STEP_HEADERS = [
     "#",
     "Step",
@@ -42,6 +46,14 @@ STEP_HEADERS = [
     "Seconds",
     "Retry reasons",
 ]
+
+# Gradio 6 takes custom CSS at launch(); see cli.main
+CSS = """
+#story-view .prose { font-size: calc(2 * var(--text-md)); }
+#story-view .prose h1 { font-size: calc(2 * var(--text-xxl)); }
+#story-view .prose h2 { font-size: calc(2 * var(--text-xl)); }
+#story-view .prose h3 { font-size: calc(2 * var(--text-lg)); }
+"""
 
 _STATUS_ICONS = {
     "pending": "⏳",
@@ -79,10 +91,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     )
                     genre = gr.Dropdown(genre_names, value=genre_names[0], label="Genre")
                     story_prompt = gr.Textbox(
+                        workspace.genres[genre_names[0]].example or "",
                         lines=6,
                         label="Story prompt",
-                        placeholder="A month ago the megastructures arrived. First, the "
-                        "fish started dying. Then they spoke.",
+                        info="Pre-filled with the genre's example; edit or replace it",
                     )
                     with gr.Accordion("Per-step models", open=False):
                         step_models = [
@@ -142,7 +154,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         bundle_dl = gr.DownloadButton("Bundle (.zip)", visible=False)
                     with gr.Tabs():
                         with gr.Tab("Story"):
-                            story_view = gr.Markdown()
+                            story_view = gr.Markdown(elem_id="story-view")
                         with gr.Tab("Planning"):
                             planning_view = gr.Markdown()
                         with gr.Tab("Steps"):
@@ -153,10 +165,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         # --- New story ---
 
-        def preview_genre(name: str) -> str:
-            return _genre_markdown(name, workspace.genres.get(name, {}))
+        examples = {g.example for g in workspace.genres.values() if g.example}
 
-        genre.change(preview_genre, inputs=genre, outputs=genre_preview)
+        def change_genre(name: str, current_prompt: str | None) -> tuple[str, Any]:
+            chosen = workspace.genres.get(name, Genre())
+            # swap in the new example unless the user has written their own prompt
+            untouched = not (current_prompt or "").strip() or current_prompt in examples
+            prompt = chosen.example or "" if untouched else gr.update()
+            return _genre_markdown(name, chosen), prompt
+
+        # `input` (user changes only), so reusing a run doesn't swap out its prompt
+        genre.input(
+            change_genre, inputs=[genre, story_prompt], outputs=[genre_preview, story_prompt]
+        )
 
         def update_default_infos(all_steps_model: str) -> list[Any]:
             return [gr.update(info=_default_model_info(step, all_steps_model)) for step in pipeline]
@@ -214,7 +235,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     id=uuid.uuid4().hex,
                     default_model=model_id.strip(),
                     genre_name=genre_name,
-                    genre_guidance=workspace.genres[genre_name],
+                    genre_guidance=workspace.genres[genre_name].steps,
                     story_prompt=prompt.strip(),
                     settings=settings,
                 ),
@@ -310,15 +331,59 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[tabs, selected_run, fingerprint],
         ).success(force_render, inputs=selected_run, outputs=view_outputs)
 
-        def select_run(run_ids: list[str], evt: gr.SelectData) -> str | None:
+        new_story_inputs: list[Any] = [
+            model,
+            genre,
+            genre_preview,
+            story_prompt,
+            n_chapters,
+            words_per_chapter,
+            temperature,
+            min_p,
+            max_tokens,
+            *step_models,
+        ]
+
+        def reuse_run(run_id: str) -> list[Any]:
+            """Values for the New story form that reproduce a past run's parameters."""
+            run = repo.get_run(run_id)
+            if run is None:
+                raise gr.Error("That run no longer exists")
+            if run.genre_name in workspace.genres:
+                genre_value: Any = run.genre_name
+                preview: Any = _genre_markdown(run.genre_name, workspace.genres[run.genre_name])
+            else:
+                gr.Warning(f"Genre {run.genre_name!r} is no longer in genres.yaml")
+                genre_value = preview = gr.update()
+            s = run.settings
+            return [
+                run.default_model,
+                genre_value,
+                preview,
+                run.story_prompt,
+                s.n_chapters,
+                s.words_per_chapter,
+                s.temperature,
+                s.min_p,
+                s.max_tokens,
+                *_step_model_overrides(pipeline, run, repo.get_steps(run_id)),
+            ]
+
+        def select_in_table(run_ids: list[str], evt: gr.SelectData) -> list[Any]:
             # Dataframe selections report [row, col]
             index = cast("int | Sequence[int]", evt.index)
-            row = index if isinstance(index, int) else index[0]
-            return run_ids[row] if 0 <= row < len(run_ids) else None
+            row, col = (index, None) if isinstance(index, int) else (index[0], index[1])
+            if not 0 <= row < len(run_ids):
+                return [gr.update()] * (2 + len(new_story_inputs))
+            if col == REUSE_COLUMN:
+                return [gr.update(), gr.Tabs(selected="new"), *reuse_run(run_ids[row])]
+            return [run_ids[row], *[gr.update()] * (1 + len(new_story_inputs))]
 
-        runs_table.select(select_run, inputs=table_run_ids, outputs=selected_run).then(
-            force_render, inputs=selected_run, outputs=view_outputs
-        )
+        runs_table.select(
+            select_in_table,
+            inputs=table_run_ids,
+            outputs=[selected_run, tabs, *new_story_inputs],
+        ).then(force_render, inputs=selected_run, outputs=view_outputs)
         refresh.click(force_render, inputs=selected_run, outputs=view_outputs)
         timer.tick(render, inputs=[selected_run, fingerprint], outputs=view_outputs)
         app.load(force_render, inputs=selected_run, outputs=view_outputs)
@@ -365,10 +430,12 @@ def _default_model_info(step: PipelineStep, all_steps_model: str) -> str:
     return f"(default) = {all_steps_model or 'the all-steps model'}"
 
 
-def _genre_markdown(name: str, guidance: dict[str, str]) -> str:
-    if not guidance:
-        return f"### {name}\n\n*No guidance defined for this genre.*"
-    sections = "\n\n".join(f"**{prompt}**\n\n{text.strip()}" for prompt, text in guidance.items())
+def _genre_markdown(name: str, genre: Genre) -> str:
+    if not genre.steps:
+        return f"### {name}\n\n*No step guidance defined for this genre.*"
+    sections = "\n\n".join(
+        f"**{prompt}**\n\n{text.strip()}" for prompt, text in genre.steps.items()
+    )
     return f"### {name}\n\n{sections}"
 
 
@@ -379,9 +446,23 @@ def _fingerprint(runs: list[RunRecord], selected: RunRecord | None) -> str:
     return "|".join(parts)
 
 
+def _step_model_overrides(
+    pipeline: list[PipelineStep], run: RunRecord, steps: list[StepRecord]
+) -> list[str]:
+    """Per-step model dropdown values that reproduce the models a run actually used."""
+    values: list[str] = []
+    for pipeline_step in pipeline:
+        used = [r.step.model_id for r in steps if r.step.name == pipeline_step.name]
+        default = pipeline_step.config.model or run.default_model
+        # steps the run didn't have (pipeline changed since) fall back to the default
+        values.append(used[0] if used and used[0] != default else DEFAULT_CHOICE)
+    return values
+
+
 def _run_row(run: RunRecord) -> list[str]:
     prompt = run.story_prompt.replace("\n", " ")
     return [
+        REUSE_LABEL,
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",

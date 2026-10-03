@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import ConfigError, load_workspace
-from longform_writer.genres import load_genres
+from longform_writer.genres import Genre, load_genres
 
 from .conftest import MINIMAL_CONFIG, MINIMAL_PROMPTS, REPO_ROOT, write_workspace
 
@@ -108,14 +108,14 @@ def test_unknown_step_key_is_rejected(tmp_path: Path):
 
 
 def test_guidance_for_unknown_prompt_is_reported(tmp_path: Path):
-    genres = "Noir:\n  epilogue: Something.\n"
+    genres = "Noir:\n  steps:\n    epilogue: Something.\n"
     with pytest.raises(ConfigError, match="guidance for 'epilogue'"):
         load_workspace(write_workspace(tmp_path, genres=genres))
 
 
 def test_guidance_for_prompt_without_slot_is_reported(tmp_path: Path):
     prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan."}
-    genres = "Noir:\n  plan: Be bleak.\n"
+    genres = "Noir:\n  steps:\n    plan: Be bleak.\n"
     with pytest.raises(ConfigError, match=r"no \{genre_guidance\} slot"):
         load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
 
@@ -132,14 +132,36 @@ def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path):
 class TestLoadGenres:
     def test_keeps_order_and_drops_blank_guidance(self, tmp_path: Path):
         path = tmp_path / "genres.yaml"
-        path.write_text("Zeta:\n  brainstorm: z\n  plan: '  '\nAlpha:\nMid:\n  plan: m\n")
+        path.write_text(
+            "Zeta:\n  example: A prompt.\n  steps:\n    brainstorm: z\n    plan: '  '\n"
+            "Alpha:\n"
+            "Mid:\n  steps:\n"
+        )
         genres = load_genres(path)
         assert list(genres) == ["Zeta", "Alpha", "Mid"]
-        assert genres["Zeta"] == {"brainstorm": "z"}
-        assert genres["Alpha"] == {}
+        assert genres["Zeta"] == Genre(example="A prompt.", steps={"brainstorm": "z"})
+        assert genres["Alpha"] == Genre()
+        assert genres["Mid"] == Genre()
 
-    def test_rejects_non_string_guidance(self, tmp_path: Path):
+    def test_blank_example_is_none(self, tmp_path: Path):
         path = tmp_path / "genres.yaml"
-        path.write_text("Noir:\n  brainstorm: [a, b]\n")
+        path.write_text("Noir:\n  example: '  '\n")
+        assert load_genres(path)["Noir"].example is None
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "Noir:\n  steps:\n    brainstorm: [a, b]\n",
+            "Noir:\n  brainstorm: Old flat format.\n",  # guidance must be under steps
+        ],
+    )
+    def test_rejects_invalid_genres(self, tmp_path: Path, content: str):
+        path = tmp_path / "genres.yaml"
+        path.write_text(content)
         with pytest.raises(ValueError, match="Invalid genres file"):
             load_genres(path)
+
+    def test_shipped_genres_all_have_examples(self):
+        genres = load_genres(REPO_ROOT / "genres.yaml")
+        assert genres
+        assert all(genre.example for genre in genres.values())
