@@ -695,6 +695,45 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
+    def test_concurrent_sends_start_one_round(
+        self, repo: Repository, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+    ):
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
+        try:
+            # hold the first send after its check, while a second is clicked
+            checked, release = threading.Event(), threading.Event()
+            start_round = repo.start_round
+
+            def slow_start_round(*args: Any, **kwargs: Any) -> int:
+                checked.set()
+                assert release.wait(timeout=10)
+                return start_round(*args, **kwargs)
+
+            monkeypatch.setattr(repo, "start_round", slow_start_round)
+            errors: list[gr.Error] = []
+
+            def send(message: str) -> None:
+                try:
+                    handler(app, "send_revision")("run1", "rev/model", message)
+                except gr.Error as e:
+                    errors.append(e)
+
+            first = threading.Thread(target=send, args=("Past tense.",))
+            first.start()
+            assert checked.wait(timeout=10)
+            second = threading.Thread(target=send, args=("Also this.",))
+            second.start()
+            second.join(timeout=0.2)  # without the lock, it would pass the check here
+            release.set()
+            first.join(timeout=10)
+            second.join(timeout=10)
+            jobs.wait("run1", timeout=10)
+
+            assert len(errors) == 1
+            assert [r.request for r in repo.get_rounds("run1")] == ["Past tense."]
+        finally:
+            jobs.shutdown()
+
     def test_editor_pass_then_reject_all(self, repo: Repository, workspace: Workspace):
         def shout(_m: str) -> list[dict[str, str]]:
             return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]

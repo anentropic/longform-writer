@@ -142,8 +142,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     gen = config.generation
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
-    # review actions check the step is in review, then act on it: one at a time, so a
-    # concurrent accept can't promote a step that feedback was just queued on
+    # review and revise actions check the run's state, then act on it: one at a time, so
+    # e.g. a concurrent accept can't promote a step that feedback was just queued on, or two
+    # sends both start a revision round
     review_lock = threading.Lock()
 
     with gr.Blocks(title="Longform Writer") as app:
@@ -789,35 +790,38 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Start a Revise chat round with the user's message; clears the message box."""
             if not message or not message.strip():
                 raise gr.Error("Write a message first")
-            run = finished_run(run_id)
-            no_open_round(run)
-            number = repo.start_round(
-                run.id,
-                "chat",
-                (model_id or "").strip() or run.default_model,
-                request=message.strip(),
-            )
-            jobs.submit_revision(
-                run.id, lambda factory: revise_story(repo, workspace, run.id, number, factory)
-            )
+            with review_lock:
+                run = finished_run(run_id)
+                no_open_round(run)
+                number = repo.start_round(
+                    run.id,
+                    "chat",
+                    (model_id or "").strip() or run.default_model,
+                    request=message.strip(),
+                )
+                jobs.submit_revision(
+                    run.id, lambda factory: revise_story(repo, workspace, run.id, number, factory)
+                )
             return ""
 
         def run_editor_pass(run_id: str | None, model_id: str | None) -> None:
             """Have the editor propose edits to every chapter."""
-            run = finished_run(run_id)
-            no_open_round(run)
-            chosen = (model_id or "").strip() or _editor_pass_model(run, config.editor.model)
-            number = repo.start_round(run.id, "editor", chosen)
-            jobs.submit_revision(
-                run.id, lambda factory: editor_pass(repo, workspace, run.id, number, factory)
-            )
+            with review_lock:
+                run = finished_run(run_id)
+                no_open_round(run)
+                chosen = (model_id or "").strip() or _editor_pass_model(run, config.editor.model)
+                number = repo.start_round(run.id, "editor", chosen)
+                jobs.submit_revision(
+                    run.id, lambda factory: editor_pass(repo, workspace, run.id, number, factory)
+                )
 
         def decide(run_id: str | None, numbers: list[int] | None) -> None:
-            run = finished_run(run_id)
-            ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
-            if ready is None:
-                raise gr.Error("No edits are waiting for a decision")
-            outcome = apply_decisions(repo, run.id, ready.round, set(numbers or []))
+            with review_lock:
+                run = finished_run(run_id)
+                ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
+                if ready is None:
+                    raise gr.Error("No edits are waiting for a decision")
+                outcome = apply_decisions(repo, run.id, ready.round, set(numbers or []))
             counts = {s: sum(1 for v in outcome.values() if v == s) for s in set(outcome.values())}
             gr.Info(", ".join(f"{n} {status}" for status, n in sorted(counts.items())))
 
@@ -830,12 +834,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def redo_finalise(run_id: str | None) -> None:
             """Rerun the title step, replaying the story as it is now."""
-            run = finished_run(run_id)
-            title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
-            if title is None:
-                raise gr.Error("This run has no Finalise step")
-            repo.replace_steps_from(run.id, title.step.index, [title.step])
-            jobs.submit(run.id)
+            with review_lock:
+                run = finished_run(run_id)
+                title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
+                if title is None:
+                    raise gr.Error("This run has no Finalise step")
+                repo.replace_steps_from(run.id, title.step.index, [title.step])
+                jobs.submit(run.id)
 
         def revise_models(run_id: str | None) -> tuple[Any, Any]:
             """Default the Revise tab's models for the selected run."""
