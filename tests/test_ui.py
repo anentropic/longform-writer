@@ -7,12 +7,13 @@ import gradio as gr
 import gradio.themes as gr_themes
 import pytest
 
+from longform_writer.config import load_workspace
 from longform_writer.domain import NewRun
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
-from longform_writer.ui import build_app, resolve_theme
+from longform_writer.ui import _guidance_slots, build_app, resolve_theme
 
-from .conftest import FakeLLM, create_run
+from .conftest import MINIMAL_PROMPTS, FakeLLM, create_run, write_workspace
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -259,3 +260,10 @@ class TestResolveTheme:
     def test_unknown_name_rejected(self):
         with pytest.raises(ValueError, match="Unknown theme 'sofft'"):
             resolve_theme("sofft")
+
+
+def test_escaped_slot_gets_no_guidance_box(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan. Literal: {{genre_guidance}}"}
+    workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
+    assert "plan" not in dict(_guidance_slots(workspace))
+    assert "brainstorm" in dict(_guidance_slots(workspace))

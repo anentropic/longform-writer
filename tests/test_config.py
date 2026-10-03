@@ -7,6 +7,7 @@ import pytest
 
 from longform_writer.config import ConfigError, load_workspace
 from longform_writer.genres import Genre, load_genres
+from longform_writer.prompts import has_guidance_slot
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -189,3 +190,24 @@ class TestTitleStep:
         config = TITLE_CONFIG + "  blurb:\n    type: title\n"
         with pytest.raises(ConfigError, match="at most one `type: title` step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))
+
+
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("Write.\n\n{genre_guidance}", True),
+        ("Write {genre_guidance:>10}.", True),
+        ("Literal braces: {{genre_guidance}}", False),
+        ("No slot here.", False),
+        ("Malformed {genre_guidance", False),
+    ],
+)
+def test_has_guidance_slot(template: str, expected: bool):
+    assert has_guidance_slot(template) is expected
+
+
+def test_escaped_guidance_slot_is_not_a_slot(tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan. Literal: {{genre_guidance}}"}
+    genres = "Noir:\n  steps:\n    plan: Be bleak.\n"
+    with pytest.raises(ConfigError, match=r"no \{genre_guidance\} slot"):
+        load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))

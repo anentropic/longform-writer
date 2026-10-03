@@ -261,8 +261,14 @@ class Repository:
         output: str,
         input_tokens: int = 0,
         output_tokens: int = 0,
+        title: tuple[str, str] | None = None,
     ) -> None:
-        """Save the successful attempt; counts and tokens add to any failed attempts."""
+        """
+        Save the successful attempt; counts and tokens add to any failed attempts.
+
+        `title` is a title step's parsed (title, teaser), saved in the same transaction so
+        a step can't end up `done` without them.
+        """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
@@ -274,6 +280,8 @@ class Repository:
                 (output, input_tokens, output_tokens, now, now, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+            if title is not None:
+                conn.execute("UPDATE runs SET title = ?, teaser = ? WHERE id = ?", (*title, run_id))
 
     def set_title(self, run_id: str, *, title: str, teaser: str) -> None:
         with self._connect() as conn:

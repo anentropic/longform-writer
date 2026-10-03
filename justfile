@@ -11,6 +11,7 @@ default:
 # Install dependencies and git hooks; create .env from the example if missing
 setup:
     uv sync --dev
+    uv tool install prek
     prek install
     @test -f .env || (cp .env.example .env && echo "Created .env — set OPENROUTER_API_KEY")
 

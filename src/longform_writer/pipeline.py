@@ -282,8 +282,8 @@ async def _run_step(
                         output=output,
                         input_tokens=input_tokens,
                         output_tokens=output_tokens,
+                        title=parsed,
                     )
-                    repo.set_title(run_id, title=parsed[0], teaser=parsed[1])
                     return
             elif len(output) < step.settings.min_response_chars:
                 problem = (

@@ -228,3 +228,11 @@ def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     repo.delete_run("run1")
     assert repo.get_run("run1") is None
     assert repo.get_steps("run1") == []
+
+
+def test_complete_step_saves_title_with_the_step(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.complete_step("run1", 1, output="Title: X\nTeaser: Y", title=("X", "Y"))
+    run = repo.get_run("run1")
+    assert run is not None
+    assert (run.title, run.teaser, run.steps_done) == ("X", "Y", 1)

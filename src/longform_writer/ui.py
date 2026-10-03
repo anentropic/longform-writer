@@ -20,7 +20,7 @@ from longform_writer.export import (
 )
 from longform_writer.genres import Genre
 from longform_writer.pipeline import plan_steps
-from longform_writer.prompts import GUIDANCE_SLOT
+from longform_writer.prompts import has_guidance_slot
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -512,7 +512,7 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
                 for name in step.prompt_names
             ]
         for name, label in labelled:
-            if GUIDANCE_SLOT in workspace.prompts.get(name, ""):
+            if has_guidance_slot(workspace.prompts.get(name, "")):
                 slots.setdefault(name, label)
     return list(slots.items())
 
