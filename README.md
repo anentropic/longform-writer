@@ -30,8 +30,10 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Pick a genre and enter your story prompt.
   - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
+  - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
-- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
+  - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
+- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Complete** it, which continues from the first unfinished step.
 
@@ -59,9 +61,29 @@ Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retr
 - was cut off by `max_tokens`, or
 - contains no text at all because the model used the whole budget on reasoning.
 
-Each failed attempt's reason and token usage are recorded and shown in the Library's steps table.
+Each failed attempt's reason and token usage are recorded and shown in the Library's steps table, along with how many input tokens the provider served from its prompt cache.
 
 Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 and 404 errors fail immediately.
+
+Every output a step goes through is kept as a version: the writer's, the editor's, and each revision you ask for. The latest one is the step's output, which later steps replay and the downloads use. The **Revisions** tab shows every step with more than one version, and `metadata.json` in the bundle has them all.
+
+### Interactive mode
+
+An interactive run pauses after every step, including each chapter, and the Library shows a review panel with the step's output. You can:
+
+- **Send feedback**: the step's model replies with a complete revision. Send more feedback to keep refining it.
+- **Accept & continue**: the latest version becomes the step's output, and the run goes on to the next step.
+- **Accept & finish one-shot**: accept, then run the rest of the steps without pausing.
+
+Later steps replay the accepted output followed by a short note listing the feedback you gave, so the writer keeps to it without replaying every draft. A paused run uses no model calls and survives a restart. If a revision fails, **Complete** retries it.
+
+### The chapter editor
+
+With **Edit each chapter** on, every chapter goes to an editor model once it's written. Its instructions are `prompts/editor.md`: sense and continuity checks, and the tells of AI-written prose (stock phrases, over-explained emotion, tidy endings, em dash and rule-of-three habits and so on), fixed with small targeted edits rather than a rewrite.
+
+The editor sees the outputs of the steps in `editor.context_steps` (by default Final plan and Characters), the `editor.recent_chapters` chapters before this one, and the chapter. It replies with a list of edits, each a passage to find (copied exactly from the chapter), its replacement, and a reason. Edits that don't match the chapter exactly once, or that overlap, are sent back for the editor to fix. The rest are applied, and the edited chapter is what later steps see. In interactive mode, the editor runs before you review the chapter. It doesn't run again on revisions.
+
+If the editor keeps failing, the run fails with the reason in the steps table. The written chapter is kept, so **Complete** only retries the edit.
 
 ## Configuration
 
@@ -70,6 +92,8 @@ Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 a
 - `models`: the model presets shown in the UI, keyed by OpenRouter model code. Each value holds extra model settings sent with every request to that model, for example `openrouter_reasoning: {enabled: false}` or `openrouter_provider: {...}`. You can also type any model code into the UI.
 
   Reasoning tokens count towards `max_tokens`. A reasoning model left on its default effort can spend the whole budget thinking and return little or no text, so the presets turn reasoning off where the model allows it, and otherwise use `effort: low`. A model code you type in yourself gets OpenRouter's defaults, so add an entry for it here if it reasons.
+
+  Every step replays the whole conversation so far, so prompt caching saves a lot of input cost. Anthropic models need it switched on with `openrouter_cache_messages: true` (a 5 minute cache) or `'1h'` (which outlasts pauses for review, but costs more to write). The Anthropic presets enable it. Other providers cache automatically.
 - `ui.theme`: the Gradio theme. Use a built-in name (`base`, `citrus`, `cyberpunk`, `default`, `ember`, `glass`, `mario`, `monochrome`, `neon`, `ocean`, `origin`, `soft`), a Hugging Face Hub theme as `owner/name`, or `null` for Gradio's default. An unknown name stops the app at startup.
 - `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, retries).
 - `pipeline`: the ordered steps, keyed by step name. An empty value uses defaults. Each step can optionally set:
@@ -83,6 +107,13 @@ Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 a
   An optional `type: title` step, placed after the chapters, finalises the story. Its reply must contain four labelled sections: `Title:`, `Teaser:` (at most 280 characters), `Synopsis:` and `Author's notes:`. Each section runs to the next label, so the synopsis and notes can span several paragraphs. A reply that is missing a section or leaves one empty is retried, with the reason recorded. The parsed fields are stored on the run. The title and teaser are shown in the Library and used in the downloads, all four are in `metadata.json`, and the synopsis and author's notes feed **➕ Sequel**. The title step is judged on this format rather than on `min_response_chars`.
 
 **Model priority per step:** UI per-step override, then the step's `model` in config, then the run's all-steps model.
+
+- `editor`: the chapter editor, switched on per run in the UI.
+  - `model`: the default editor model for new runs. If unset, it's the run's all-steps model.
+  - `context_steps`: the steps, before the chapters, whose outputs the editor sees. Default: none. The shipped config uses `[final_plan, characters]`.
+  - `recent_chapters`: how many of the preceding chapters the editor sees (default 2).
+
+A run snapshots its editor's model, instructions and context settings when it's created, like its steps.
 
 ### Adding a step
 
@@ -111,6 +142,11 @@ Prompts use Python `str.format` placeholders. Write literal braces as `{{` and `
 | `{genre_guidance}` | the genre's guidance for *this prompt* (empty if none) |
 | `{n_chapters}`, `{words_per_chapter}` | run settings |
 | `{chapter_number}` | chapter prompts only |
+
+Two prompt files aren't pipeline steps:
+
+- `editor.md`: the chapter editor's instructions. It takes the same placeholders as the other prompts except `{chapter_number}`. Genres can give it guidance under `steps: editor:`, which also gets a box on the New story form.
+- `revise.md`: the user turn sent with your feedback in interactive mode. Its only placeholder is `{feedback}`.
 
 Unknown placeholders and missing prompt files are reported at startup.
 

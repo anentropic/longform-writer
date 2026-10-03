@@ -9,7 +9,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from longform_writer.genres import Genre, load_genres
 from longform_writer.prompts import (
+    CHAPTER_PLACEHOLDERS,
+    COMMON_PLACEHOLDERS,
+    EDITOR_PROMPT,
     GUIDANCE_SLOT,
+    REVISE_PLACEHOLDERS,
+    REVISE_PROMPT,
     has_guidance_slot,
     load_prompts,
     validate_template,
@@ -77,6 +82,17 @@ class StepConfig(_Strict):
         return self
 
 
+class EditorConfig(_Strict):
+    """The optional chapter editor, switched on per run in the UI."""
+
+    model: str | None = None
+    """Default editor model for new runs; unset means the run's all-steps model."""
+    context_steps: list[str] = []
+    """Pipeline steps (before the chapters) whose outputs the editor sees, e.g. the plan."""
+    recent_chapters: int = Field(default=2, ge=0)
+    """How many of the chapters before the one being edited the editor sees."""
+
+
 @dataclass(frozen=True)
 class PipelineStep:
     """A pipeline entry with its defaults resolved."""
@@ -115,6 +131,7 @@ class AppConfig(_Strict):
     default_model: str
     generation: GenerationSettings = GenerationSettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
+    editor: EditorConfig = EditorConfig()
 
     @field_validator("models", "pipeline", mode="before")
     @classmethod
@@ -141,6 +158,11 @@ class AppConfig(_Strict):
             )
         if title_steps and names.index(title_steps[0]) < names.index(chapter_steps[0]):
             raise ValueError("the `type: title` step must come after the chapters step")
+        before_chapters = names[: names.index(chapter_steps[0])]
+        if bad := [name for name in self.editor.context_steps if name not in before_chapters]:
+            raise ValueError(
+                f"editor.context_steps must name pipeline steps before the chapters, found {bad}"
+            )
         return self
 
     @property
@@ -206,10 +228,25 @@ def validate_workspace(
                     f"in {config.prompts_dir}"
                 )
                 continue
+            allowed = CHAPTER_PLACEHOLDERS if step.is_chapters else COMMON_PLACEHOLDERS
             errors.extend(
                 f"prompt {prompt_name!r}: {problem}"
-                for problem in validate_template(prompts[prompt_name], chapter=step.is_chapters)
+                for problem in validate_template(prompts[prompt_name], allowed)
             )
+    for prompt_name, allowed, purpose in (
+        (EDITOR_PROMPT, COMMON_PLACEHOLDERS, "the chapter editor's instructions"),
+        (REVISE_PROMPT, REVISE_PLACEHOLDERS, "sent with feedback in interactive runs"),
+    ):
+        if prompt_name not in prompts:
+            errors.append(
+                f"prompt file {prompt_name!r}.md ({purpose}) not found in {config.prompts_dir}"
+            )
+            continue
+        used_prompts.add(prompt_name)
+        errors.extend(
+            f"prompt {prompt_name!r}: {problem}"
+            for problem in validate_template(prompts[prompt_name], allowed)
+        )
     for genre_name, genre in genres.items():
         for prompt_name in genre.steps:
             if prompt_name not in used_prompts:

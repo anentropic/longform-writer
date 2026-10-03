@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
-    from longform_writer.domain import RunRecord, StepRecord
+    from longform_writer.domain import RunRecord, StepEdit, StepRecord
 
 _TITLE_MAX = 80
 
@@ -85,6 +85,50 @@ def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     return "\n\n".join(parts) + "\n"
 
 
+_SOURCE_LABELS = {"writer": "Writer", "editor": "Editor", "feedback": "Revision on feedback"}
+
+
+def revisions_markdown(steps: Sequence[StepRecord]) -> str:
+    """Each step that went through more than one version: drafts, edits and feedback."""
+    sections: list[str] = []
+    for record in steps:
+        if len(record.versions) < 2:
+            continue
+        parts = [f"## {record.step.label}"]
+        for v in record.versions:
+            tokens = f" · {v.input_tokens} in / {v.output_tokens} out" if v.input_tokens else ""
+            parts.append(f"### {v.version}. {_SOURCE_LABELS[v.source]}\n\n*{v.model_id}{tokens}*")
+            if v.feedback:
+                parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
+            if v.source == "editor":
+                parts.append(edits_markdown(v.edits) if v.edits else "*No edits.*")
+            parts.append(
+                f"<details><summary>Output</summary>\n\n{v.output}\n\n</details>"
+                if v.output is not None
+                else "*Revising…*"
+            )
+        sections.append("\n\n".join(parts))
+    if not sections:
+        return (
+            "*No revisions: a step gets more than one version when the editor or your "
+            "feedback changes it.*\n"
+        )
+    return "\n\n".join(sections) + "\n"
+
+
+def edits_markdown(edits: Sequence[StepEdit]) -> str:
+    return "\n".join(
+        f"{number}. {edit.reason}\n"
+        f"   - ~~{_flat(edit.find)}~~\n"
+        f"   - {_flat(edit.replace) or '*(cut)*'}"
+        for number, edit in enumerate(edits, 1)
+    )
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
 def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
     return {
         "run_id": run.id,
@@ -102,6 +146,14 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
         "background": run.background,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),
+        "mode": run.mode,
+        "editor": {
+            "model": run.editor.model_id,
+            "context_steps": run.editor.context_steps,
+            "recent_chapters": run.editor.recent_chapters,
+        }
+        if run.editor
+        else None,
         "steps": [
             {
                 "index": r.step.index,
@@ -116,8 +168,24 @@ def metadata(run: RunRecord, steps: Sequence[StepRecord]) -> dict[str, Any]:
                 "retry_reasons": r.notes,
                 "input_tokens": r.input_tokens,
                 "output_tokens": r.output_tokens,
+                "cache_read_tokens": r.cache_read_tokens,
                 "started_at": r.started_at.isoformat() if r.started_at else None,
                 "finished_at": r.finished_at.isoformat() if r.finished_at else None,
+                "versions": [
+                    {
+                        "version": v.version,
+                        "source": v.source,
+                        "model": v.model_id,
+                        "feedback": v.feedback,
+                        "edits": [asdict(edit) for edit in v.edits],
+                        "input_tokens": v.input_tokens,
+                        "output_tokens": v.output_tokens,
+                        "cache_read_tokens": v.cache_read_tokens,
+                        "created_at": v.created_at.isoformat(),
+                        "output": v.output,
+                    }
+                    for v in r.versions
+                ],
             }
             for r in steps
         ],

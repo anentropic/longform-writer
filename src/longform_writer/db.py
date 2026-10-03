@@ -9,22 +9,28 @@ from typing import TYPE_CHECKING, Any, cast
 
 from longform_writer.config import GenerationSettings
 from longform_writer.domain import (
+    EditorSettings,
     Finalise,
     NewRun,
     PlannedStep,
+    RunMode,
     RunRecord,
     RunStatus,
+    StepEdit,
     StepKind,
     StepRecord,
     StepSettings,
     StepStatus,
+    StepVersion,
+    Usage,
+    VersionSource,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -44,7 +50,9 @@ CREATE TABLE IF NOT EXISTS runs (
     teaser TEXT,
     background TEXT NOT NULL DEFAULT '',
     synopsis TEXT,
-    author_notes TEXT
+    author_notes TEXT,
+    mode TEXT NOT NULL DEFAULT 'one-shot',
+    editor_json TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -65,7 +73,25 @@ CREATE TABLE IF NOT EXISTS steps (
     started_at TEXT,
     finished_at TEXT,
     notes TEXT NOT NULL DEFAULT '[]',
+    cache_read_tokens INTEGER,
     PRIMARY KEY (run_id, step_index)
+);
+CREATE TABLE IF NOT EXISTS step_versions (
+    run_id TEXT NOT NULL,
+    step_index INTEGER NOT NULL,
+    version INTEGER NOT NULL,
+    source TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    feedback TEXT,
+    prompt TEXT,
+    output TEXT,
+    edits TEXT NOT NULL DEFAULT '[]',
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (run_id, step_index, version),
+    FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
@@ -81,6 +107,12 @@ _MIGRATIONS = {
         "ALTER TABLE runs ADD COLUMN synopsis TEXT",
         "ALTER TABLE runs ADD COLUMN author_notes TEXT",
     ],
+    # step_versions is new, so `_SCHEMA` creates it
+    5: [
+        "ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'one-shot'",
+        "ALTER TABLE runs ADD COLUMN editor_json TEXT",
+        "ALTER TABLE steps ADD COLUMN cache_read_tokens INTEGER",
+    ],
 }
 
 _RUN_SELECT = """
@@ -90,6 +122,8 @@ SELECT runs.*,
     (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total
 FROM runs
 """
+
+_NO_USAGE = Usage()
 
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
 
@@ -163,8 +197,9 @@ class Repository:
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, default_model, genre_name,
-                    genre_json, story_prompt, background, settings_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    genre_json, story_prompt, background, settings_json, mode, editor_json,
+                    status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -175,6 +210,8 @@ class Repository:
                     run.story_prompt,
                     run.background,
                     run.settings.model_dump_json(),
+                    run.mode,
+                    json.dumps(asdict(run.editor)) if run.editor else None,
                 ),
             )
             _insert_steps(conn, run.id, steps)
@@ -208,7 +245,14 @@ class Repository:
             rows = conn.execute(
                 "SELECT * FROM steps WHERE run_id = ? ORDER BY step_index", (run_id,)
             ).fetchall()
-        return [_step_from_row(row) for row in rows]
+            version_rows = conn.execute(
+                "SELECT * FROM step_versions WHERE run_id = ? ORDER BY step_index, version",
+                (run_id,),
+            ).fetchall()
+        versions: dict[int, list[StepVersion]] = {}
+        for row in version_rows:
+            versions.setdefault(row["step_index"], []).append(_version_from_row(row))
+        return [_step_from_row(row, versions.get(row["step_index"], [])) for row in rows]
 
     def set_status(self, run_id: str, status: RunStatus, *, error: str | None = None) -> None:
         now = _ts(_now())
@@ -239,34 +283,109 @@ class Repository:
         step_index: int,
         *,
         note: str,
-        input_tokens: int = 0,
-        output_tokens: int = 0,
+        usage: Usage = _NO_USAGE,
+        count_attempt: bool = True,
     ) -> None:
-        """Count a failed attempt, its token usage, and why it failed."""
+        """
+        Record why an attempt failed and add its token usage to the step.
+
+        `count_attempt=False` for the editor's and revisions' attempts: `attempts` counts the
+        writer's.
+        """
         now = _ts(_now())
         with self._connect() as conn:
+            _add_usage(conn, run_id, step_index, usage)
             conn.execute(
-                """UPDATE steps SET attempts = attempts + 1,
-                    input_tokens = COALESCE(input_tokens, 0) + ?,
-                    output_tokens = COALESCE(output_tokens, 0) + ?,
-                    notes = json_insert(notes, '$[#]', ?)
+                """UPDATE steps SET attempts = attempts + ?, notes = json_insert(notes, '$[#]', ?)
                 WHERE run_id = ? AND step_index = ?""",
-                (input_tokens, output_tokens, note, run_id, step_index),
+                (int(count_attempt), note, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
-    def complete_step(
+    def add_version(
         self,
         run_id: str,
         step_index: int,
         *,
+        source: VersionSource,
+        model_id: str,
         output: str,
-        input_tokens: int = 0,
-        output_tokens: int = 0,
-        finalise: Finalise | None = None,
+        usage: Usage = _NO_USAGE,
+        edits: Sequence[StepEdit] = (),
+    ) -> None:
+        """Save a writer or editor output; a writer's also counts as one of the attempts."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
+                    output, edits, input_tokens, output_tokens, cache_read_tokens, created_at)
+                VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
+                    WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    run_id,
+                    step_index,
+                    run_id,
+                    step_index,
+                    source,
+                    model_id,
+                    output,
+                    json.dumps([asdict(edit) for edit in edits]),
+                    *usage,
+                    now,
+                ),
+            )
+            _add_usage(conn, run_id, step_index, usage)
+            if source == "writer":
+                conn.execute(
+                    "UPDATE steps SET attempts = attempts + 1 WHERE run_id = ? AND step_index = ?",
+                    (run_id, step_index),
+                )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def add_feedback(
+        self, run_id: str, step_index: int, *, model_id: str, feedback: str, prompt: str
+    ) -> None:
+        """Queue a revision: a feedback version with no output until the model replies."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
+                    feedback, prompt, created_at)
+                VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
+                    WHERE run_id = ? AND step_index = ?), 'feedback', ?, ?, ?, ?)""",
+                (run_id, step_index, run_id, step_index, model_id, feedback, prompt, now),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def fill_version(
+        self, run_id: str, step_index: int, version: int, *, output: str, usage: Usage = _NO_USAGE
+    ) -> None:
+        """Save the revision a pending feedback version was waiting for."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
+                    cache_read_tokens = ?
+                WHERE run_id = ? AND step_index = ? AND version = ?""",
+                (output, *usage, run_id, step_index, version),
+            )
+            _add_usage(conn, run_id, step_index, usage)
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def set_step_status(self, run_id: str, step_index: int, status: StepStatus) -> None:
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE steps SET status = ? WHERE run_id = ? AND step_index = ?",
+                (status, run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def promote_step(
+        self, run_id: str, step_index: int, *, output: str, finalise: Finalise | None = None
     ) -> None:
         """
-        Save the successful attempt; counts and tokens add to any failed attempts.
+        Mark the step done with `output`, its latest version's.
 
         `finalise` is a title step's parsed reply, saved in the same transaction so a step
         can't end up `done` without it.
@@ -274,16 +393,21 @@ class Repository:
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
-                """UPDATE steps SET status = 'done', output = ?, attempts = attempts + 1,
-                    input_tokens = COALESCE(input_tokens, 0) + ?,
-                    output_tokens = COALESCE(output_tokens, 0) + ?,
+                """UPDATE steps SET status = 'done', output = ?,
                     started_at = COALESCE(started_at, ?), finished_at = ?
                 WHERE run_id = ? AND step_index = ?""",
-                (output, input_tokens, output_tokens, now, now, run_id, step_index),
+                (output, now, now, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
             if finalise is not None:
                 _save_finalise(conn, run_id, finalise)
+
+    def set_mode(self, run_id: str, mode: RunMode) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET mode = ?, updated_at = ? WHERE id = ?",
+                (mode, _ts(_now()), run_id),
+            )
 
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
         with self._connect() as conn:
@@ -304,6 +428,16 @@ class Repository:
                 (now, now),
             )
             return cursor.rowcount
+
+
+def _add_usage(conn: sqlite3.Connection, run_id: str, step_index: int, usage: Usage) -> None:
+    conn.execute(
+        """UPDATE steps SET input_tokens = COALESCE(input_tokens, 0) + ?,
+            output_tokens = COALESCE(output_tokens, 0) + ?,
+            cache_read_tokens = COALESCE(cache_read_tokens, 0) + ?
+        WHERE run_id = ? AND step_index = ?""",
+        (*usage, run_id, step_index),
+    )
 
 
 def _insert_steps(conn: sqlite3.Connection, run_id: str, steps: Sequence[PlannedStep]) -> None:
@@ -361,10 +495,44 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         teaser=row["teaser"],
         synopsis=row["synopsis"],
         author_notes=row["author_notes"],
+        mode=cast("RunMode", row["mode"]),
+        editor=_editor_from_json(row["editor_json"]),
     )
 
 
-def _step_from_row(row: sqlite3.Row) -> StepRecord:
+def _editor_from_json(value: str | None) -> EditorSettings | None:
+    if value is None:
+        return None
+    data = cast("dict[str, Any]", json.loads(value))
+    return EditorSettings(
+        model_id=data["model_id"],
+        instructions=data["instructions"],
+        context_steps=data["context_steps"],
+        recent_chapters=data["recent_chapters"],
+        settings=StepSettings(**data["settings"]),
+    )
+
+
+def _version_from_row(row: sqlite3.Row) -> StepVersion:
+    created_at = _parse_ts(row["created_at"])
+    assert created_at is not None
+    edits = cast("list[dict[str, str]]", json.loads(row["edits"]))
+    return StepVersion(
+        version=row["version"],
+        source=cast("VersionSource", row["source"]),
+        model_id=row["model_id"],
+        output=row["output"],
+        created_at=created_at,
+        feedback=row["feedback"],
+        prompt=row["prompt"],
+        edits=[StepEdit(**edit) for edit in edits],
+        input_tokens=row["input_tokens"],
+        output_tokens=row["output_tokens"],
+        cache_read_tokens=row["cache_read_tokens"],
+    )
+
+
+def _step_from_row(row: sqlite3.Row, versions: list[StepVersion]) -> StepRecord:
     settings = cast("dict[str, Any]", json.loads(row["settings_json"]))
     return StepRecord(
         step=PlannedStep(
@@ -386,4 +554,6 @@ def _step_from_row(row: sqlite3.Row) -> StepRecord:
         started_at=_parse_ts(row["started_at"]),
         finished_at=_parse_ts(row["finished_at"]),
         notes=cast("list[str]", json.loads(row["notes"])),
+        cache_read_tokens=row["cache_read_tokens"],
+        versions=versions,
     )

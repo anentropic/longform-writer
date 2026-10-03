@@ -6,19 +6,27 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
-from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart, models
+from pydantic_ai import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    UserPromptPart,
+    models,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.db import Repository
 from longform_writer.domain import NewRun
-from longform_writer.pipeline import plan_steps
+from longform_writer.pipeline import plan_editor, plan_steps
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from longform_writer.config import Workspace
-    from longform_writer.domain import PlannedStep
+    from longform_writer.domain import EditorSettings, PlannedStep, RunMode
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 models.ALLOW_MODEL_REQUESTS = False
@@ -53,6 +61,8 @@ MINIMAL_PROMPTS = {
     "chapter_first": "Write chapter 1.\n\n{genre_guidance}",
     "chapter": "Write chapter {chapter_number}.\n\n{genre_guidance}",
     "chapter_last": "Finish with chapter {chapter_number}.\n\n{genre_guidance}",
+    "editor": "Edit this {genre_name} chapter.",
+    "revise": "Revise it: {feedback}",
 }
 
 MINIMAL_GENRES = """\
@@ -105,7 +115,14 @@ def make_steps(
     )
 
 
-def create_run(repo: Repository, workspace: Workspace, run_id: str = "run1") -> str:
+def create_run(
+    repo: Repository,
+    workspace: Workspace,
+    run_id: str = "run1",
+    *,
+    mode: RunMode = "one-shot",
+    editor: EditorSettings | None = None,
+) -> str:
     steps = make_steps(workspace)
     repo.create_run(
         NewRun(
@@ -115,10 +132,22 @@ def create_run(repo: Repository, workspace: Workspace, run_id: str = "run1") -> 
             genre_guidance=workspace.genres["Noir"].steps,
             story_prompt="A detective who is also the victim.",
             settings=workspace.config.generation,
+            mode=mode,
+            editor=editor,
         ),
         steps,
     )
     return run_id
+
+
+def make_editor(workspace: Workspace, model_id: str = "ed/model") -> EditorSettings:
+    return plan_editor(
+        workspace,
+        model_id=model_id,
+        genre_name="Noir",
+        story_prompt="A detective who is also the victim.",
+        settings=workspace.config.generation,
+    )
 
 
 def finish_run(repo: Repository, run_id: str = "run1") -> None:
@@ -127,7 +156,7 @@ def finish_run(repo: Repository, run_id: str = "run1") -> None:
         if record.status == "done":
             continue
         output = "Title: Old\nTeaser: Old." if record.step.kind == "title" else "Done."
-        repo.complete_step(run_id, record.step.index, output=output)
+        repo.promote_step(run_id, record.step.index, output=output)
     repo.set_status(run_id, "completed")
 
 
@@ -170,19 +199,44 @@ def repo(tmp_path: Path) -> Repository:
     return Repository(tmp_path / "data" / "test.db")
 
 
+type Edits = list[dict[str, str]]
+
+
 @dataclass
 class FakeLLM:
-    """Model factory producing FunctionModels that record every call."""
+    """
+    Model factory producing FunctionModels that record every call.
+
+    Writer calls get `reply(model_id, prompt)`; editor calls (which have an output tool) get
+    `edits(editor_message)` as the editor's structured reply.
+    """
 
     calls: list[tuple[str, list[ModelMessage]]] = field(default_factory=list)
     reply: Callable[[str, str], str] = lambda model_id, prompt: f"[{model_id}] {prompt}"
+    edits: Callable[[str], Edits] = lambda _message: []
+    editor_calls: list[tuple[str, list[ModelMessage]]] = field(default_factory=list)
 
     def __call__(self, model_id: str) -> FunctionModel:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if info.output_tools:
+                self.editor_calls.append((model_id, messages))
+                args = {"edits": self.edits(user_prompts(messages)[-1])}
+                return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, args)])
             self.calls.append((model_id, messages))
             return ModelResponse(parts=[TextPart(self.reply(model_id, last_prompt(messages)))])
 
         return FunctionModel(respond, model_name=model_id)
+
+
+def user_prompts(messages: list[ModelMessage]) -> list[str]:
+    """Every user prompt in a conversation, in order."""
+    return [
+        part.content
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart) and isinstance(part.content, str)
+    ]
 
 
 def last_prompt(messages: list[ModelMessage]) -> str:

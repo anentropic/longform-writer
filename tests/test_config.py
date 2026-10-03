@@ -216,3 +216,39 @@ def test_escaped_guidance_slot_is_not_a_slot(tmp_path: Path):
     genres = "Noir:\n  steps:\n    plan: Be bleak.\n"
     with pytest.raises(ConfigError, match=r"no \{genre_guidance\} slot"):
         load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
+
+
+class TestEditorAndRevise:
+    def test_shipped_editor_sees_the_final_plan_and_characters(self):
+        editor = load_workspace(REPO_ROOT / "config.yaml").config.editor
+        assert (editor.context_steps, editor.recent_chapters) == (["final_plan", "characters"], 2)
+
+    @pytest.mark.parametrize("step", ["chapters", "epilogue"])
+    def test_context_steps_must_come_before_the_chapters(self, tmp_path: Path, step: str):
+        config = MINIMAL_CONFIG + f"editor:\n  context_steps: [plan, {step}]\n"
+        with pytest.raises(ConfigError, match=rf"before the chapters, found \['{step}'\]"):
+            load_workspace(write_workspace(tmp_path, config=config))
+
+    @pytest.mark.parametrize("name", ["editor", "revise"])
+    def test_prompt_file_is_required(self, tmp_path: Path, name: str):
+        prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != name}
+        with pytest.raises(ConfigError, match=rf"prompt file '{name}'.md \(.*\) not found"):
+            load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+    @pytest.mark.parametrize(
+        ("name", "template", "bad"),
+        [
+            ("editor", "Edit chapter {chapter_number}.", "chapter_number"),
+            ("revise", "Revise for {story_prompt}: {feedback}", "story_prompt"),
+        ],
+    )
+    def test_placeholders_are_checked(self, tmp_path: Path, name: str, template: str, bad: str):
+        prompts = {**MINIMAL_PROMPTS, name: template}
+        with pytest.raises(ConfigError, match=rf"prompt '{name}': unknown placeholder \{{{bad}\}}"):
+            load_workspace(write_workspace(tmp_path, prompts=prompts))
+
+    def test_genres_can_guide_the_editor(self, tmp_path: Path):
+        prompts = {**MINIMAL_PROMPTS, "editor": "Edit it.\n\n{genre_guidance}"}
+        genres = "Noir:\n  steps:\n    editor: Keep the slang.\n"
+        workspace = load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
+        assert workspace.genres["Noir"].steps == {"editor": "Keep the slang."}

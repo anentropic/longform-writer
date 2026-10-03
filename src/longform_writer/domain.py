@@ -1,18 +1,31 @@
 """Records shared by the pipeline, persistence, export and UI layers."""
 
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 if TYPE_CHECKING:
     from datetime import datetime
 
     from longform_writer.config import GenerationSettings
 
-type RunStatus = Literal["pending", "running", "completed", "failed", "cancelled", "interrupted"]
+type RunStatus = Literal[
+    "pending", "running", "awaiting_review", "completed", "failed", "cancelled", "interrupted"
+]
+type RunMode = Literal["one-shot", "interactive"]
 type StepKind = Literal["prompt", "chapter", "title"]
-type StepStatus = Literal["pending", "done"]
+# review: generated, waiting for the user to give feedback or accept it (interactive runs)
+type StepStatus = Literal["pending", "review", "done"]
+type VersionSource = Literal["writer", "editor", "feedback"]
 
 ACTIVE_STATUSES: frozenset[RunStatus] = frozenset({"pending", "running"})
+
+
+class Usage(NamedTuple):
+    """Token usage of one or more model calls."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0  # the part of input_tokens served from the provider's cache
 
 
 @dataclass(frozen=True)
@@ -40,6 +53,48 @@ class PlannedStep:
 
 
 @dataclass(frozen=True)
+class EditorSettings:
+    """The chapter editor's model, instructions and context, snapshotted at run creation."""
+
+    model_id: str
+    instructions: str
+    # pipeline steps whose outputs the editor sees, and how many earlier chapters
+    context_steps: list[str]
+    recent_chapters: int
+    settings: StepSettings
+
+
+@dataclass(frozen=True)
+class StepEdit:
+    """One targeted edit by the editor: `find` (verbatim, unique) becomes `replace`."""
+
+    find: str
+    replace: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class StepVersion:
+    """
+    One output a step went through: the writer's, the editor's, or a revision on feedback.
+
+    The step's promoted output is its latest version's.
+    """
+
+    version: int
+    source: VersionSource
+    model_id: str
+    output: str | None  # None while a feedback revision is pending
+    created_at: datetime
+    feedback: str | None = None  # the user's message (feedback versions)
+    prompt: str | None = None  # the rendered revise prompt sent for it (feedback versions)
+    edits: list[StepEdit] = field(default_factory=list[StepEdit])
+    input_tokens: int | None = None
+    output_tokens: int | None = None
+    cache_read_tokens: int | None = None
+
+
+@dataclass(frozen=True)
 class StepRecord:
     step: PlannedStep
     status: StepStatus
@@ -51,6 +106,15 @@ class StepRecord:
     finished_at: datetime | None
     # why each failed attempt failed, oldest first
     notes: list[str] = field(default_factory=list[str])
+    cache_read_tokens: int | None = None
+    versions: list[StepVersion] = field(default_factory=list[StepVersion])
+
+    @property
+    def pending_feedback(self) -> StepVersion | None:
+        """The feedback version still waiting for its revision, if any."""
+        if self.versions and self.versions[-1].output is None:
+            return self.versions[-1]
+        return None
 
 
 @dataclass(frozen=True)
@@ -72,6 +136,8 @@ class NewRun:
     story_prompt: str
     settings: GenerationSettings
     background: str = ""
+    mode: RunMode = "one-shot"
+    editor: EditorSettings | None = None
 
 
 @dataclass(frozen=True)
@@ -91,6 +157,8 @@ class RunRecord:
     steps_done: int
     steps_total: int
     background: str = ""
+    mode: RunMode = "one-shot"
+    editor: EditorSettings | None = None  # None: chapters aren't edited
     # written by the pipeline's `type: title` step, if it has one
     title: str | None = None
     teaser: str | None = None
