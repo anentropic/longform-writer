@@ -6,7 +6,9 @@ from typing import TYPE_CHECKING, Any, cast
 import gradio as gr
 import pytest
 
+from longform_writer.domain import NewRun
 from longform_writer.jobs import JobManager
+from longform_writer.pipeline import plan_steps
 from longform_writer.ui import build_app
 
 from .conftest import FakeLLM, create_run
@@ -52,7 +54,7 @@ def test_render_completed_run_shows_story_and_downloads(
      story, planning, steps) = render("run1")  # fmt: skip
 
     assert fingerprint and ids == ["run1"]
-    assert table["data"][0][1] == "✅ completed"
+    assert table["data"][0][:3] == ["↩ Reuse", table["data"][0][1], "✅ completed"]
     assert "**completed** · 5/5 steps" in header
     assert story.count("## Chapter") == 3
     assert "## Plan" in planning
@@ -101,3 +103,77 @@ def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs
     assert "Working on: *Brainstorm* (run/model) · attempt 2 · started" in header
     assert "⚠️ Last retry: attempt 1: no text: max_tokens used up" in header
     assert steps["data"][0][-1] == "attempt 1: no text: max_tokens used up"
+
+
+def test_story_prompt_prefilled_with_genre_example(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    prompt_box = next(
+        b for b in app.blocks.values() if isinstance(b, gr.Textbox) and b.label == "Story prompt"
+    )
+    assert prompt_box.value == "A detective who is also the victim."  # first genre (Noir)
+
+    change_genre = handler(app, "change_genre")
+    # untouched example or empty field: swapped for the new genre's example ("" for Plain)
+    assert change_genre("Plain", "A detective who is also the victim.")[1] == ""
+    assert change_genre("Noir", "")[1] == "A detective who is also the victim."
+    # a prompt the user wrote is left alone
+    assert change_genre("Plain", "My own idea.")[1] == gr.update()
+
+
+def select(row: int, col: int) -> gr.SelectData:
+    return gr.SelectData(target=None, data={"index": [row, col], "value": "", "selected": True})
+
+
+def test_reuse_cell_copies_run_parameters_to_new_story_form(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    settings = workspace.config.generation.model_copy(update={"n_chapters": 4, "temperature": 1.1})
+    steps = plan_steps(
+        workspace,
+        genre_name="Noir",
+        story_prompt="My own premise.",
+        default_model="run/model",
+        settings=settings,
+        model_overrides={"brainstorm": "ui/override", "chapters": "ui/chapters"},
+    )
+    repo.create_run(
+        NewRun(
+            id="run1",
+            default_model="run/model",
+            genre_name="Noir",
+            genre_guidance=workspace.genres["Noir"].steps,
+            story_prompt="My own premise.",
+            settings=settings,
+        ),
+        steps,
+    )
+    select_in_table = handler(build_app(workspace, repo, jobs), "select_in_table")
+
+    selected, tabs, model, genre, _preview, prompt, n_chapters, _words, temp, *rest = (
+        select_in_table(["run1"], select(0, 0))
+    )
+    _min_p, _max_tokens, *step_models = rest
+    assert selected == gr.update()  # reusing doesn't change the Library selection
+    assert tabs.selected == "new"
+    assert (model, genre, prompt, n_chapters, temp) == (
+        "run/model",
+        "Noir",
+        "My own premise.",
+        4,
+        1.1,
+    )
+    # brainstorm, plan, chapters: plan used its config default, so it shows "(default)"
+    assert step_models == ["ui/override", "(default)", "ui/chapters"]
+
+
+def test_clicking_other_cells_selects_the_run(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    create_run(repo, workspace)
+    select_in_table = handler(build_app(workspace, repo, jobs), "select_in_table")
+    selected, tabs, *form = select_in_table(["run1"], select(0, 2))
+    assert selected == "run1"
+    assert tabs == gr.update()
+    assert all(value == gr.update() for value in form)

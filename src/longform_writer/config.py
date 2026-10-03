@@ -7,7 +7,7 @@ from typing import Any, Literal, Self, cast
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from longform_writer.genres import load_genres
+from longform_writer.genres import Genre, load_genres
 from longform_writer.prompts import GUIDANCE_SLOT, load_prompts, validate_template
 
 
@@ -144,7 +144,7 @@ class Workspace:
 
     config: AppConfig
     prompts: dict[str, str]
-    genres: dict[str, dict[str, str]]
+    genres: dict[str, Genre]
 
 
 def load_config(path: Path) -> AppConfig:
@@ -172,7 +172,7 @@ def load_workspace(config_path: Path) -> Workspace:
 
 
 def validate_workspace(
-    config: AppConfig, prompts: dict[str, str], genres: dict[str, dict[str, str]]
+    config: AppConfig, prompts: dict[str, str], genres: dict[str, Genre]
 ) -> None:
     """Cross-check the pipeline, prompt templates and genre guidance; raise on any problem."""
     errors: list[str] = []
@@ -190,8 +190,8 @@ def validate_workspace(
                 f"prompt {prompt_name!r}: {problem}"
                 for problem in validate_template(prompts[prompt_name], chapter=step.is_chapters)
             )
-    for genre_name, guidance in genres.items():
-        for prompt_name in guidance:
+    for genre_name, genre in genres.items():
+        for prompt_name in genre.steps:
             if prompt_name not in used_prompts:
                 errors.append(
                     f"genre {genre_name!r}: guidance for {prompt_name!r}, which is not a prompt "

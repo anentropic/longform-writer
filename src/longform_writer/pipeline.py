@@ -61,7 +61,7 @@ def plan_steps(
     Model priority per step: run override (keyed by step name) > step config > run default.
     """
     config = workspace.config
-    guidance = workspace.genres[genre_name]
+    guidance = workspace.genres[genre_name].steps
     overrides = model_overrides or {}
     common = {
         "story_prompt": story_prompt.strip(),

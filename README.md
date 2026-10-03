@@ -28,7 +28,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Optionally override the model for individual steps.
   - Pick a genre and enter your story prompt.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
-- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`.
+- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, prompt, settings and per-step models back into the New story form, where you can edit them and generate again.
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Resume** it. Resuming continues from the first unfinished step.
 
@@ -106,15 +106,22 @@ Unknown placeholders and missing prompt files are reported at startup.
 
 ### Genres (`genres.yaml`)
 
-Genres are keyed by name. Each genre maps prompt names to guidance text, which is injected into that prompt's `{genre_guidance}` slot. Every field is optional, so guidance can target any stage, including individual chapter prompts and prompts you add yourself:
+Genres are keyed by name. Everything inside a genre is optional:
+
+- `example` is an example story prompt. It pre-fills the story prompt field when you choose the genre. Switching genre swaps in the new example, unless you've written your own prompt.
+- `steps` maps prompt names to guidance text, which is injected into that prompt's `{genre_guidance}` slot. Guidance can target any stage, including individual chapter prompts and prompts you add yourself.
 
 ```yaml
 Space Western:
-  brainstorm: |
-    Frontier justice among dust-blown colonies...
-  critique: Avoid cowboy-in-space pastiche...
-  chapter_last: Endings in this genre are earned and rarely clean...
+  example: Captain, something's... moving in that crate we picked up.
+  steps:
+    brainstorm: |
+      Frontier justice among dust-blown colonies...
+    critique: Avoid cowboy-in-space pastiche...
+    chapter_last: Endings in this genre are earned and rarely clean...
 ```
+
+The shipped examples are the EQ-Bench longform writing prompts.
 
 ## Development
 

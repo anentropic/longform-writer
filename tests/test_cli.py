@@ -46,4 +46,5 @@ def test_launches_app_with_api_key_from_dotenv(tmp_path: Path, monkeypatch: pyte
     assert launched["server_name"] == "127.0.0.1"
     assert launched["server_port"] == 9999
     assert launched["allowed_paths"] == [str(tmp_path / "data" / "exports")]
+    assert "#story-view" in launched["css"]
     assert (tmp_path / "data" / "longform.db").exists()

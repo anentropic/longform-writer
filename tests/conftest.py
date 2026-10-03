@@ -57,8 +57,10 @@ MINIMAL_PROMPTS = {
 
 MINIMAL_GENRES = """\
 Noir:
-  brainstorm: Rain and regret.
-  chapter_last: End badly.
+  example: A detective who is also the victim.
+  steps:
+    brainstorm: Rain and regret.
+    chapter_last: End badly.
 Plain:
 """
 
@@ -107,7 +109,7 @@ def create_run(repo: Repository, workspace: Workspace, run_id: str = "run1") -> 
             id=run_id,
             default_model="run/model",
             genre_name="Noir",
-            genre_guidance=workspace.genres["Noir"],
+            genre_guidance=workspace.genres["Noir"].steps,
             story_prompt="A detective who is also the victim.",
             settings=workspace.config.generation,
         ),

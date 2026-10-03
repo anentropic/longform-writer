@@ -1,101 +1,73 @@
-# Genre catalogue: genre name -> prompt name -> guidance text.
+# Genre catalogue.
 #
-# Every field is optional. A field's text is injected into the matching prompt file's
-# {genre_guidance} slot, so guidance can target any stage of the pipeline:
+# <genre name>:
+#   example: <example story prompt; pre-fills the UI's story prompt field>
+#   steps:
+#     <prompt name>: <guidance injected into that prompt's {genre_guidance} slot>
+#
+# Everything is optional. Step guidance can target any prompt the pipeline uses:
 #   brainstorm, plan, critique, final_plan, characters, chapter_first, chapter, chapter_last
 #   (plus the names of any prompts you add).
+#
+# Examples are the EQ-Bench longform writing prompts.
 
 Mythology-Inspired:
-  brainstorm: |
-    A story that draws on a real mythological tradition (Greek, Norse, Yoruba, Hindu,
-    Mesopotamian, Celtic, or another) and brings it into contact with a different setting,
-    era or register. Gods, spirits and heroes should keep their mythic logic: bargains are
-    binding, names have power, hospitality is sacred, hubris is punished. The pleasure is
-    in the collision between that logic and the world it lands in.
-  critique: |
-    Avoid the encyclopaedic info-dump of who's who in the pantheon, and avoid making the
-    gods simply quirky humans with superpowers. Mythic figures should feel old, strange and
-    a little dangerous even when they're funny.
+  example: Gods wore sneakers.
 
 Sci-Fi First Contact:
-  brainstorm: |
-    Humanity meets something genuinely non-human. The interest is in the gap in
-    understanding: biology, perception, language and intent that don't map onto ours.
-    Ground it in specific human vantage points (a scientist, a fisherman, a translator, a
-    child) rather than the view from the war room.
-  critique: |
-    Watch for aliens that are humans in costume, tidy universal-translator solutions, and
-    the reflexive "humanity's best qualities save the day" ending. Ambiguity about what the
-    other wants is a feature, not a problem to resolve.
+  example: >-
+    A month ago the megastructures arrived. First, the fish started dying. Then they spoke.
 
 Darkly Comic British YA:
-  brainstorm: |
-    Teen protagonists in a recognisably British setting (estate, sixth-form, seaside town,
-    commuter village) facing something genuinely dark, told with dry, deadpan, often
-    self-deprecating humour. The comedy comes from voice and from characters
-    underreacting or overreacting in specifically teenage ways; the darkness should land.
-  characters: |
-    Give them authentic British teen voices: specific slang, class markers, group-chat
-    rhythms, without becoming a parody. Adults are mostly absent, useless or part of the
-    problem.
+  example: "The text came just after midnight: 🩸🩸🩸"
 
 Space Western:
-  brainstorm: |
-    Frontier justice among dust-blown colonies at the edge of settled space. Western
-    archetypes (the drifter, the homesteader, the company man, the lawman out of his depth)
-    transposed to a hard, sparse future where help is weeks away and the landscape is the
-    real antagonist. Lean, laconic prose; moral ambiguity; violence that costs something.
-  critique: |
-    Avoid cowboy-in-space pastiche (spurs, saloons, "pardner") and gee-whiz technology.
-    The tech should be worn, repaired, and taken for granted.
-  chapter_last: |
-    Endings in this genre are earned and rarely clean: someone rides out, someone stays,
-    and the frontier stays the frontier.
+  example: Captain, something's... moving in that crate we picked up.
 
 Possession Horror:
-  brainstorm: |
-    Something gets inside someone. The horror is intimate: the slow wrongness noticed by
-    those closest to the possessed, the erosion of trust, the question of how much of the
-    person is still there. Draw on dread and ambiguity more than spectacle.
-  critique: |
-    Avoid the stock exorcism playbook (priest, Latin, levitating bed) unless subverted, and
-    avoid explaining the entity too fully. What is left unseen is scarier.
-  chapter: |
-    Escalate through small, specific wrongnesses — a habit gone, a word mispronounced,
-    a pet that won't enter a room — before anything overt.
+  example: I caught her staring at me again. She thought I'd been sleeping.
 
 Pulp Revenge Tale:
-  brainstorm: |
-    A wronged protagonist, a list of names, and a straight line through them. Fast,
-    punchy, propulsive; vivid villains; set pieces that escalate. Pulp energy, but the
-    revenge should cost the avenger something real.
-  chapter: |
-    Keep chapters lean and kinetic. End each one on momentum or a hook.
+  example: They fucked with the wrong babysitter.
 
-Queer Neo-Noir Romance:
-  brainstorm: |
-    A romance between queer characters woven through a noir plot: rain-slick city, moral
-    compromise, a crime that implicates everyone, desire as both refuge and risk. The
-    romance and the mystery should be braided, each raising the stakes of the other.
-  critique: |
-    Avoid tragic-queer tropes and avoid making the queerness the only interesting thing
-    about the characters. Noir cynicism shouldn't flatten the tenderness.
+Fantasy Erotica:
+  example: >-
+    Just three days out from Irongate. The red headed tiefling strung up in the back was
+    going to fetch a king's ransom -- that is, if she didn't talk him into an early grave
+    first.
+  steps:
+    brainstorm: |
+      Erotica is not just a story where sex happens. It must work on a conventional level
+      (plot, character, prose etc) but also fulfilling the promise of the genre - the conventional
+      writing craft is deployed in service of creating an erotic mood which repeatedly intensifies
+      as the story proceeds.
+      The conventional plot layer is a long through arc. The 'erotic arc' runs parallel to this
+      on a shorter cadence with a 'rising sawtooth' structure, each peak ratchets up the erotic
+      intensity to a higher level, multiple climaxes.
+    critique: |
+      Sex doesn't just happen, each character's motivations within each scene must be well grounded.
+      Attraction and arousal proceed first on an emotional level, then the physical follows from
+      that, The conventional plot serves to drive the erotic arc. Longer stories > 4 chapters
+      should have multiple peaks.
 
 Cozy-Horror Post-Apocalyptic Survival:
-  brainstorm: |
-    After the end of the world, small domestic comforts persist: tea, a cat, a vegetable
-    patch, a found family. Underneath, something is deeply wrong. The tone balances genuine
-    warmth with creeping unease, and the cozy elements should matter to the horror rather
-    than just decorate it.
-  chapter_last: |
-    Don't resolve the horror fully. Leave the warmth and the wrongness both standing.
+  example: >-
+    When you're out of food, you get desperate. Who would have thought the spore mutants --
+    the things trying to kill us -- would be delicious?
+
+Victorian Romance:
+  example: One quickly learns the art of entering a manor through the upper windows.
+
+Romance:
+  example: |-
+    Love in the Limelight. Write a short story set in Wales.
+
+    A famous (fictional) actor ducks into a small-town bookstore to escape paparazzi. The story takes us through the characters meeting in this odd circumstance. Over the course of the first scene, the actor and the bookstore owner have a conversation charged by an undercurrent of unspoken chemistry. Write the actor as somewhat of a rogue with a fragile ego, which needs to be fed by having everyone like him. He is thoroughly charming, but the bookstore owner seems (at least superficially) immune to this; which paradoxically provokes a genuine attraction and derails the charm offensive. The bookstore owner, despite the superficial rebuffs of the actor's charm, is inwardly more than a little charmed and flustered despite themselves. Write primarily in dialogue, in the distinct voices of each character. The story will progress beyond this synopsis, and it's up to you where it goes.
 
 Classic Sci-Fi:
-  brainstorm: |
-    Golden-age science fiction in the mode of Asimov, Clarke or Le Guin: big ideas
-    explored through clear, unfussy prose; plots driven by problems, puzzles and
-    consequences; competent characters reasoning their way through. The central
-    speculative idea should be rigorously followed through.
-  critique: |
-    Avoid modern grimdark cynicism and pastiche. Let the idea do the work, and let the
-    resolution turn on reasoning rather than luck or force.
+  example: |-
+    Author style: Asimov
+
+    The Azra Gambit
+
+    Colonial mars is being mined by corporations who take leases on indentured labourers. The thing they are mining is Azra, a recently discovered exotic metal which accelerates radioactive decay to such a rate that it is greatly sought after for interstellar drives and weapons alike. This has created both a gold rush and an arms race as various interests vie for control and endeavour to unlock Azra's secrets. The story follows Arthur Neegan, a first generation settler and mining engineer. Upon discovering that his unassuming plot sits atop an immense Azra vein, he is subjected to a flurry of interest and scrutiny. Begin the story as an armed retinue descends on Arthur's home and politely but forcefully invites him to a meeting with some unknown party off-world. The insignia look like that of the Antares diplomatic corp -- diplomatic in name only. Arthur finds himself in the centre of a political tug of war. Arthur meets with this unknown party, who makes an offer. This early scene should be primarily dialogue, interspersed with vivid description & scene setting. It should sow hints of the larger intrigue, stakes & dangers. Include Asimov's trademark big-and-small-picture world building and retrofuturistic classic scifi vibe. The first chapter begins with Arthur aboard the transfer vessel, wondering just what he's gotten involved in. The remainder of the story is open to your choices & direction.

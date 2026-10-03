@@ -19,7 +19,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     run = repo.get_run("run1")
     assert run is not None
     assert (run.status, run.genre_name, run.default_model) == ("pending", "Noir", "run/model")
-    assert run.genre_guidance == workspace.genres["Noir"]
+    assert run.genre_guidance == workspace.genres["Noir"].steps
     assert run.settings == workspace.config.generation
     assert (run.steps_done, run.steps_total) == (0, 5)
 
