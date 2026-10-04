@@ -936,3 +936,162 @@ class TestPastRounds:
             assert view_round("run1", None)[0] == ""  # nothing picked
         finally:
             jobs.shutdown()
+
+
+CHAPTER_1 = "[run/model] Write chapter 1."
+
+
+def edit_tab(values: list[Any]) -> dict[str, Any]:
+    """The Edit tab's parts of a render, in `view_outputs` order."""
+    note, step, save = values[26:29]
+    return {
+        "note": note,
+        "choices": step["choices"],
+        "save": save,
+        "header": values[4],
+        "revisions": values[15],
+        "story": values[-4],
+        "steps": values[-1],
+    }
+
+
+def loaded_edit(values: list[Any]) -> dict[str, Any]:
+    """`load_edit`'s outputs by name."""
+    text, fields, title, teaser, synopsis, notes, loaded = values
+    return {
+        "text": text,
+        "fields": fields,
+        "finalise": (title, teaser, synopsis, notes),
+        "loaded": loaded,
+    }
+
+
+class TestEdit:
+    def finished_app(self, repo: Repository, workspace: Workspace, jobs: JobManager) -> gr.Blocks:
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        return build_app(workspace, repo, jobs)
+
+    def test_edit_a_chapter_of_a_finished_story(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        app = self.finished_app(repo, workspace, jobs)
+        view = edit_tab(handler(app, "force_render")("run1"))
+        assert view["save"].interactive
+        assert view["choices"] == [
+            ("Brainstorm", 1),
+            ("Plan", 2),
+            ("Chapter 1", 3),
+            ("Chapter 2", 4),
+            ("Chapter 3", 5),
+        ]
+
+        shown = loaded_edit(handler(app, "load_edit")("run1", 3))
+        assert (shown["text"].value, shown["text"].visible) == (CHAPTER_1, True)
+        assert not shown["fields"].visible
+        loaded = shown["loaded"]
+        assert loaded == {"index": 3, "text": CHAPTER_1, "fields": False}
+
+        save = handler(app, "save_edit")
+        with pytest.raises(gr.Error, match="The text is empty"):
+            save("run1", loaded, "  ", "", "", "", "")
+        assert save("run1", loaded, CHAPTER_1, "", "", "", "") == loaded  # no changes
+        assert len(repo.get_steps("run1")[2].versions) == 1
+
+        saved = save("run1", loaded, " My own chapter one. ", "", "", "", "")
+        assert saved == {**loaded, "text": "My own chapter one."}
+        chapter1 = repo.get_steps("run1")[2]
+        assert chapter1.output == "My own chapter one."
+        assert [(v.source, v.model_id) for v in chapter1.versions] == [
+            ("writer", "run/model"),
+            ("manual", "you"),
+        ]
+        view = edit_tab(handler(app, "force_render")("run1"))
+        assert "My own chapter one." in view["story"]
+        assert "### 2. Edited by you" in view["revisions"]
+        assert view["steps"]["data"][2][-2] == "writer → your edit"
+
+    def test_a_stale_edit_is_refused(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        app = self.finished_app(repo, workspace, jobs)
+        loaded = loaded_edit(handler(app, "load_edit")("run1", 3))["loaded"]
+        repo.edit_step("run1", 3, output="Changed elsewhere.")  # e.g. edits applied meanwhile
+        with pytest.raises(gr.Error, match="Chapter 1 has changed since you opened it"):
+            handler(app, "save_edit")("run1", loaded, "Mine.", "", "", "", "")
+        assert repo.get_steps("run1")[2].output == "Changed elsewhere."
+
+    def test_not_while_running(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+        create_run(repo, workspace)
+        repo.promote_step("run1", 1, output="Ideas.")
+        repo.set_status("run1", "running")
+        app = build_app(workspace, repo, jobs)
+        view = edit_tab(handler(app, "force_render")("run1"))
+        assert not view["save"].interactive
+        assert "once nothing is running" in view["note"]
+        assert view["choices"] == [("Brainstorm", 1)]  # only steps with text
+        loaded = loaded_edit(handler(app, "load_edit")("run1", 1))["loaded"]
+        with pytest.raises(gr.Error, match="once nothing is running"):
+            handler(app, "save_edit")("run1", loaded, "Mine.", "", "", "", "")
+
+    def test_title_and_summary_fields(self, repo: Repository, title_workspace: Workspace):
+        jobs = JobManager(repo, title_llm(), max_concurrent=1)
+        try:
+            app = self.finished_app(repo, title_workspace, jobs)
+            assert edit_tab(handler(app, "force_render")("run1"))["choices"][-1] == (
+                "Title & summary",
+                6,
+            )
+            shown = loaded_edit(handler(app, "load_edit")("run1", 6))
+            assert not shown["text"].visible and shown["fields"].visible
+            title, teaser, synopsis, notes = shown["finalise"]
+            assert (title, teaser) == ("The Last Witness", "She solved every case but her own.")
+            loaded = shown["loaded"]
+            assert loaded["fields"]
+
+            save = handler(app, "save_edit")
+            with pytest.raises(gr.Error, match="The teaser is 281 characters"):
+                save("run1", loaded, "", title, "x" * 281, synopsis, notes)
+            with pytest.raises(gr.Error, match="Fill in the title"):
+                save("run1", loaded, "", " ", teaser, synopsis, notes)
+            with pytest.raises(gr.Error, match="starts like the next section"):
+                save("run1", loaded, "", title, teaser, "Then.\nAuthor's notes: oops", notes)
+            assert save("run1", loaded, "", title, teaser, synopsis, notes) == loaded
+
+            save("run1", loaded, "", " The  First Witness ", teaser, synopsis, notes)
+            run = repo.get_run("run1")
+            assert run is not None
+            assert (run.title, run.teaser) == ("The First Witness", teaser)
+            assert "The First Witness" in edit_tab(handler(app, "force_render")("run1"))["header"]
+            # saved as a Finalise reply, which loads back into the fields
+            again = loaded_edit(handler(app, "load_edit")("run1", 6))
+            assert again["finalise"] == ("The First Witness", teaser, synopsis, notes)
+        finally:
+            jobs.shutdown()
+
+    def test_edit_the_step_in_review_then_accept_it(self, repo: Repository, workspace: Workspace):
+        llm = FakeLLM()
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive")
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            loaded = loaded_edit(handler(app, "load_edit")("run1", 1))["loaded"]
+            handler(app, "save_edit")("run1", loaded, "My ideas.", "", "", "", "")
+
+            brainstorm = repo.get_steps("run1")[0]
+            assert (brainstorm.status, brainstorm.output) == ("review", None)  # Accept promotes
+            assert review_view(app)["chat"][-1] == {
+                "role": "assistant",
+                "content": "My ideas.",
+                "metadata": {"title": "Your edit"},
+            }
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[0].output == "My ideas."
+            # the next step replayed the edited text
+            assert "My ideas." in str(llm.calls[-1])
+        finally:
+            jobs.shutdown()

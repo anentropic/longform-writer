@@ -359,6 +359,28 @@ def test_promote_step_saves_finalise_with_the_step(repo: Repository, workspace: 
     )
 
 
+def test_edit_step_saves_a_manual_version(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    # written before versions were recorded: its text is kept as the first version
+    repo.promote_step("run1", 1, output="Title: ...")
+    repo.edit_step("run1", 1, output="Title: mine", finalise=FINALISE)
+    step = repo.get_steps("run1")[0]
+    assert step.output == "Title: mine"
+    assert [(v.source, v.model_id, v.output) for v in step.versions] == [
+        ("writer", "run/model", "Title: ..."),
+        ("manual", "you", "Title: mine"),
+    ]
+    run = repo.get_run("run1")
+    assert run is not None and run.title == FINALISE.title
+
+    # a step in review keeps its output (none yet) until accepted
+    repo.add_version("run1", 2, source="writer", model_id="run/model", output="Plan.")
+    repo.set_step_status("run1", 2, "review")
+    repo.edit_step("run1", 2, output="My plan.", finalise=FINALISE)
+    plan = repo.get_steps("run1")[1]
+    assert (plan.status, plan.output, plan.versions[-1].output) == ("review", None, "My plan.")
+
+
 def test_versions_go_with_their_steps(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     for index in (4, 5):
