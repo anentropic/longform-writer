@@ -1035,6 +1035,48 @@ class TestEdit:
         with pytest.raises(gr.Error, match="once nothing is running"):
             handler(app, "save_edit")("run1", loaded, "Mine.", "", "", "", "")
 
+    def test_save_and_complete_dont_interleave(
+        self, repo: Repository, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+    ):
+        llm = FakeLLM()
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace)
+            repo.promote_step("run1", 1, output="Ideas.")
+            repo.set_status("run1", "failed")
+            app = build_app(workspace, repo, jobs)
+            loaded = loaded_edit(handler(app, "load_edit")("run1", 1))["loaded"]
+            # hold the save after its check, while Complete is clicked
+            checked, release = threading.Event(), threading.Event()
+            edit_step = repo.edit_step
+
+            def slow_edit_step(*args: Any, **kwargs: Any) -> None:
+                checked.set()
+                assert release.wait(timeout=10)
+                edit_step(*args, **kwargs)
+
+            monkeypatch.setattr(repo, "edit_step", slow_edit_step)
+            save = threading.Thread(
+                target=handler(app, "save_edit"),
+                args=("run1", loaded, "My ideas.", "", "", "", ""),
+            )
+            save.start()
+            assert checked.wait(timeout=10)
+            complete = threading.Thread(target=handler(app, "complete_run"), args=("run1",))
+            complete.start()
+            complete.join(timeout=0.2)  # without the lock, the run would start here
+            assert complete.is_alive()
+            release.set()
+            save.join(timeout=10)
+            complete.join(timeout=10)
+            jobs.wait("run1", timeout=10)
+
+            # the plan was written after the edit, replaying it
+            _, messages = llm.calls[0]
+            assert "My ideas." in str(messages)
+        finally:
+            jobs.shutdown()
+
     def test_title_and_summary_fields(self, repo: Repository, title_workspace: Workspace):
         jobs = JobManager(repo, title_llm(), max_concurrent=1)
         try:

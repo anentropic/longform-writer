@@ -728,6 +728,11 @@ class TestInteractive:
         ]
         assert replies(messages) == ["My ideas."]
 
+        # later steps recall only the feedback since the edit
+        await accept_current(repo, run_id, fake_llm)
+        _, messages = fake_llm.calls[-1]
+        assert f"{FEEDBACK_NOTE}\n\n- Shorter." in user_prompts(messages)
+
     async def test_switching_to_one_shot_finishes_the_run(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
     ):

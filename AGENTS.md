@@ -25,9 +25,10 @@ Private Python application (not a published library). Docs live in README.md onl
   done step's `rewrite` flag so it's written again in place (Redo Finalise), keeping its
   versions and the steps after it
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
-  output (and a title step's finalise) changes at once, a step in review's on Accept. A
-  feedback revision builds on the latest non-feedback version (`revision_history`), so on
-  a manual edit if there is one
+  output (and a title step's finalise) changes at once, a step in review's on Accept.
+  Feedback counts only since a step's latest non-feedback version (`_base_version`): a
+  revision builds on it (`revision_history`), and `build_history` recalls only the feedback
+  since, so a manual edit drops the feedback it replaced
 - `build_history` replays a revised step as its accepted output plus a feedback note
   (`FEEDBACK_NOTE`/`FEEDBACK_ACK`), not its drafts
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
