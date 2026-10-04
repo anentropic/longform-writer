@@ -1736,7 +1736,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
-        (run.title or "—") + (" (copy)" if run.copied_from else ""),
+        run.title or "—",
         run.genre_name,
         _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",

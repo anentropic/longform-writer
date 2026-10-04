@@ -10,11 +10,12 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import StepEdit
-from longform_writer.pipeline import generate_run
+from longform_writer.pipeline import generate_run, parse_finalise
 from longform_writer.revise import (
     REVISE_MAX_TOKENS,
     ChapterEdit,
     apply_decisions,
+    apply_to_copy,
     chat_history,
     edit_fit,
     editor_pass,
@@ -28,6 +29,7 @@ from longform_writer.revise import (
 
 from .conftest import (
     MINIMAL_CONFIG,
+    TITLE_REPLY,
     Edits,
     FakeLLM,
     Reply,
@@ -316,6 +318,37 @@ async def test_finalise_goes_stale_when_a_chapter_changes(
     repo.finish_round(run_id, number, status="ready")
     apply_decisions(repo, run_id, number, {1})
     assert finalise_is_stale(repo.get_steps(run_id))
+
+
+async def test_a_copy_is_titled_as_one(repo: Repository, title_workspace: Workspace):
+    run_id = await finished(repo, title_workspace, title_llm())
+    number = repo.start_round(run_id, "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits(run_id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
+    repo.finish_round(run_id, number, status="ready")
+    apply_to_copy(repo, run_id, number, {1}, "copy1")
+
+    copy, original = repo.get_run("copy1"), repo.get_run(run_id)
+    assert copy is not None and original is not None
+    assert (copy.title, original.title) == ("The Last Witness (copy)", "The Last Witness")
+    assert copy.teaser == original.teaser
+    # saved as the user's edit to Finalise, so the Edit tab shows it and renaming drops it
+    title = repo.get_steps("copy1")[-1]
+    assert title.versions[-1].source == "manual"
+    assert parse_finalise(title.output or "") == parse_finalise(
+        TITLE_REPLY.replace("The Last Witness", "The Last Witness (copy)")
+    )
+    assert repo.get_steps(run_id)[-1].output == TITLE_REPLY
+    assert finalise_is_stale(repo.get_steps("copy1"))  # its chapters changed since
+
+
+async def test_a_copy_without_finalise_keeps_no_title(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+    number = repo.start_round(run_id, "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits(run_id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
+    repo.finish_round(run_id, number, status="ready")
+    apply_to_copy(repo, run_id, number, {1}, "copy1")
+    copy = repo.get_run("copy1")
+    assert copy is not None and copy.title is None
 
 
 def proposals(repo: Repository, run_id: str, kind: str, edits: list[tuple[int, StepEdit]]) -> int:
