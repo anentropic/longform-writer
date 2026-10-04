@@ -162,8 +162,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             value=config.planner_model,
                             allow_custom_value=True,
                             label="Planner model",
-                            info="Every step but the chapters (planning, Finalise). Pick a "
-                            "preset or type any OpenRouter model code",
+                            info="Every step but the chapters (planning, Finalise)",
                         )
                         writer_model = gr.Dropdown(
                             model_choices,
