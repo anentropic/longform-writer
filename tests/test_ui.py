@@ -582,14 +582,14 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     """The review panel's parts of a forced render."""
     values = handler(app, "force_render")(run_id)
     header, complete, *_rest = values[4:]
-    panel, review_header, chat, send, accept, accept_finish, revisions = values[9:16]
+    panel, review_header, chat, send, accept, accept_finish, regenerate, revisions = values[9:17]
     return {
         "header": header,
         "complete": complete,
         "panel": panel,
         "review_header": review_header,
         "chat": chat,
-        "buttons": (send, accept, accept_finish),
+        "buttons": (send, accept, accept_finish, regenerate),
         "revisions": revisions,
         "steps": values[-1],
     }
@@ -696,6 +696,62 @@ class TestReview:
             "[run/model] Revise it: Darker.",
         )
 
+    def test_regenerate_with_another_model(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        handler(app, "send_feedback")("run1", "Darker.")
+        jobs.wait("run1", timeout=10)
+
+        model = next(iter(workspace.config.models))
+        assert handler(app, "regenerate")("run1", f" {model} ") == "(same model)"
+        jobs.wait("run1", timeout=10)
+        view = review_view(app)
+        brainstorm = repo.get_steps("run1")[0]
+        assert (brainstorm.status, brainstorm.step.model_id) == ("review", model)
+        assert brainstorm.step.settings.extras == workspace.config.models[model]
+        assert [(m["role"], m["content"]) for m in view["chat"]][3:] == [
+            ("user", f"*Write it again with {model}*"),
+            ("assistant", f"[{model}] {brainstorm.step.prompt}"),
+        ]
+        assert f"(on {model} or another model)" in view["review_header"]
+        assert all(button.interactive for button in view["buttons"])
+        assert view["steps"]["data"][0][2] == model
+
+        # the same model again, by default
+        handler(app, "regenerate")("run1", "(same model)")
+        jobs.wait("run1", timeout=10)
+        brainstorm = repo.get_steps("run1")[0]
+        assert [v.model_id for v in brainstorm.versions][-1] == model
+        assert len(brainstorm.versions) == 4
+
+        handler(app, "accept_finish")("run1")
+        jobs.wait("run1", timeout=10)
+        with pytest.raises(gr.Error, match="isn't waiting for review"):
+            handler(app, "regenerate")("run1", None)
+
+    def test_review_panel_while_regenerating(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        brainstorm = repo.get_steps("run1")[0]
+        repo.regenerate_step("run1", 1, model_id="new/model", settings=brainstorm.step.settings)
+        repo.set_status("run1", "cancelled")  # stopped before it was written again
+        view = review_view(build_app(workspace, repo, jobs))
+
+        assert view["review_header"] == "### Writing *Brainstorm* again with new/model…"
+        assert view["chat"][1:] == [
+            {"role": "user", "content": "*Write it again with new/model*"},
+            {"role": "assistant", "content": "*Writing…*"},
+        ]
+        assert not any(button.interactive for button in view["buttons"])
+        assert view["complete"].visible  # which writes it
+
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -729,13 +785,14 @@ def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
 
 def revise_tab(values: list[Any]) -> dict[str, Any]:
     """The Revise tab's parts of a render, in `view_outputs` order."""
-    note, chat, key, ticks, apply, reject, send, editor_pass, redo = values[16:25]
+    note, chat, key, ticks, apply, copy, reject, send, editor_pass, redo = values[17:27]
     return {
         "note": note,
         "chat": chat,
         "key": key,
         "ticks": ticks,
         "apply": apply,
+        "copy": copy,
         "reject": reject,
         "send": send,
         "editor_pass": editor_pass,
@@ -802,6 +859,44 @@ class TestRevise:
             assert "[run/model] Write chapter 1." in view["story"]
             assert view["chat"][1]["content"].endswith("Livelier. ✅")
             assert view["send"].interactive
+        finally:
+            jobs.shutdown()
+
+    def test_apply_ticked_to_a_copy(self, repo: Repository, workspace: Workspace):
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
+        try:
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.")
+            jobs.wait("run1", timeout=10)
+            assert revise_tab(handler(app, "force_render")("run1"))["copy"].visible
+
+            with pytest.raises(gr.Error, match="Tick the edits"):
+                handler(app, "apply_ticked_to_copy")("run1", "run1:1", [])
+            assert len(repo.list_runs()) == 1
+            with pytest.raises(gr.Error, match="out of date"):
+                handler(app, "apply_ticked_to_copy")("run1", "run1:0", [2])
+            copy_id = handler(app, "apply_ticked_to_copy")("run1", "run1:1", [2])
+
+            # the copy has the edit, decided like Apply ticked would, and its history
+            # rendered with the original's cards still showing, which it clears
+            copy = revise_tab(handler(app, "force_render")(copy_id, "run1:1"))
+            assert "[run/model] Penned chapter 2." in copy["story"]
+            assert "[run/model] Write chapter 1." in copy["story"]
+            assert copy["key"] is None and copy["send"].interactive
+            assert copy["chat"][1]["content"].endswith("Livelier. ✅")
+            (current,) = repo.get_rounds(copy_id)
+            assert [e.status for e in current.edits] == ["rejected", "applied"]
+            chapter2 = repo.get_steps(copy_id)[3]
+            assert [v.source for v in chapter2.versions] == ["writer", "revision"]
+
+            values = handler(app, "force_render")(copy_id)
+            assert f"copy of `{'run1'[:8]}`" in values[4]
+            assert values[2][0] == copy_id  # listed first, as the newest
+
+            # the original is as it was, its edits still to decide on
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert view["key"] == "run1:1"
+            assert "[run/model] Write chapter 2." in view["story"]
+            assert [v.source for v in repo.get_steps("run1")[3].versions] == ["writer"]
         finally:
             jobs.shutdown()
 
@@ -1001,7 +1096,7 @@ class TestPastRounds:
             handler(app, "reject_all")("run1", "run1:1")
             handler(app, "apply_ticked")("run1", "run1:2", [1])
 
-            choices = handler(app, "force_render")("run1")[25]["choices"]
+            choices = handler(app, "force_render")("run1")[27]["choices"]
             assert choices == [
                 ("#2 · Editor pass · b/model · 1 edits: 1 applied", 2),
                 ("#1 · Editor pass · a/model · 1 edits: 1 rejected", 1),
@@ -1042,13 +1137,13 @@ CHAPTER_1 = "[run/model] Write chapter 1."
 
 def edit_tab(values: list[Any]) -> dict[str, Any]:
     """The Edit tab's parts of a render, in `view_outputs` order."""
-    note, step, save = values[26:29]
+    note, step, save = values[28:31]
     return {
         "note": note,
         "choices": step["choices"],
         "save": save,
         "header": values[4],
-        "revisions": values[15],
+        "revisions": values[16],
         "story": values[-4],
         "steps": values[-1],
     }
@@ -1241,11 +1336,11 @@ class TestEdit:
 def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
-    assert handler(app, "force_render")("run1")[29] == ""  # nothing written yet
+    assert handler(app, "force_render")("run1")[31] == ""  # nothing written yet
 
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
-    nav = handler(app, "force_render")("run1")[29]
+    nav = handler(app, "force_render")("run1")[31]
     assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
     assert nav.count("data-chapter=") == 4  # Top and 3 chapters
     assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav
