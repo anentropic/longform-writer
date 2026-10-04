@@ -198,6 +198,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         label="Story prompt",
                         info="Pre-filled with the genre's example; edit or replace it",
                     )
+                    n_chapters = gr.Slider(2, 30, value=gen.n_chapters, step=1, label="Chapters")
                     with gr.Accordion("Per-step models", open=False):
                         step_models = [
                             gr.Dropdown(
@@ -227,9 +228,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             info=f"{DEFAULT_CHOICE} = the writer model",
                         )
                     with gr.Accordion("Advanced", open=False):
-                        n_chapters = gr.Slider(
-                            2, 30, value=gen.n_chapters, step=1, label="Chapters"
-                        )
                         words_per_chapter = gr.Number(
                             gen.words_per_chapter,
                             precision=0,

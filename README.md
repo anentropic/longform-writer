@@ -31,7 +31,8 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
-  - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
+  - Set the number of **Chapters**.
+  - Under *Advanced*, you can adjust the words per chapter, temperature, min_p and max tokens.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
 - **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in. See [Sequels](#sequels).
 
