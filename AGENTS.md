@@ -16,14 +16,19 @@ Private Python application (not a published library). Docs live in README.md onl
   prompts are snapshotted per run at creation (`pipeline.plan_steps`), so config edits don't
   change existing runs; `pipeline.plan_completion` can only append trailing steps
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
-- The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise`; keep it in
-  sync with `prompts/title.md`
+- The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
+  by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive
   run, pauses the run as `awaiting_review` with the step in `review`. `repo.reopen_step` sets a
   done step's `rewrite` flag so it's written again in place (Redo Finalise), keeping its
   versions and the steps after it
+- The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
+  output (and a title step's finalise) changes at once, a step in review's on Accept.
+  Feedback counts only since a step's latest non-feedback version (`_base_version`): a
+  revision builds on it (`revision_history`), and `build_history` recalls only the feedback
+  since, so a manual edit drops the feedback it replaced
 - `build_history` replays a revised step as its accepted output plus a feedback note
   (`FEEDBACK_NOTE`/`FEEDBACK_ACK`), not its drafts
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
