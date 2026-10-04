@@ -87,7 +87,7 @@ class EditorConfig(_Strict):
     """The optional chapter editor, switched on per run in the UI."""
 
     model: str | None = None
-    """Default editor model for new runs; unset means the run's all-steps model."""
+    """Default editor model for new runs; unset means the run's writer model."""
     context_steps: list[str] = []
     """Pipeline steps (before the chapters) whose outputs the editor sees, e.g. the plan."""
     recent_chapters: int = Field(default=2, ge=0)
@@ -129,10 +129,23 @@ class AppConfig(_Strict):
     server: ServerSettings = ServerSettings()
     ui: UISettings = UISettings()
     models: dict[str, dict[str, Any]] = Field(min_length=1)
-    default_model: str
+    planner_model: str
+    """Default model for every step except the chapters (planning, Finalise)."""
+    writer_model: str
+    """Default model for the chapters."""
     generation: GenerationSettings = GenerationSettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
     editor: EditorConfig = EditorConfig()
+
+    @model_validator(mode="before")
+    @classmethod
+    def _renamed_default_model(cls, data: object) -> object:
+        if isinstance(data, dict) and "default_model" in data:
+            raise ValueError(
+                "`default_model` is now two settings: `planner_model` (every step but the "
+                "chapters) and `writer_model` (the chapters); replace it with both"
+            )
+        return cast("object", data)  # (isinstance narrowed it to a partly unknown dict)
 
     @field_validator("models", "pipeline", mode="before")
     @classmethod

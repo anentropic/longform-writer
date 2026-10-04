@@ -71,14 +71,18 @@ models:
   qwen/qwen3.8-27b:free:                  # free; fast, lighter edits
     openrouter_reasoning: {enabled: false}
 
-default_model: google/gemini-3.8-flash
+# Default models for new runs (each can be changed in the UI): the planner writes every step
+# except the chapters (brainstorm, plan, ..., Finalise), the writer writes the chapters. A
+# step's own `model:` below overrides both.
+planner_model: google/gemini-3.8-flash
+writer_model: google/gemini-3.8-flash
 
 # The optional chapter editor, switched on per run in the UI (New story > Editor). After
 # each chapter is written, it gets prompts/editor.md as instructions and replies with
 # targeted find/replace edits, which are applied before the story continues. Both versions
 # are kept; the Revisions tab shows the edits.
 editor:
-  model: anthropic/claude-sonnet-5.5   # default editor model; unset means the run's model
+  model: anthropic/claude-sonnet-5.5   # default editor model; unset means the run's writer
   context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
   recent_chapters: 2   # how many of the preceding chapters it sees
 

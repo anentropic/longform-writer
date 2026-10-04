@@ -25,7 +25,7 @@ uv run longform-writer --port 8000 --config path/to/config.yaml
 Or with [just](https://just.systems): `just serve`, `just open` (also opens the browser), `just runs` (list runs from the DB), `just check` (quality gates). Run `just` to see all recipes.
 
 - **New story** tab:
-  - Pick a model for all steps.
+  - Pick a **Planner model** (every step except the chapters: the planning steps and Finalise) and a **Writer model** (the chapters).
   - Optionally override the model for individual steps.
   - Pick a genre and enter your story prompt.
   - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
@@ -33,7 +33,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
-- **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
+- **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Complete** it, which continues from the first unfinished step.
 
@@ -120,6 +120,7 @@ You can edit whenever nothing is running for the run: a finished story, one paus
   Reasoning tokens count towards `max_tokens`. A reasoning model left on its default effort can spend the whole budget thinking and return little or no text, so the presets turn reasoning off where the model allows it, and otherwise use `effort: low`. A model code you type in yourself gets OpenRouter's defaults, so add an entry for it here if it reasons.
 
   Every step replays the whole conversation so far, so prompt caching saves a lot of input cost. Anthropic models need it switched on with `openrouter_cache_messages: true` (a 5 minute cache) or `'1h'` (which outlasts pauses for review, but costs more to write). The Anthropic presets enable it. Other providers cache automatically.
+- `planner_model`, `writer_model`: the default models for new runs, shown in the New story form. The planner writes every step except the chapters (the planning steps and Finalise); the writer writes the chapters. A step's own `model` (below) takes precedence over both.
 - `ui.theme`: the Gradio theme. Use a built-in name (`base`, `citrus`, `cyberpunk`, `default`, `ember`, `glass`, `mario`, `monochrome`, `neon`, `ocean`, `origin`, `soft`), a Hugging Face Hub theme as `owner/name`, or `null` for Gradio's default. An unknown name stops the app at startup.
 - `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, retries).
 - `pipeline`: the ordered steps, keyed by step name. An empty value uses defaults. Each step can optionally set:
@@ -132,10 +133,10 @@ You can edit whenever nothing is running for the run: a finished story, one paus
 
   An optional `type: title` step, placed after the chapters, finalises the story. Its reply must contain four labelled sections: `Title:`, `Teaser:` (at most 280 characters), `Synopsis:` and `Author's notes:`. Each section runs to the next label, so the synopsis and notes can span several paragraphs. A reply that is missing a section or leaves one empty is retried, with the reason recorded. The parsed fields are stored on the run. The title and teaser are shown in the Library and used in the downloads, all four are in `metadata.json`, and the synopsis and author's notes feed **➕ Sequel**. The title step is judged on this format rather than on `min_response_chars`.
 
-**Model priority per step:** UI per-step override, then the step's `model` in config, then the run's all-steps model.
+**Model priority per step:** UI per-step override, then the step's `model` in config, then the run's writer model for chapters or its planner model for every other step.
 
 - `editor`: the chapter editor, switched on per run in the UI.
-  - `model`: the default editor model for new runs. If unset, it's the run's all-steps model.
+  - `model`: the default editor model for new runs. If unset, it's the run's writer model.
   - `context_steps`: the steps, before the chapters, whose outputs the editor sees. Default: none. The shipped config uses `[final_plan, characters]`.
   - `recent_chapters`: how many of the preceding chapters the editor sees (default 2).
 
