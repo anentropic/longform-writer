@@ -359,6 +359,37 @@ def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     assert repo.get_steps("run1") == []
 
 
+def test_copy_run_copies_everything_and_stands_alone(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    repo.add_version("run1", 3, source="writer", model_id="run/model", output="Chapter one.")
+    repo.promote_step("run1", 3, output="Chapter one.")
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    chat = repo.start_round("run1", "chat", "rev/model", request="Shorter.")
+    repo.add_round_edits("run1", chat, [(3, EDITS[0])])
+    repo.finish_round("run1", chat, status="ready", reply="Done.")
+    original = repo.get_run("run1")
+    assert original is not None
+
+    repo.copy_run("run1", "run2")
+    copy = repo.get_run("run2")
+    assert copy is not None
+    assert (copy.copied_from, original.copied_from) == ("run1", None)
+    assert copy.created_at > original.created_at
+    unchanged = {"id", "created_at", "updated_at", "copied_from"}
+    fields = [f.name for f in dataclasses.fields(copy) if f.name not in unchanged]
+    assert [getattr(copy, f) for f in fields] == [getattr(original, f) for f in fields]
+    assert repo.get_steps("run2") == repo.get_steps("run1")
+    assert repo.get_rounds("run2") == repo.get_rounds("run1")
+
+    # each goes its own way
+    repo.edit_step("run2", 3, output="Chapter ONE.")
+    assert repo.get_steps("run1")[2].output == "Chapter one."
+    repo.delete_run("run1")
+    assert [r.id for r in repo.list_runs()] == ["run2"]
+    assert len(repo.get_steps("run2")[2].versions) == 2
+    assert len(repo.get_rounds("run2")[0].edits) == 1
+
+
 def test_replace_steps_from(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     repo.promote_step("run1", 5, output="Old ending.")
@@ -538,6 +569,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
         # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN copied_from")
         conn.execute("ALTER TABLE runs DROP COLUMN previous_story_json")
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
         conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")

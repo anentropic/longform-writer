@@ -85,16 +85,17 @@ Every output a step goes through is kept as a version: the writer's, the editor'
 An interactive run pauses after every step, including each chapter, and the Library shows a review panel with the step's output. You can:
 
 - **Send feedback**: the step's model replies with a complete revision. Send more feedback to keep refining it.
+- **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own.
 - **Accept & continue**: the latest version becomes the step's output, and the run goes on to the next step.
 - **Accept & finish one-shot**: accept, then run the rest of the steps without pausing.
 
-Later steps replay the accepted output followed by a short note listing the feedback you gave, so the writer keeps to it without replaying every draft. A paused run uses no model calls and survives a restart. If a revision fails, **Complete** retries it.
+Later steps replay the accepted output followed by a short note listing the feedback you gave, so the writer keeps to it without replaying every draft. A paused run uses no model calls and survives a restart. If a revision or regeneration fails, **Complete** retries it.
 
 ### The chapter editor
 
 With **Edit each chapter** on, every chapter goes to an editor model once it's written. Its instructions are `prompts/editor.md`: sense and continuity checks, and the tells of AI-written prose (stock phrases, over-explained emotion, tidy endings, em dash and rule-of-three habits and so on), fixed with small targeted edits rather than a rewrite.
 
-The editor sees the outputs of the steps in `editor.context_steps` (by default Final plan and Characters), the `editor.recent_chapters` chapters before this one, and the chapter. It replies with a list of edits, each a passage to find (copied exactly from the chapter), its replacement, and a reason. Edits that don't match the chapter exactly once, or that overlap, are sent back for the editor to fix. The rest are applied, and the edited chapter is what later steps see. In interactive mode, the editor runs before you review the chapter. It doesn't run again on revisions.
+The editor sees the outputs of the steps in `editor.context_steps` (by default Final plan and Characters), the `editor.recent_chapters` chapters before this one, and the chapter. It replies with a list of edits, each a passage to find (copied exactly from the chapter), its replacement, and a reason. Edits that don't match the chapter exactly once, or that overlap, are sent back for the editor to fix. The rest are applied, and the edited chapter is what later steps see. In interactive mode, the editor runs before you review the chapter. It doesn't run again on revisions, but does on a regenerated chapter.
 
 If the editor keeps failing, the run fails with the reason in the steps table. The written chapter is kept, so **Complete** only retries the edit.
 
@@ -106,6 +107,8 @@ A completed story has a **Revise** tab in the Library:
 - **Run editor** has the editor go over every chapter again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept.
 
 Proposed edits appear as cards, grouped by chapter, each with a red/green word-level diff and some of the text around it. Untick any you don't want, then **Apply ticked**, or **Reject all**. Nothing changes until you do, and you decide on one batch before sending another message. Applied edits become new versions of their chapters, shown in the Revisions tab. An edit that no longer matches its chapter exactly once, for example because another applied edit changed the same text, is marked *stale* and skipped. The next chat reply is told which of its edits you applied.
+
+**Apply ticked to a copy** saves the story as a new one in the Library, with the ticked edits applied to it, and opens it. The copy has everything the original had, including its version history and the Revise conversation, so you can keep revising it. The original doesn't change, and its edits still wait for you to decide on them. The copy is titled "*Original title* (copy)", saved as your edit to its Title & summary, so renaming it in the Edit tab (or **Redo Finalise**) drops the mark. Its header names the run it was copied from.
 
 Once edits have changed the chapters, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now. The previous Finalise stays in the step's history.
 

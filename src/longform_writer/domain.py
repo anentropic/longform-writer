@@ -215,6 +215,7 @@ class RunRecord:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None  # None: chapters aren't edited
     previous_story: PreviousStory | None = None  # a sequel's
+    copied_from: str | None = None  # the run this one is a copy of (Revise's Apply to a copy)
     # written by the pipeline's `type: title` step, if it has one
     title: str | None = None
     teaser: str | None = None

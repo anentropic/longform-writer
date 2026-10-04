@@ -905,6 +905,41 @@ class TestInteractive:
         assert len(llm.editor_calls) == 1
         assert repo.get_steps(run_id)[2].versions[-1].output == "[run/model] Revise it: Longer."
 
+    async def test_regenerated_step_is_written_and_edited_again_on_its_new_model(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        editor = make_editor(editor_workspace)
+        run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):  # brainstorm and plan
+            await accept_current(repo, run_id, llm)
+        feedback(repo, editor_workspace, run_id, 3, "Longer.")
+        await generate_run(run_id, repo, llm)
+
+        chapter1 = repo.get_steps(run_id)[2]
+        settings = replace(chapter1.step.settings, extras={"x": 1})
+        repo.regenerate_step(run_id, 3, model_id="other/model", settings=settings)
+        await generate_run(run_id, repo, llm)
+
+        chapter1 = repo.get_steps(run_id)[2]
+        assert (chapter1.status, chapter1.rewrite) == ("review", False)
+        assert (chapter1.step.model_id, chapter1.step.settings) == ("other/model", settings)
+        sources = [(v.source, v.model_id) for v in chapter1.versions]
+        assert sources[3:] == [("writer", "other/model"), ("editor", "ed/model")]
+        assert chapter1.versions[-1].output == "[other/model] Write CHAPTER 1."
+        assert len(llm.editor_calls) == 2
+        # written from scratch: the earlier drafts and feedback aren't replayed to it
+        model, messages = llm.calls[-1]
+        assert model == "other/model"
+        assert last_prompt(messages) == chapter1.step.prompt
+        assert "Longer." not in "".join(user_prompts(messages))
+
+        # nor recalled to the steps after it
+        await accept_current(repo, run_id, llm)
+        _, messages = llm.calls[-1]
+        assert not any(p.startswith(FEEDBACK_NOTE) for p in user_prompts(messages))
+
     async def test_title_revision_must_keep_the_format(
         self, repo: Repository, title_workspace: Workspace
     ):
