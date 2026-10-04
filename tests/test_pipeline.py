@@ -1,6 +1,7 @@
 """Tests for step planning, history replay and the generation loop."""
 
 import asyncio
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -16,7 +17,14 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Finalise, NewRun, PlannedStep, StepEdit, StepRecord
+from longform_writer.domain import (
+    Finalise,
+    NewRun,
+    PlannedStep,
+    PreviousStory,
+    StepEdit,
+    StepRecord,
+)
 from longform_writer.pipeline import (
     FEEDBACK_ACK,
     FEEDBACK_NOTE,
@@ -29,7 +37,9 @@ from longform_writer.pipeline import (
     plan_steps,
     promote,
     revise_prompt,
+    revision_history,
 )
+from longform_writer.prompts import previous_story_block, previous_story_note
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -671,6 +681,116 @@ class TestEditor:
         # chapter 1's draft was kept: only chapters 2 and 3 were written
         assert [last_prompt(m) for _, m in good.calls] == ["Write chapter 2.", LAST_CHAPTER_PROMPT]
         assert repo.get_steps(run_id)[2].output == "[run/model] Write CHAPTER 1."
+
+
+PREVIOUS = PreviousStory(
+    title="The Last Witness", chapters=("She found the body.", "She named the killer.")
+)
+
+
+def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) -> str:
+    """A run of `workspace`'s pipeline that's a sequel to `previous`."""
+    steps = plan_steps(
+        workspace,
+        genre_name="Noir",
+        story_prompt="What came next.",
+        planner_model="planner/model",
+        writer_model="writer/model",
+        settings=workspace.config.generation,
+        background="Notes and synopsis.",
+        previous_story=previous,
+    )
+    repo.create_run(
+        NewRun(
+            id="run1",
+            planner_model="planner/model",
+            writer_model="writer/model",
+            genre_name="Noir",
+            genre_guidance={},
+            story_prompt="What came next.",
+            settings=workspace.config.generation,
+            background="Notes and synopsis.",
+            previous_story=previous,
+        ),
+        steps,
+    )
+    return "run1"
+
+
+def first_prompt(messages: list[ModelMessage]) -> str:
+    """The brainstorm turn as a call saw it: its first user prompt."""
+    return user_prompts(messages)[0]
+
+
+@pytest.mark.anyio
+class TestSequel:
+    async def test_full_text_for_planning_last_chapter_for_the_rest(
+        self, repo: Repository, title_workspace: Workspace
+    ):
+        llm = title_llm()
+        run_id = sequel_run(repo, title_workspace, PREVIOUS)
+        await generate_run(run_id, repo, llm)
+
+        full, note = previous_story_block(PREVIOUS), previous_story_note(PREVIOUS)
+        brainstorm = repo.get_steps(run_id)[0].step.prompt
+        assert "Background context:\n\nNotes and synopsis.\n\n" + full in brainstorm
+        seen = {last_prompt(m).splitlines()[0]: first_prompt(m) for _, m in llm.calls}
+        assert full in seen["Make the plan."]
+        for prompt in ("Write chapter 1.", "Finish with chapter 3.", "Title it."):
+            assert note in seen[prompt]
+            assert "She found the body." not in seen[prompt]  # only the last chapter
+            assert "Notes and synopsis." in seen[prompt]  # the background, as ever
+        assert note.endswith("She named the killer.")
+
+    async def test_writer_can_see_it_all(self, repo: Repository, title_workspace: Workspace):
+        llm = title_llm()
+        run_id = sequel_run(repo, title_workspace, replace(PREVIOUS, writer_sees_all=True))
+        await generate_run(run_id, repo, llm)
+
+        seen = {last_prompt(m).splitlines()[0]: first_prompt(m) for _, m in llm.calls}
+        full = previous_story_block(PREVIOUS)
+        assert full in seen["Write chapter 2."]
+        assert full not in seen["Title it."]  # Finalise still gets the note
+
+    async def test_revising_keeps_each_steps_view(
+        self, repo: Repository, title_workspace: Workspace
+    ):
+        run_id = sequel_run(repo, title_workspace, PREVIOUS)
+        await generate_run(run_id, repo, title_llm())
+        steps = repo.get_steps(run_id)
+        full = previous_story_block(PREVIOUS)
+        assert full in user_prompts(revision_history(steps, steps[1], PREVIOUS))[0]  # the plan
+        assert full not in user_prompts(revision_history(steps, steps[2], PREVIOUS))[0]
+
+    async def test_a_later_step_using_the_background_gets_the_note(
+        self, repo: Repository, tmp_path: Path
+    ):
+        # a custom step after the chapters whose own prompt has {background_context}
+        config = MINIMAL_CONFIG + "  wrapup:\n    min_response_chars: 1\n"
+        prompts = {**MINIMAL_PROMPTS, "wrapup": "Wrap up.\n\n{background_context}"}
+        workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
+        llm = FakeLLM()
+        run_id = sequel_run(repo, workspace, PREVIOUS)
+        await generate_run(run_id, repo, llm)
+
+        sent = last_prompt(llm.calls[-1][1])
+        assert sent.startswith("Wrap up.")
+        assert previous_story_note(PREVIOUS) in sent
+        assert "She found the body." not in sent
+        # and so does revising it on feedback
+        steps = repo.get_steps(run_id)
+        history = revision_history(steps, steps[-1], PREVIOUS)
+        assert "She found the body." not in user_prompts(history)[-1]
+
+    async def test_completion_keeps_the_previous_story(
+        self, repo: Repository, workspace: Workspace, title_workspace: Workspace
+    ):
+        run_id = sequel_run(repo, workspace, PREVIOUS)  # before the pipeline had a title
+        finish_run(repo)
+        run = repo.get_run(run_id)
+        assert run is not None and run.previous_story == PREVIOUS
+        _start, added = plan_completion(title_workspace, run, repo.get_steps(run_id))
+        assert [s.name for s in added] == ["title"]
 
 
 @pytest.mark.anyio

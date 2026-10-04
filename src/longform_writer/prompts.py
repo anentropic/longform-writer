@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from longform_writer.domain import PreviousStory
+
 GUIDANCE_SLOT = "{genre_guidance}"
 
 COMMON_PLACEHOLDERS = frozenset(
@@ -80,6 +82,27 @@ def background_block(background: str | None) -> str:
     if not background or not background.strip():
         return ""
     return f"Background context:\n\n{background.strip()}"
+
+
+def previous_story_block(previous: PreviousStory) -> str:
+    """A sequel's previous story in full, as the steps before the chapters see it."""
+    chapters = (f"## Chapter {n}\n\n{text.strip()}" for n, text in enumerate(previous.chapters, 1))
+    text = "\n\n".join([f'The full text of the previous story, "{previous.title}":', *chapters])
+    # as render_prompt leaves it, so a replay can find it in the rendered prompt
+    return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
+
+
+def previous_story_note(previous: PreviousStory) -> str:
+    """What later steps see in place of `previous_story_block`: a note and the last chapter."""
+    note = (
+        f'(The full text of the previous story, "{previous.title}", was given to the planning '
+        "steps; the plan and characters carry what you need from it.)"
+    )
+    if not previous.chapters:
+        return note
+    last = previous.chapters[-1].strip()
+    text = f"{note}\n\nIt ended with this chapter, for continuity:\n\n{last}"
+    return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
 
 
 def render_prompt(template: str, **values: object) -> str:
