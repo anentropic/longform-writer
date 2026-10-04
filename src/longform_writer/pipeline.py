@@ -398,6 +398,18 @@ def sees_full_previous_story(
     return previous_story.writer_sees_all and upto in chapters
 
 
+def step_prompt(
+    steps: Sequence[StepRecord], step: PlannedStep, previous_story: PreviousStory | None = None
+) -> str:
+    """
+    The prompt to send for `step`, with a sequel's previous story as that step sees it.
+
+    Only matters if its own prompt has `{background_context}` (the shipped ones: brainstorm).
+    """
+    swap = _previous_story_swap(steps, step.index, previous_story)
+    return step.prompt.replace(*swap) if swap else step.prompt
+
+
 def _previous_story_swap(
     steps: Sequence[StepRecord], upto: int, previous_story: PreviousStory | None
 ) -> tuple[str, str] | None:
@@ -422,7 +434,7 @@ def revision_history(
     base = versions[start].output if start is not None else None
     if start is None or base is None:
         raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
-    history.extend(_turn(record.step.prompt, base))
+    history.extend(_turn(step_prompt(steps, record.step, previous_story), base))
     for version in versions[start + 1 :]:
         if version.source == "feedback" and version.output is not None:
             assert version.prompt is not None
@@ -550,6 +562,7 @@ async def _write(
 ) -> None:
     step = record.step
     history = build_history(steps, step.index, run.previous_story)
+    prompt = step_prompt(steps, step, run.previous_story)
     model = model_factory(step.model_id)
     model_settings = make_model_settings(step.settings)
     result, usage = await _attempts(
@@ -562,7 +575,7 @@ async def _write(
         model_id=step.model_id,
         max_tokens=step.settings.max_tokens,
         call=lambda: writer_agent.run(
-            step.prompt, model=model, message_history=history, model_settings=model_settings
+            prompt, model=model, message_history=history, model_settings=model_settings
         ),
         check=lambda result: _text_problem(step, result),
     )
