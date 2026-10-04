@@ -421,6 +421,24 @@ def apply_decisions(
     return statuses
 
 
+def apply_to_copy(
+    repo: Repository, run_id: str, round_number: int, ticked: Collection[int], copy_id: str
+) -> dict[int, EditStatus]:
+    """
+    Save the story as a copy (`copy_id`) with a ready round's ticked edits applied to it.
+
+    The original is left as it was, its round still waiting for a decision. Returns each
+    edit's outcome in the copy, as `apply_decisions` does.
+    """
+    current = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if current is None or current.status != "ready":
+        raise ValueError(f"Round {round_number} has no edits waiting for a decision")
+    if not ticked:
+        raise ValueError("Tick the edits to apply to the copy")
+    repo.copy_run(run_id, copy_id)
+    return apply_decisions(repo, copy_id, round_number, ticked)
+
+
 def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:
     """
     Each of a round's edits (by number): why it no longer fits the current text, or None.

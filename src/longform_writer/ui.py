@@ -41,6 +41,7 @@ from longform_writer.pipeline import (
 from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
 from longform_writer.revise import (
     apply_decisions,
+    apply_to_copy,
     edit_fit,
     editor_pass,
     finalise_is_stale,
@@ -56,6 +57,7 @@ if TYPE_CHECKING:
     from longform_writer.config import PipelineStep, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
+        EditStatus,
         PlannedStep,
         RevisionEdit,
         RevisionRound,
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
     from longform_writer.llm import ModelFactory
 
 DEFAULT_CHOICE = "(default)"
+SAME_MODEL = "(same model)"
 REFRESH_SECONDS = 3
 
 RUN_HEADERS = ["", "", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
@@ -300,6 +303,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             send_btn = gr.Button("Send feedback", variant="primary")
                             accept_btn = gr.Button("Accept & continue")
                             accept_finish_btn = gr.Button("Accept & finish one-shot")
+                        with gr.Row(equal_height=True):
+                            regenerate_model = gr.Dropdown(
+                                [SAME_MODEL, *model_choices],
+                                value=SAME_MODEL,
+                                allow_custom_value=True,
+                                label="Regenerate with",
+                                info="Writes the step again from scratch; a model chosen here "
+                                "also takes any feedback after",
+                                scale=3,
+                            )
+                            regenerate_btn = gr.Button("Regenerate", scale=1)
                     with gr.Row():
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
                         planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
@@ -340,6 +354,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
                             with gr.Row():
                                 apply_btn = gr.Button("Apply ticked", variant="primary")
+                                copy_btn = gr.Button("Apply ticked to a copy")
                                 reject_btn = gr.Button("Reject all")
                             revise_box = gr.Textbox(
                                 lines=3,
@@ -627,6 +642,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
+                gr.Button(interactive=can_review),
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
                 *edit_view(steps, editable=not active),
@@ -659,12 +675,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             send_btn,
             accept_btn,
             accept_finish_btn,
+            regenerate_btn,
             revisions_view,
             revise_note,
             revise_chat,
             proposal_key,
             ticked,
             apply_btn,
+            copy_btn,
             reject_btn,
             revise_send,
             editor_pass_btn,
@@ -705,6 +723,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _revise_note(run, open_round, stale=stale),
                 _revise_messages(rounds, steps),
                 *key_outputs,
+                gr.Button(visible=key is not None),
                 gr.Button(visible=key is not None),
                 gr.Button(visible=key is not None),
                 gr.Button(interactive=can_start),
@@ -907,6 +926,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
 
+        def regenerate(run_id: str | None, model_id: str | None) -> str:
+            """Write the step in review again, on the chosen model; resets the model choice."""
+            with review_lock:
+                run, record = step_in_review(run_id)
+                chosen = (model_id or "").strip()
+                chosen = record.step.model_id if chosen in ("", SAME_MODEL) else chosen
+                # the model's own settings (e.g. reasoning) come with it; the rest are the step's
+                settings = replace(record.step.settings, extras=dict(config.models.get(chosen, {})))
+                repo.regenerate_step(run.id, record.step.index, model_id=chosen, settings=settings)
+                jobs.submit(run.id)
+            return SAME_MODEL
+
         # --- Revise (finished stories) ---
 
         def finished_run(run_id: str | None) -> RunRecord:
@@ -958,18 +989,39 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     run.id, number, lambda f: editor_pass(repo, workspace, run.id, number, f)
                 )
 
+        def round_to_decide(run_id: str | None, key: str | None) -> tuple[RunRecord, int]:
+            """The run and its round `key` (the one whose cards are showing), if still ready."""
+            run = finished_run(run_id)
+            ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
+            if ready is None:
+                raise gr.Error("No edits are waiting for a decision")
+            if key != f"{run.id}:{ready.round}":
+                raise gr.Error("These edits are out of date: refresh to see the current ones")
+            return run, ready.round
+
         def decide(run_id: str | None, key: str | None, numbers: list[int] | None) -> None:
             """Decide on the edits of round `key` (the one whose cards are showing)."""
             with review_lock:
-                run = finished_run(run_id)
-                ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
-                if ready is None:
-                    raise gr.Error("No edits are waiting for a decision")
-                if key != f"{run.id}:{ready.round}":
-                    raise gr.Error("These edits are out of date: refresh to see the current ones")
-                outcome = apply_decisions(repo, run.id, ready.round, set(numbers or []))
-            counts = {s: sum(1 for v in outcome.values() if v == s) for s in set(outcome.values())}
-            gr.Info(", ".join(f"{n} {status}" for status, n in sorted(counts.items())))
+                run, number = round_to_decide(run_id, key)
+                outcome = apply_decisions(repo, run.id, number, set(numbers or []))
+            gr.Info(_outcome_summary(outcome))
+
+        def apply_ticked_to_copy(
+            run_id: str | None, key: str | None, numbers: list[int] | None
+        ) -> str:
+            """Save the story as a new run with the ticked edits; selects the copy."""
+            with review_lock:
+                run, number = round_to_decide(run_id, key)
+                copy_id = uuid.uuid4().hex
+                try:
+                    outcome = apply_to_copy(repo, run.id, number, set(numbers or []), copy_id)
+                except ValueError as e:
+                    raise gr.Error(str(e)) from e
+            gr.Info(
+                f"Saved as a copy: {_outcome_summary(outcome)}. The original is unchanged, "
+                "its edits still waiting for a decision"
+            )
+            return copy_id
 
         def apply_ticked(run_id: str | None, key: str | None, numbers: list[int] | None) -> None:
             """Apply the ticked proposed edits and reject the rest."""
@@ -1144,6 +1196,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             button.click(accept_fn, inputs=selected_run).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             )
+        regenerate_btn.click(
+            regenerate, inputs=[selected_run, regenerate_model], outputs=regenerate_model
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         revise_send.click(
             send_revision, inputs=[selected_run, revise_model, revise_box], outputs=revise_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -1153,6 +1208,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         apply_btn.click(apply_ticked, inputs=[selected_run, proposal_key, ticked]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
+        copy_btn.click(
+            apply_ticked_to_copy,
+            inputs=[selected_run, proposal_key, ticked],
+            outputs=selected_run,
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         reject_btn.click(reject_all, inputs=[selected_run, proposal_key]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
@@ -1482,9 +1542,12 @@ def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
 def _review_header(record: StepRecord) -> str:
     if record.pending_feedback is not None:
         return f"### Revising *{record.step.label}* on your feedback…"
+    if record.rewrite:
+        return f"### Writing *{record.step.label}* again with {record.step.model_id}…"
     return (
-        f"### Reviewing *{record.step.label}*\n\nSend feedback for a revision, or accept "
-        "the latest version to continue."
+        f"### Reviewing *{record.step.label}*\n\nSend feedback for a revision, regenerate it "
+        f"(on {record.step.model_id} or another model), or accept the latest version to "
+        "continue."
     )
 
 
@@ -1494,6 +1557,8 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
     versions = record.versions
     for i, version in enumerate(versions):
         superseded = any(v.source == "editor" for v in versions[i + 1 :])
+        if version.source == "writer" and i > 0:
+            messages.append({"role": "user", "content": _write_again(version.model_id)})
         if version.source == "writer":
             message: dict[str, Any] = {"role": "assistant", "content": version.output or ""}
             if superseded:
@@ -1525,7 +1590,20 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
             messages.append({"role": "assistant", "content": version.output or "*Revising…*"})
     if not versions and record.output:  # from before versions were recorded
         messages.append({"role": "assistant", "content": record.output})
+    if record.rewrite and versions:
+        messages.append({"role": "user", "content": _write_again(record.step.model_id)})
+        messages.append({"role": "assistant", "content": "*Writing…*"})
     return messages
+
+
+def _outcome_summary(outcome: dict[int, EditStatus]) -> str:
+    """E.g. '2 applied, 1 rejected'."""
+    counts = {s: sum(1 for v in outcome.values() if v == s) for s in set(outcome.values())}
+    return ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
+
+
+def _write_again(model_id: str) -> str:
+    return f"*Write it again with {model_id}*"
 
 
 def _chapter_nav(steps: Sequence[StepRecord]) -> str:
@@ -1541,9 +1619,10 @@ def _editable_text(record: StepRecord) -> str | None:
     """
     A step's text to edit: its output, or its latest version while it's in review.
 
-    None if it can't be edited now: not written yet, or waiting for a revision on feedback.
+    None if it can't be edited now: not written yet, or waiting for a revision on feedback or
+    to be written again.
     """
-    if record.pending_feedback is not None:
+    if record.pending_feedback is not None or record.rewrite:
         return None
     if record.status == "review":
         return record.versions[-1].output if record.versions else None
@@ -1657,7 +1736,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
-        run.title or "—",
+        (run.title or "—") + (" (copy)" if run.copied_from else ""),
         run.genre_name,
         _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",
@@ -1706,10 +1785,12 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         lines.append(f"**Error:** `{run.error}`")
     s = run.settings
     editor = f" · editor {run.editor.model_id}" if run.editor else ""
+    copied = f" · copy of `{run.copied_from[:8]}`" if run.copied_from else ""
     lines.append(
         f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
         f"temperature {s.temperature} · min_p {s.min_p} · max_tokens {s.max_tokens}{editor} · "
-        f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`</small>"
+        f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`{copied}"
+        "</small>"
     )
     return "\n\n".join(lines)
 
@@ -1718,7 +1799,12 @@ def _stage(run: RunRecord, record: StepRecord) -> str:
     """What a running step is doing: writing (which attempt), editing or revising."""
     if record.pending_feedback is not None:
         return " · revising on your feedback"
-    if record.versions and run.editor is not None and record.step.kind == "chapter":
+    if (
+        record.versions
+        and not record.rewrite
+        and run.editor is not None
+        and record.step.kind == "chapter"
+    ):
         return f" · editing with {run.editor.model_id}"
     if record.started_at is None:
         return ""
