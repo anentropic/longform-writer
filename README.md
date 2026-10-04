@@ -103,7 +103,7 @@ Once edits have changed the chapters, **Redo Finalise** regenerates the title, t
 
 To compare editor models, run an editor pass with each and **Reject all** every time, so each model edits the same text. Then compare them in Past rounds and reopen the one you like best. Or apply one, read the story, restore, and try the next.
 
-Each chat message sends the context steps and the whole story: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation.
+Each chat message sends the context steps and the whole story: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation. A reply may think over the whole story and edit many chapters, so it gets at least 32,000 output tokens, whatever the run's `max_tokens`; you pay only for what it uses.
 
 ## Configuration
 

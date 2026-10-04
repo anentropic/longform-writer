@@ -22,6 +22,7 @@ from pydantic_ai import (
     UserPromptPart,
     capture_run_messages,
 )
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 
 from longform_writer.domain import StepEdit, StepSettings, Usage
 from longform_writer.editor import (
@@ -37,6 +38,7 @@ from longform_writer.llm import make_model_settings
 from longform_writer.pipeline import (
     Sleep,
     call_with_http_retries,
+    describe_model_failure,
     plan_editor,
     render_run_prompt,
     usage_of,
@@ -60,6 +62,14 @@ if TYPE_CHECKING:
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
+
+# The Revise chat's least max_tokens (the run's own is for writing one chapter): a reply may
+# reason over the whole story and edit many chapters. Only tokens used are charged.
+REVISE_MAX_TOKENS = 32_000
+
+
+class RevisionError(Exception):
+    """A round failed for a reason that reads well as it is (no exception type needed)."""
 
 
 class ChapterEdit(Edit):
@@ -233,7 +243,8 @@ async def revise_story(
             [r for r in repo.get_rounds(run_id) if r.round < round_number], steps
         )
         model = model_factory(current.model_id)
-        settings = make_model_settings(_settings(workspace, run, current.model_id))
+        step_settings = _settings(workspace, run, current.model_id)
+        settings = make_model_settings(step_settings)
         with capture_run_messages() as messages:
             try:
                 result = await call_with_http_retries(
@@ -248,6 +259,14 @@ async def revise_story(
                     run.settings,
                     sleep,
                 )
+            except UnexpectedModelBehavior as e:
+                problem, out_of_tokens = describe_model_failure(e, step_settings.max_tokens)
+                if not out_of_tokens:
+                    raise
+                raise RevisionError(
+                    f"{problem}. Reasoning tokens count towards max_tokens: lower the "
+                    f"reasoning effort for {current.model_id} in config.yaml"
+                ) from e
             finally:
                 spent.add(usage_of(messages))
         reply = result.output
@@ -357,7 +376,7 @@ async def _round_job(
             round_number,
             status="failed",
             usage=spent.usage,
-            error=f"{type(e).__name__}: {e}",
+            error=str(e) if isinstance(e, RevisionError) else f"{type(e).__name__}: {e}",
         )
 
 
@@ -516,7 +535,7 @@ def _settings(workspace: Workspace, run: RunRecord, model_id: str) -> StepSettin
     return StepSettings(
         temperature=run.settings.temperature,
         min_p=run.settings.min_p,
-        max_tokens=run.settings.max_tokens,
+        max_tokens=max(run.settings.max_tokens, REVISE_MAX_TOKENS),
         min_response_chars=0,
         extras=dict(workspace.config.models.get(model_id, {})),
     )

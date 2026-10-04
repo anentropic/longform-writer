@@ -641,7 +641,7 @@ async def _attempts[T](
             try:
                 result = await call_with_http_retries(call, settings, sleep)
             except UnexpectedModelBehavior as e:
-                problem, limit = _describe_model_failure(e, max_tokens)
+                problem, limit = describe_model_failure(e, max_tokens)
                 hit_token_limit |= limit
         # failed attempts cost tokens too (often all reasoning), so count every response
         usage = usage_of(messages)
@@ -680,7 +680,7 @@ async def _attempts[T](
     )
 
 
-def _describe_model_failure(error: UnexpectedModelBehavior, max_tokens: int) -> tuple[str, bool]:
+def describe_model_failure(error: UnexpectedModelBehavior, max_tokens: int) -> tuple[str, bool]:
     """Summarise a failed model call; the flag says whether it ran out of tokens."""
     if "token limit" in error.message.lower():
         return (
