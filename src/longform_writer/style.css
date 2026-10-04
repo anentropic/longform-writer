@@ -1,4 +1,5 @@
-:root {
+/* the theme sets these again for dark mode, on `:root.dark, :root .dark`: override both */
+:root, :root.dark, :root .dark {
   --text-xxs: 11px;
   --text-xs: 12px;
   --text-sm: 14px;
