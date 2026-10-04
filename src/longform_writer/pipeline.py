@@ -33,6 +33,8 @@ from longform_writer.prompts import (
     REVISE_PROMPT,
     background_block,
     guidance_block,
+    previous_story_block,
+    previous_story_note,
     render_prompt,
 )
 
@@ -41,7 +43,7 @@ if TYPE_CHECKING:
 
     from longform_writer.config import GenerationSettings, PipelineStep, Workspace
     from longform_writer.db import Repository
-    from longform_writer.domain import RunRecord, StepVersion
+    from longform_writer.domain import PreviousStory, RunRecord, StepVersion
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -142,6 +144,7 @@ def plan_steps(
     model_overrides: Mapping[str, str] | None = None,
     genre_guidance: Mapping[str, str] | None = None,
     background: str = "",
+    previous_story: PreviousStory | None = None,
 ) -> list[PlannedStep]:
     """
     Expand the configured pipeline into concrete steps with rendered prompts and models.
@@ -153,7 +156,7 @@ def plan_steps(
     config = workspace.config
     guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
     overrides = model_overrides or {}
-    common = _common_values(genre_name, story_prompt, settings, background)
+    common = _common_values(genre_name, story_prompt, settings, background, previous_story)
 
     planned: list[PlannedStep] = []
 
@@ -281,11 +284,20 @@ def revise_prompt(workspace: Workspace, feedback: str) -> str:
 
 
 def _common_values(
-    genre_name: str, story_prompt: str, settings: GenerationSettings, background: str
+    genre_name: str,
+    story_prompt: str,
+    settings: GenerationSettings,
+    background: str,
+    previous_story: PreviousStory | None = None,
 ) -> dict[str, object]:
+    # a sequel's previous story follows the background (see build_history for who sees it)
+    context = [
+        background_block(background),
+        *([previous_story_block(previous_story)] if previous_story else []),
+    ]
     return {
         "story_prompt": story_prompt.strip(),
-        "background_context": background_block(background),
+        "background_context": "\n\n".join(part for part in context if part),
         "genre_name": genre_name,
         "n_chapters": settings.n_chapters,
         "words_per_chapter": settings.words_per_chapter,
@@ -329,6 +341,7 @@ def plan_completion(
         settings=run.settings,
         genre_guidance=run.genre_guidance,
         background=run.background,
+        previous_story=run.previous_story,
     )
     added = [step for step in planned if step.name in wanted]
     return start, [replace(step, index=start + i) for i, step in enumerate(added)]
@@ -338,14 +351,20 @@ def _first[T](override: T | None, default: T) -> T:
     return default if override is None else override
 
 
-def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
+def build_history(
+    steps: Sequence[StepRecord], upto: int, previous_story: PreviousStory | None = None
+) -> list[ModelMessage]:
     """
     Replay completed steps before index `upto` as alternating user/assistant turns.
 
     A step revised on feedback replays its accepted output, then a short turn recalling the
     feedback, so later steps keep to it without replaying every draft. Feedback from before
     the user's own edit isn't recalled: their text replaced what it was about.
+
+    A sequel's previous story is replayed in full only to the steps before the chapters (and
+    the chapters, with `writer_sees_all`); other steps get a note and its last chapter.
     """
+    swap = _previous_story_swap(steps, upto, previous_story)
     history: list[ModelMessage] = []
     for record in steps:
         if record.step.index >= upto:
@@ -354,7 +373,8 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
             raise StepFailedError(
                 f"Cannot run step {upto}: earlier step {record.step.index} has no output"
             )
-        history.extend(_turn(record.step.prompt, record.output))
+        prompt = record.step.prompt.replace(*swap) if swap else record.step.prompt
+        history.extend(_turn(prompt, record.output))
         start = _base_version(record.versions)
         since = record.versions if start is None else record.versions[start + 1 :]
         feedback = [
@@ -368,14 +388,35 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
     return history
 
 
-def revision_history(steps: Sequence[StepRecord], record: StepRecord) -> list[ModelMessage]:
+def sees_full_previous_story(
+    steps: Sequence[StepRecord], upto: int, previous_story: PreviousStory
+) -> bool:
+    """Whether step `upto` sees a sequel's previous story in full (else a note)."""
+    chapters = [r.step.index for r in steps if r.step.kind == "chapter"]
+    if not chapters or upto < min(chapters):
+        return True
+    return previous_story.writer_sees_all and upto in chapters
+
+
+def _previous_story_swap(
+    steps: Sequence[StepRecord], upto: int, previous_story: PreviousStory | None
+) -> tuple[str, str] | None:
+    """(full text, note) to swap in replayed prompts for step `upto`, if it gets the note."""
+    if previous_story is None or sees_full_previous_story(steps, upto, previous_story):
+        return None
+    return previous_story_block(previous_story), previous_story_note(previous_story)
+
+
+def revision_history(
+    steps: Sequence[StepRecord], record: StepRecord, previous_story: PreviousStory | None = None
+) -> list[ModelMessage]:
     """
     History for revising a step on feedback: the step's base output and the rounds since.
 
     The base is its latest version that isn't a feedback revision: the writer's, the
     editor's, or the user's own edit (which earlier feedback rounds then don't follow).
     """
-    history = build_history(steps, record.step.index)
+    history = build_history(steps, record.step.index, previous_story)
     versions = record.versions
     start = _base_version(versions)
     base = versions[start].output if start is not None else None
@@ -508,7 +549,7 @@ async def _write(
     sleep: Sleep,
 ) -> None:
     step = record.step
-    history = build_history(steps, step.index)
+    history = build_history(steps, step.index, run.previous_story)
     model = model_factory(step.model_id)
     model_settings = make_model_settings(step.settings)
     result, usage = await _attempts(
@@ -594,7 +635,7 @@ async def _revise(
     step = record.step
     assert pending.prompt is not None
     prompt = pending.prompt
-    history = revision_history(steps, record)
+    history = revision_history(steps, record, run.previous_story)
     model = model_factory(pending.model_id)
     model_settings = make_model_settings(step.settings)
     result, usage = await _attempts(

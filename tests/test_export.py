@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import StepEdit
+from longform_writer.domain import PreviousStory, StepEdit
 from longform_writer.export import (
     file_stem,
     metadata,
@@ -107,6 +107,21 @@ async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_
     assert meta["genre"] == "Noir"
     assert [s["model"] for s in meta["steps"]][:2] == ["run/model", "test/other"]
     assert meta["steps"][0]["input_tokens"] > 0
+    assert meta["previous_story"] is None
+
+
+def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    sequel = dataclasses.replace(
+        run, previous_story=PreviousStory("The Last Witness", ("One.", "Two."))
+    )
+    assert metadata(sequel, repo.get_steps("run1"))["previous_story"] == {
+        "title": "The Last Witness",
+        "chapters": 2,
+        "writer_sees_all": False,
+    }
 
 
 def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):

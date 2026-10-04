@@ -14,6 +14,7 @@ from longform_writer.domain import (
     Finalise,
     NewRun,
     PlannedStep,
+    PreviousStory,
     RevisionEdit,
     RevisionRound,
     RoundKind,
@@ -35,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -58,7 +59,8 @@ CREATE TABLE IF NOT EXISTS runs (
     author_notes TEXT,
     mode TEXT NOT NULL DEFAULT 'one-shot',
     editor_json TEXT,
-    planner_model TEXT NOT NULL DEFAULT ''
+    planner_model TEXT NOT NULL DEFAULT '',
+    previous_story_json TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -220,6 +222,7 @@ _MIGRATIONS = {
         "ALTER TABLE runs ADD COLUMN planner_model TEXT NOT NULL DEFAULT ''",
         "UPDATE runs SET planner_model = writer_model",
     ],
+    9: ["ALTER TABLE runs ADD COLUMN previous_story_json TEXT"],
 }
 
 _RUN_SELECT = """
@@ -307,8 +310,8 @@ class Repository:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
                     genre_name, genre_json, story_prompt, background, settings_json, mode,
-                    editor_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    editor_json, previous_story_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -322,6 +325,7 @@ class Repository:
                     run.settings.model_dump_json(),
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
+                    json.dumps(asdict(run.previous_story)) if run.previous_story else None,
                 ),
             )
             _insert_steps(conn, run.id, steps)
@@ -854,6 +858,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         author_notes=row["author_notes"],
         mode=cast("RunMode", row["mode"]),
         editor=_editor_from_json(row["editor_json"]),
+        previous_story=_previous_story_from_json(row["previous_story_json"]),
     )
 
 
@@ -888,6 +893,17 @@ def _editor_from_json(value: str | None) -> EditorSettings | None:
         context_steps=data["context_steps"],
         recent_chapters=data["recent_chapters"],
         settings=StepSettings(**data["settings"]),
+    )
+
+
+def _previous_story_from_json(value: str | None) -> PreviousStory | None:
+    if value is None:
+        return None
+    data = cast("dict[str, Any]", json.loads(value))
+    return PreviousStory(
+        title=data["title"],
+        chapters=tuple(data["chapters"]),
+        writer_sees_all=data["writer_sees_all"],
     )
 
 

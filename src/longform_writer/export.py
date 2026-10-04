@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from longform_writer.domain import (
+        PreviousStory,
         RevisionRound,
         RunRecord,
         StepEdit,
@@ -55,12 +56,26 @@ def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: 
     return "\n\n".join(header) + "\n\n" + body + "\n"
 
 
+def previous_story_line(previous: PreviousStory) -> str:
+    """What a sequel's steps saw of its previous story."""
+    full, last = (
+        ("the planning steps and the chapters", "Finalise")
+        if previous.writer_sees_all
+        else ("the planning steps", "the chapters and Finalise")
+    )
+    return (
+        f'*Sequel to "{previous.title}": its full text ({len(previous.chapters)} chapters) went '
+        f"to {full}; {last} saw only its last chapter.*"
+    )
+
+
 def summary_markdown(run: RunRecord) -> str:
     """What went into the story (background, prompt) and what Finalise made of it."""
     not_yet = "*Not generated yet: use **Complete** to run the Finalise step.*"
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
+        *([previous_story_line(run.previous_story)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),
         "## Author's notes",
@@ -160,6 +175,13 @@ def metadata(
         "genre": run.genre_name,
         "genre_guidance": run.genre_guidance,
         "background": run.background,
+        "previous_story": {
+            "title": run.previous_story.title,
+            "chapters": len(run.previous_story.chapters),
+            "writer_sees_all": run.previous_story.writer_sees_all,
+        }
+        if run.previous_story
+        else None,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),
         "mode": run.mode,
