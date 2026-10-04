@@ -4,7 +4,7 @@ import asyncio
 from typing import TYPE_CHECKING
 
 import pytest
-from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart
+from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, ThinkingPart
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
@@ -12,6 +12,7 @@ from longform_writer.config import load_workspace
 from longform_writer.domain import StepEdit
 from longform_writer.pipeline import generate_run
 from longform_writer.revise import (
+    REVISE_MAX_TOKENS,
     ChapterEdit,
     apply_decisions,
     chat_history,
@@ -192,6 +193,27 @@ class TestChat:
         assert current.error is not None and current.error.startswith("ModelHTTPError")
         run = repo.get_run(run_id)
         assert run is not None and run.status == "completed"  # the run itself is untouched
+
+    async def test_reply_gets_a_larger_token_budget_and_says_when_reasoning_used_it(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        budgets: list[int | None] = []
+
+        def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            budgets.append((info.model_settings or {}).get("max_tokens"))
+            return ModelResponse(parts=[ThinkingPart("Hmm...")], finish_reason="length")
+
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.")
+        await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(all_reasoning))
+        assert budgets == [REVISE_MAX_TOKENS]  # not the run's 8000
+        (current,) = repo.get_rounds(run_id)
+        assert current.status == "failed"
+        assert current.error == (
+            f"no text: max_tokens ({REVISE_MAX_TOKENS}) used up before any text was written "
+            "(likely all reasoning). Reasoning tokens count towards max_tokens: lower the "
+            "reasoning effort for rev/model in config.yaml"
+        )
 
     async def test_cancelling_fails_the_round(self, repo: Repository, workspace: Workspace):
         run_id = await finished(repo, workspace)
