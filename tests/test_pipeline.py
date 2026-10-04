@@ -26,6 +26,7 @@ from longform_writer.pipeline import (
     generate_run,
     parse_finalise,
     plan_completion,
+    plan_steps,
     promote,
     revise_prompt,
 )
@@ -112,6 +113,24 @@ class TestPlanSteps:
             "plan": "test/other",  # from step config
             "chapters": "run/model",
         }
+
+    def test_planner_model_for_every_step_but_the_chapters(self, title_workspace: Workspace):
+        steps = plan_steps(
+            title_workspace,
+            genre_name="Noir",
+            story_prompt="A prompt.",
+            planner_model="planner/model",
+            writer_model="writer/model",
+            settings=title_workspace.config.generation,
+        )
+        assert [(s.label, s.model_id) for s in steps] == [
+            ("Brainstorm", "planner/model"),
+            ("Plan", "test/other"),  # its own model, from step config
+            ("Chapter 1", "writer/model"),
+            ("Chapter 2", "writer/model"),
+            ("Chapter 3", "writer/model"),
+            ("Title", "planner/model"),
+        ]
 
     def test_override_applies_to_all_chapters(self, workspace: Workspace):
         steps = make_steps(workspace, overrides={"plan": "ui/plan", "chapters": "ui/chapters"})
@@ -489,7 +508,8 @@ class TestPlanCompletion:
         repo.create_run(
             NewRun(
                 id="run1",
-                default_model="run/model",
+                planner_model="planner/model",
+                writer_model="run/model",
                 genre_name="Gone",  # no longer in genres.yaml
                 genre_guidance={"title": "Make it punchy."},
                 story_prompt="A prompt.",
@@ -502,7 +522,7 @@ class TestPlanCompletion:
         start, added = self.completion(repo, title_workspace)
         assert start == 6
         assert [(s.index, s.name, s.kind, s.model_id) for s in added] == [
-            (6, "title", "title", "run/model")
+            (6, "title", "title", "planner/model")  # the run's planner, not its writer
         ]
         assert added[0].prompt == "Title it.\n\nGenre guidance (Gone):\nMake it punchy."
 

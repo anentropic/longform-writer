@@ -136,7 +136,8 @@ def plan_steps(
     *,
     genre_name: str,
     story_prompt: str,
-    default_model: str,
+    planner_model: str,
+    writer_model: str,
     settings: GenerationSettings,
     model_overrides: Mapping[str, str] | None = None,
     genre_guidance: Mapping[str, str] | None = None,
@@ -145,7 +146,8 @@ def plan_steps(
     """
     Expand the configured pipeline into concrete steps with rendered prompts and models.
 
-    Model priority per step: run override (keyed by step name) > step config > run default.
+    Model priority per step: run override (keyed by step name) > step config > the run's
+    default: `writer_model` for chapters, `planner_model` for every other step.
     Genre guidance (prompt name -> text) defaults to the genre's `steps` in genres.yaml.
     """
     config = workspace.config
@@ -164,7 +166,8 @@ def plan_steps(
         chapter_number: int | None = None,
     ) -> None:
         step_config = pipeline_step.config
-        model_id = (overrides.get(pipeline_step.name) or step_config.model or default_model).strip()
+        default = writer_model if kind == "chapter" else planner_model
+        model_id = (overrides.get(pipeline_step.name) or step_config.model or default).strip()
         values: dict[str, object] = {
             **common,
             "genre_guidance": guidance_block(genre_name, guidance.get(prompt_name)),
@@ -321,7 +324,8 @@ def plan_completion(
         workspace,
         genre_name=run.genre_name,
         story_prompt=run.story_prompt,
-        default_model=run.default_model,
+        planner_model=run.planner_model,
+        writer_model=run.writer_model,
         settings=run.settings,
         genre_guidance=run.genre_guidance,
         background=run.background,

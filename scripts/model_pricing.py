@@ -23,7 +23,8 @@ def configured_models(config_path: Path) -> list[str]:
     config = load_config(config_path)
     ids = [
         *config.models,
-        config.default_model,
+        config.planner_model,
+        config.writer_model,
         *([config.editor.model] if config.editor.model else []),
         *(step.config.model for step in config.steps if step.config.model),
     ]

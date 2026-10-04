@@ -33,7 +33,8 @@ def test_shipped_workspace_loads():
         "chapters",
         "title",
     ]
-    assert workspace.config.default_model in workspace.config.models
+    assert workspace.config.planner_model in workspace.config.models
+    assert workspace.config.writer_model in workspace.config.models
     assert "Space Western" in workspace.genres
 
 
@@ -107,6 +108,14 @@ def test_unbalanced_braces_are_reported(tmp_path: Path):
 def test_pipeline_requires_exactly_one_chapters_step(tmp_path: Path, pipeline: str):
     config = MINIMAL_CONFIG.split("pipeline:")[0] + pipeline
     with pytest.raises(ConfigError, match="exactly one `type: chapters` step"):
+        load_workspace(write_workspace(tmp_path, config=config))
+
+
+def test_old_default_model_says_what_replaced_it(tmp_path: Path):
+    config = MINIMAL_CONFIG.replace(
+        "planner_model: test/default\nwriter_model: test/default", "default_model: test/default"
+    )
+    with pytest.raises(ConfigError, match="`default_model` is now two settings"):
         load_workspace(write_workspace(tmp_path, config=config))
 
 

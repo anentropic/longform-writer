@@ -185,7 +185,8 @@ def test_generate_uses_edited_guidance_and_background(
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
     gen = workspace.config.generation
     _tabs, run_id, _ = start_run(
-        "run/model",
+        "run/model",  # planner
+        "run/model",  # writer
         "Noir",
         "  Part one ended in fire.\n",
         NOIR_EXAMPLE,
@@ -227,14 +228,16 @@ def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManag
         workspace,
         genre_name="Noir",
         story_prompt="My own premise.",
-        default_model="run/model",
+        planner_model="run/model",
+        writer_model="run/model",
         settings=settings,
         model_overrides={"brainstorm": "ui/override", "chapters": "ui/chapters"},
     )
     repo.create_run(
         NewRun(
             id="run1",
-            default_model="run/model",
+            planner_model="run/model",
+            writer_model="run/model",
             genre_name="Noir",
             genre_guidance=workspace.genres["Noir"].steps,
             story_prompt="My own premise.",
@@ -255,9 +258,45 @@ def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManag
     return build_app(workspace, repo, jobs)
 
 
+def test_separate_planner_and_writer_models(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    gen = workspace.config.generation
+    _tabs, run_id, _ = handler(app, "start_run")(
+        "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+        gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+        *["(default)"] * 3, *NOIR_GUIDANCE,
+    )  # fmt: skip
+    jobs.wait(run_id, timeout=10)
+
+    run = repo.get_run(run_id)
+    assert run is not None
+    assert (run.planner_model, run.writer_model) == ("planner/model", "writer/model")
+    assert [s.step.model_id for s in repo.get_steps(run_id)] == [
+        "planner/model",
+        "test/other",  # the plan's own model, from config
+        *["writer/model"] * 3,
+    ]
+    _fingerprint, table, *_ = handler(app, "force_render")(run_id)
+    assert table["data"][0][7] == "planner/model / writer/model"
+    # reusing the run brings both back, with no per-step overrides
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert (form["planner"], form["writer"]) == ("planner/model", "writer/model")
+    assert form["step_models"] == ["(default)"] * 3
+
+    infos = handler(app, "update_default_infos")("p/model", "w/model")
+    assert [info["info"] for info in infos] == [
+        "(default) = p/model",
+        "(default) = test/other (from config)",
+        "(default) = w/model",
+    ]
+
+
 def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
-    selected, tabs, model, genre, background, prompt, n_chapters, _words, temp, *rest = values
+    selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
+    temp, *rest = rest
     _min_p, _max_tokens, mode, use_editor, editor_model, *per_step = rest
     return {
         "mode": mode,
@@ -265,7 +304,8 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
         "editor_model": editor_model,
         "selected": selected,
         "tabs": tabs,
-        "model": model,
+        "planner": planner,
+        "writer": writer,
         "genre": genre,
         "background": background,
         "prompt": prompt,
@@ -284,7 +324,7 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     form = unpack_form(select_in_table(["run1"], select(0, 0)))
     assert form["selected"] == gr.update()  # reusing doesn't change the Library selection
     assert form["tabs"].selected == "new"
-    assert form["model"] == "run/model"
+    assert (form["planner"], form["writer"]) == ("run/model", "run/model")
     assert form["genre"] == "Noir"
     assert form["background"] == "Part one ended in fire."
     assert form["prompt"] == "My own premise."
@@ -304,7 +344,7 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
 
     form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 1)))
     assert form["tabs"].selected == "new"
-    assert (form["model"], form["genre"], form["prompt"]) == ("run/model", "Noir", "")
+    assert (form["writer"], form["genre"], form["prompt"]) == ("run/model", "Noir", "")
     assert form["background"] == (
         'This story is a sequel to "The Last Witness". '
         "The previous story's author's notes and synopsis follow.\n\n"
@@ -452,8 +492,8 @@ def test_generate_with_interactive_mode_and_editor(
     ids: list[str] = []
     for editor_choice in ("(default)", "ed/model"):
         _tabs, run_id, _ = start_run(
-            "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter, gen.temperature,
-            gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
+            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
@@ -461,7 +501,7 @@ def test_generate_with_interactive_mode_and_editor(
 
     runs = [repo.get_run(run_id) for run_id in ids]
     assert [(r.mode, r.editor.model_id) for r in runs if r and r.editor] == [
-        ("interactive", "run/model"),  # (default): the all-steps model
+        ("interactive", "run/model"),  # (default): the writer model
         ("interactive", "ed/model"),
     ]
     assert all(r and r.status == "awaiting_review" for r in runs)

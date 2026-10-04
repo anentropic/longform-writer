@@ -155,13 +155,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         with gr.Tabs() as tabs:
             with gr.Tab("New story", id="new"), gr.Row():
                 with gr.Column(scale=3):
-                    model = gr.Dropdown(
-                        model_choices,
-                        value=config.default_model,
-                        allow_custom_value=True,
-                        label="Model (all steps)",
-                        info="Pick a preset or type any OpenRouter model code",
-                    )
+                    with gr.Row():
+                        planner_model = gr.Dropdown(
+                            model_choices,
+                            value=config.planner_model,
+                            allow_custom_value=True,
+                            label="Planner model",
+                            info="Every step but the chapters (planning, Finalise). Pick a "
+                            "preset or type any OpenRouter model code",
+                        )
+                        writer_model = gr.Dropdown(
+                            model_choices,
+                            value=config.writer_model,
+                            allow_custom_value=True,
+                            label="Writer model",
+                            info="The chapters",
+                        )
                     genre = gr.Dropdown(genre_names, value=genre_names[0], label="Genre")
                     background = gr.Textbox(
                         workspace.genres[genre_names[0]].background or "",
@@ -183,7 +192,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 value=DEFAULT_CHOICE,
                                 allow_custom_value=True,
                                 label=_step_row_label(step),
-                                info=_default_model_info(step, config.default_model),
+                                info=_default_model_info(
+                                    step, config.planner_model, config.writer_model
+                                ),
                             )
                             for step in pipeline
                         ]
@@ -200,7 +211,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             value=config.editor.model or DEFAULT_CHOICE,
                             allow_custom_value=True,
                             label="Editor model",
-                            info=f"{DEFAULT_CHOICE} = the all-steps model",
+                            info=f"{DEFAULT_CHOICE} = the writer model",
                         )
                     with gr.Accordion("Advanced", open=False):
                         n_chapters = gr.Slider(
@@ -428,16 +439,23 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[background, story_prompt, *guidance_boxes],
         )
 
-        def update_default_infos(all_steps_model: str) -> list[Any]:
-            return [gr.update(info=_default_model_info(step, all_steps_model)) for step in pipeline]
+        def update_default_infos(planner_id: str, writer_id: str) -> list[Any]:
+            return [
+                gr.update(info=_default_model_info(step, planner_id, writer_id))
+                for step in pipeline
+            ]
 
-        model.change(update_default_infos, inputs=model, outputs=step_models)
+        for default_model in (planner_model, writer_model):
+            default_model.change(
+                update_default_infos, inputs=[planner_model, writer_model], outputs=step_models
+            )
         reset_models.click(
             lambda: [DEFAULT_CHOICE] * len(step_models), inputs=None, outputs=step_models
         )
 
         def start_run(
-            model_id: str | None,
+            planner_id: str | None,
+            writer_id: str | None,
             genre_name: str | None,
             context: str | None,
             prompt: str | None,
@@ -453,8 +471,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         ) -> tuple[Any, str | None, str]:
             step_model_values = per_step[: len(step_models)]
             guidance_values = per_step[len(step_models) :]
-            if not model_id or not model_id.strip():
-                raise gr.Error("Choose or enter a model")
+            planner_id, writer_id = (planner_id or "").strip(), (writer_id or "").strip()
+            if not planner_id or not writer_id:
+                raise gr.Error("Choose or enter a planner and a writer model")
             if not genre_name or genre_name not in workspace.genres:
                 raise gr.Error("Choose a genre")
             if not prompt or not prompt.strip():
@@ -486,7 +505,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 workspace,
                 genre_name=genre_name,
                 story_prompt=prompt,
-                default_model=model_id.strip(),
+                planner_model=planner_id,
+                writer_model=writer_id,
                 settings=settings,
                 model_overrides=overrides,
                 genre_guidance=guidance,
@@ -497,7 +517,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 choice = (editor_choice or "").strip()
                 editor = plan_editor(
                     workspace,
-                    model_id=model_id if choice in ("", DEFAULT_CHOICE) else choice,
+                    model_id=writer_id if choice in ("", DEFAULT_CHOICE) else choice,
                     genre_name=genre_name,
                     story_prompt=prompt,
                     settings=settings,
@@ -507,7 +527,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run = repo.create_run(
                 NewRun(
                     id=uuid.uuid4().hex,
-                    default_model=model_id.strip(),
+                    planner_model=planner_id,
+                    writer_model=writer_id,
                     genre_name=genre_name,
                     genre_guidance=guidance,
                     story_prompt=prompt.strip(),
@@ -696,7 +717,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         render_inputs: list[Any] = [selected_run, proposal_key]
 
         new_story_inputs: list[Any] = [
-            model,
+            planner_model,
+            writer_model,
             genre,
             background,
             story_prompt,
@@ -731,7 +753,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 genre_value = gr.update()
             s = run.settings
             return [
-                run.default_model,
+                run.planner_model,
+                run.writer_model,
                 genre_value,
                 _sequel_background(run) if sequel else run.background,
                 "" if sequel else run.story_prompt,
@@ -871,7 +894,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 number = repo.start_round(
                     run.id,
                     "chat",
-                    (model_id or "").strip() or run.default_model,
+                    (model_id or "").strip() or run.writer_model,
                     request=message.strip(),
                 )
                 submit_round(
@@ -962,7 +985,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run = repo.get_run(run_id) if run_id else None
             if run is None:
                 return gr.update(), gr.update(), None
-            return run.default_model, _editor_pass_model(run, config.editor.model), None
+            return run.writer_model, _editor_pass_model(run, config.editor.model), None
 
         # --- Edit ---
 
@@ -1139,10 +1162,12 @@ def _step_row_label(step: PipelineStep) -> str:
     return f"{step.label} (all chapters)" if step.is_chapters else step.label
 
 
-def _default_model_info(step: PipelineStep, all_steps_model: str) -> str:
+def _default_model_info(step: PipelineStep, planner_model: str, writer_model: str) -> str:
     if step.config.model:
         return f"(default) = {step.config.model} (from config)"
-    return f"(default) = {all_steps_model or 'the all-steps model'}"
+    if step.is_chapters:
+        return f"(default) = {writer_model or 'the writer model'}"
+    return f"(default) = {planner_model or 'the planner model'}"
 
 
 def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
@@ -1185,17 +1210,18 @@ def _step_model_overrides(
     values: list[str] = []
     for pipeline_step in pipeline:
         used = [r.step.model_id for r in steps if r.step.name == pipeline_step.name]
-        default = pipeline_step.config.model or run.default_model
+        run_default = run.writer_model if pipeline_step.is_chapters else run.planner_model
+        default = pipeline_step.config.model or run_default
         # steps the run didn't have (pipeline changed since) fall back to the default
         values.append(used[0] if used and used[0] != default else DEFAULT_CHOICE)
     return values
 
 
 def _editor_pass_model(run: RunRecord, config_default: str | None) -> str:
-    """Run editor's default model: the run's editor's, else the configured one, else the run's."""
+    """Run editor's default model: the run's editor's, else the configured one, else its writer."""
     if run.editor is not None:
         return run.editor.model_id
-    return config_default or run.default_model
+    return config_default or run.writer_model
 
 
 _EDIT_ICONS = {"proposed": "•", "applied": "✅", "rejected": "✖️", "stale": "⚠️ stale"}
@@ -1403,7 +1429,7 @@ def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
     """The editor model dropdown value that reproduces a run's editor (or the default)."""
     if run.editor is None:
         return config_default or DEFAULT_CHOICE
-    if run.editor.model_id == run.default_model:
+    if run.editor.model_id == run.writer_model:
         return DEFAULT_CHOICE
     return run.editor.model_id
 
@@ -1563,6 +1589,13 @@ def _sequel_background(run: RunRecord) -> str:
     return "\n\n".join(parts)
 
 
+def _run_models(run: RunRecord) -> str:
+    """The run's default models: one if they're the same, else 'planner / writer'."""
+    if run.planner_model == run.writer_model:
+        return run.writer_model
+    return f"{run.planner_model} / {run.writer_model}"
+
+
 def _run_row(run: RunRecord) -> list[str]:
     prompt = run.story_prompt.replace("\n", " ")
     return [
@@ -1573,7 +1606,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.steps_done}/{run.steps_total}",
         run.title or "—",
         run.genre_name,
-        run.default_model,
+        _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",
     ]
 
