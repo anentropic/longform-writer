@@ -1,6 +1,7 @@
 """Tests for revising finished stories: the Revise chat, editor passes and applying edits."""
 
 import asyncio
+import sqlite3
 from typing import TYPE_CHECKING
 
 import pytest
@@ -10,7 +11,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import StepEdit
-from longform_writer.pipeline import generate_run, parse_finalise
+from longform_writer.pipeline import generate_run, parse_finalise, plan_completion
 from longform_writer.revise import (
     REVISE_MAX_TOKENS,
     ChapterEdit,
@@ -34,6 +35,7 @@ from .conftest import (
     FakeLLM,
     Reply,
     create_run,
+    finish_run,
     title_llm,
     user_prompts,
     write_workspace,
@@ -339,6 +341,27 @@ async def test_a_copy_is_titled_as_one(repo: Repository, title_workspace: Worksp
     )
     assert repo.get_steps(run_id)[-1].output == TITLE_REPLY
     assert finalise_is_stale(repo.get_steps("copy1"))  # its chapters changed since
+
+
+async def test_a_copy_of_an_old_format_finalise_is_titled_as_one(
+    repo: Repository, title_workspace: Workspace
+):
+    create_run(repo, title_workspace)
+    finish_run(repo)  # its Finalise as "Title: Old\nTeaser: Old."
+    with sqlite3.connect(repo.path) as conn:  # stored on the run as it was then
+        conn.execute("UPDATE runs SET title = 'Old', teaser = 'Old.' WHERE id = 'run1'")
+    number = repo.start_round("run1", "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits("run1", number, [(3, StepEdit("Done", "Finished", "Tone."))])
+    repo.finish_round("run1", number, status="ready")
+    apply_to_copy(repo, "run1", number, {1}, "copy1")
+
+    copy = repo.get_run("copy1")
+    assert copy is not None
+    assert (copy.title, copy.teaser, copy.synopsis) == ("Old (copy)", "Old.", "")
+    assert repo.get_steps("copy1")[-1].output == "Title: Old (copy)\nTeaser: Old."
+    # still an old-format Finalise, for Complete to redo
+    _start, added = plan_completion(title_workspace, copy, repo.get_steps("copy1"))
+    assert [s.kind for s in added] == ["title"]
 
 
 async def test_a_copy_without_finalise_keeps_no_title(repo: Repository, workspace: Workspace):

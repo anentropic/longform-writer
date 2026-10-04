@@ -7,6 +7,7 @@ applied ones become new chapter versions.
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -71,6 +72,8 @@ REVISE_MAX_TOKENS = 32_000
 
 # added to the title of a story saved as a copy
 COPY_MARK = "(copy)"
+# an old title-and-teaser Finalise reply's title line, up to the title itself
+_TITLE_LINE = re.compile(r"^([\s#*_>-]*title[\s*_]*:[ \t*_]*).*$", re.IGNORECASE | re.MULTILINE)
 
 
 class RevisionError(Exception):
@@ -449,17 +452,27 @@ def _mark_copy_title(repo: Repository, copy_id: str) -> None:
     """
     Title a copy 'Original title (copy)', as if the user had edited it: renaming drops it.
 
-    Left alone if it has no Finalise to edit, or one in the old title-and-teaser format.
+    A Finalise in the old title-and-teaser format gets only its title line changed, and keeps
+    no synopsis or author's notes (Complete still redoes it). Left alone if it has no title.
     """
+    run = repo.get_run(copy_id)
     title = next(
         (r for r in repo.get_steps(copy_id) if r.step.kind == "title" and r.status == "done"),
         None,
     )
-    finalise = parse_finalise(title.output or "") if title is not None else None
-    if title is None or not isinstance(finalise, Finalise):
+    if run is None or title is None or title.output is None:
         return
-    marked = replace(finalise, title=f"{finalise.title} {COPY_MARK}")
-    repo.edit_step(copy_id, title.step.index, output=format_finalise(marked), finalise=marked)
+    finalise = parse_finalise(title.output)
+    if isinstance(finalise, Finalise):
+        marked = replace(finalise, title=f"{finalise.title} {COPY_MARK}")
+        output = format_finalise(marked)
+    elif run.title:
+        # empty, like the synopsis and notes it never had, as far as anything reads them
+        marked = Finalise(f"{run.title} {COPY_MARK}", run.teaser or "", "", "")
+        output = _TITLE_LINE.sub(lambda m: m.group(1) + marked.title, title.output, count=1)
+    else:
+        return
+    repo.edit_step(copy_id, title.step.index, output=output, finalise=marked)
 
 
 def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:
