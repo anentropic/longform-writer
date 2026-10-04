@@ -224,6 +224,8 @@ FROM runs
 """
 
 _NO_USAGE = Usage()
+# the model_id of versions the user wrote (`manual`)
+MANUAL_MODEL_ID = "you"
 
 _TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled", "interrupted"})
 
@@ -499,6 +501,30 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
             if finalise is not None:
                 _save_finalise(conn, run_id, finalise)
+
+    def edit_step(
+        self, run_id: str, step_index: int, *, output: str, finalise: Finalise | None = None
+    ) -> None:
+        """
+        Save the user's own text for a step, as a `manual` version.
+
+        A done step's output becomes it (and `finalise` the run's, for a title step); a step
+        in review keeps it as its latest version, which Accept promotes.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            _keep_baseline(conn, run_id, step_index)
+            _insert_version(
+                conn, run_id, step_index, "manual", MANUAL_MODEL_ID, output, (), _NO_USAGE, now
+            )
+            cursor = conn.execute(
+                """UPDATE steps SET output = ?
+                WHERE run_id = ? AND step_index = ? AND status = 'done'""",
+                (output, run_id, step_index),
+            )
+            if cursor.rowcount and finalise is not None:
+                _save_finalise(conn, run_id, finalise)
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def set_mode(self, run_id: str, mode: RunMode) -> None:
         with self._connect() as conn:

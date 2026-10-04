@@ -119,6 +119,14 @@ def parse_finalise(text: str) -> Finalise | str:
     return Finalise(**sections)
 
 
+def format_finalise(finalise: Finalise) -> str:
+    """A title step's reply with these sections, as `prompts/title.md` asks for it."""
+    return (
+        f"Title: {finalise.title}\nTeaser: {finalise.teaser}\n"
+        f"Synopsis:\n{finalise.synopsis}\n\nAuthor's notes:\n{finalise.author_notes}"
+    )
+
+
 def _strip_decoration(value: str) -> str:
     return value.strip().strip("*_").strip().strip("\"'“”‘’").strip()
 
@@ -331,7 +339,8 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
     Replay completed steps before index `upto` as alternating user/assistant turns.
 
     A step revised on feedback replays its accepted output, then a short turn recalling the
-    feedback, so later steps keep to it without replaying every draft.
+    feedback, so later steps keep to it without replaying every draft. Feedback from before
+    the user's own edit isn't recalled: their text replaced what it was about.
     """
     history: list[ModelMessage] = []
     for record in steps:
@@ -342,9 +351,11 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
                 f"Cannot run step {upto}: earlier step {record.step.index} has no output"
             )
         history.extend(_turn(record.step.prompt, record.output))
+        start = _base_version(record.versions)
+        since = record.versions if start is None else record.versions[start + 1 :]
         feedback = [
             v.feedback
-            for v in record.versions
+            for v in since
             if v.source == "feedback" and v.output is not None and v.feedback
         ]
         if feedback:
@@ -355,20 +366,28 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
 
 def revision_history(steps: Sequence[StepRecord], record: StepRecord) -> list[ModelMessage]:
     """
-    History for revising a step on feedback: the step's first output and earlier rounds.
+    History for revising a step on feedback: the step's base output and the rounds since.
 
-    The first output is the editor's version if there is one, else the writer's.
+    The base is its latest version that isn't a feedback revision: the writer's, the
+    editor's, or the user's own edit (which earlier feedback rounds then don't follow).
     """
     history = build_history(steps, record.step.index)
-    base = [v for v in record.versions if v.source != "feedback"]
-    if not base or base[-1].output is None:
+    versions = record.versions
+    start = _base_version(versions)
+    base = versions[start].output if start is not None else None
+    if start is None or base is None:
         raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
-    history.extend(_turn(record.step.prompt, base[-1].output))
-    for version in record.versions:
+    history.extend(_turn(record.step.prompt, base))
+    for version in versions[start + 1 :]:
         if version.source == "feedback" and version.output is not None:
             assert version.prompt is not None
             history.extend(_turn(version.prompt, version.output))
     return history
+
+
+def _base_version(versions: Sequence[StepVersion]) -> int | None:
+    """The index of a step's latest version that isn't a feedback revision, if any."""
+    return max((i for i, v in enumerate(versions) if v.source != "feedback"), default=None)
 
 
 def _turn(prompt: str, output: str) -> list[ModelMessage]:

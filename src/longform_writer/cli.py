@@ -56,7 +56,7 @@ def main(argv: list[str] | None = None) -> None:
     from longform_writer.db import Repository
     from longform_writer.jobs import JobManager
     from longform_writer.llm import OpenRouterModels
-    from longform_writer.ui import CSS, build_app, resolve_theme
+    from longform_writer.ui import CSS, HEAD, build_app, resolve_theme
 
     try:
         theme = resolve_theme(config.ui.theme)
@@ -78,6 +78,7 @@ def main(argv: list[str] | None = None) -> None:
             server_port=args.port or config.server.port,
             allowed_paths=[str(config.exports_dir)],
             css=CSS,
+            head=HEAD,
             theme=theme,
         )
     finally:

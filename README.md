@@ -33,7 +33,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
-- **Library** tab: browse runs and watch progress live. Read the planning and the story, and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
+- **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's model, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Complete** it, which continues from the first unfinished step.
 
@@ -104,6 +104,12 @@ Once edits have changed the chapters, **Redo Finalise** regenerates the title, t
 To compare editor models, run an editor pass with each and **Reject all** every time, so each model edits the same text. Then compare them in Past rounds and reopen the one you like best. Or apply one, read the story, restore, and try the next.
 
 Each chat message sends the context steps and the whole story: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation. A reply may think over the whole story and edit many chapters, so it gets at least 32,000 output tokens, whatever the run's `max_tokens`; you pay only for what it uses.
+
+### Editing by hand
+
+The **Edit** tab lets you rewrite any step's text yourself: the brainstorm, the plan, a chapter, or the Finalise step, which shows as separate **Title**, **Teaser**, **Synopsis** and **Author's notes** fields. Pick a step, change the text and **Save**; **Discard changes** reloads it. Each save is a new version of the step (shown in the Revisions tab as *Edited by you*), so the earlier text is kept.
+
+You can edit whenever nothing is running for the run: a finished story, one paused for review, or one that failed or was cancelled. Saving doesn't rewrite the steps already written after the one you edit, but steps still to come replay your text, so you can fix the plan before the chapters are written. Editing the step in review changes what **Accept** accepts, and further feedback revises your text. If the step's text changed since you opened it (say, Revise edits were applied meanwhile), Save refuses rather than overwrite them.
 
 ## Configuration
 

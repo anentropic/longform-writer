@@ -13,7 +13,7 @@ import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import GenerationSettings
-from longform_writer.domain import ACTIVE_STATUSES, NewRun, RunMode
+from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, RunMode
 from longform_writer.export import (
     delete_exports,
     edits_markdown,
@@ -27,7 +27,10 @@ from longform_writer.export import (
 )
 from longform_writer.genres import Genre
 from longform_writer.pipeline import (
+    TEASER_MAX_CHARS,
     StepFailedError,
+    format_finalise,
+    parse_finalise,
     plan_completion,
     plan_editor,
     plan_steps,
@@ -89,6 +92,9 @@ MODE_CHOICES: list[tuple[str, RunMode]] = [("One-shot", "one-shot"), ("Interacti
 
 # Gradio 6 takes custom CSS at launch(); see cli.main. Edit style.css to restyle
 CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
+# and scripts in the page head: the Story tab's chapter links
+_NAV_JS = (Path(__file__).parent / "chapter_nav.js").read_text(encoding="utf-8")
+HEAD = f"<script>{_NAV_JS}</script>"
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
@@ -278,8 +284,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
                         bundle_dl = gr.DownloadButton("Bundle (.zip)", visible=False)
                     with gr.Tabs():
-                        with gr.Tab("Story"):
+                        with gr.Tab("Story"), gr.Row(equal_height=False):
                             story_view = gr.Markdown(elem_id="story-view")
+                            with gr.Column(scale=0, min_width=90, elem_id="chapter-nav-col"):
+                                chapter_nav = gr.HTML()
                         with gr.Tab("Planning"):
                             planning_view = gr.Markdown()
                         with gr.Tab("Steps"):
@@ -352,6 +360,27 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     restore_btn = gr.Button(
                                         "Restore to before this round", interactive=False
                                     )
+                        with gr.Tab("Edit"):
+                            edit_note = gr.Markdown()
+                            edit_step = gr.Dropdown([], value=None, label="Step")
+                            # what the chosen step held when loaded: {"index", "text", "fields"}
+                            edit_loaded = gr.State(None)
+                            edit_text = gr.Textbox(lines=20, max_lines=60, label="Text")
+                            with gr.Column(visible=False) as finalise_fields:
+                                edit_title = gr.Textbox(label="Title", max_lines=1)
+                                edit_teaser = gr.Textbox(
+                                    label="Teaser",
+                                    lines=2,
+                                    max_lines=4,
+                                    info=f"At most {TEASER_MAX_CHARS} characters",
+                                )
+                                edit_synopsis = gr.Textbox(label="Synopsis", lines=12, max_lines=40)
+                                edit_notes = gr.Textbox(
+                                    label="Author's notes", lines=12, max_lines=40
+                                )
+                            with gr.Row():
+                                save_edit_btn = gr.Button("Save", variant="primary")
+                                discard_edit_btn = gr.Button("Discard changes")
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -562,6 +591,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_review),
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
+                *edit_view(steps, editable=not active),
+                _chapter_nav(steps),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
@@ -601,6 +632,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_pass_btn,
             redo_finalise_btn,
             past_round,
+            edit_note,
+            edit_step,
+            save_edit_btn,
+            chapter_nav,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -638,6 +673,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_start),
                 gr.Button(visible=stale, interactive=can_start),
                 gr.update(choices=_round_choices(rounds)),
+            ]
+
+        def edit_view(steps: list[StepRecord], *, editable: bool) -> list[Any]:
+            """The Edit tab's outputs, in `view_outputs` order (its text loads on choosing)."""
+            note = (
+                "Edit a step's text and save it as a new version; the earlier ones are kept "
+                "(see Revisions). Steps already written after it aren't rewritten, but steps "
+                "still to come follow your text."
+                if editable
+                else "*Editing is available once nothing is running for this run.*"
+            )
+            return [
+                note,
+                gr.update(choices=_edit_choices(steps)),
+                gr.Button(interactive=editable),
             ]
 
         def force_render(run_id: str | None, current_key: str | None = None) -> list[Any]:
@@ -727,20 +777,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def complete_run(run_id: str | None) -> None:
             """Finish the run's pending steps, after adding any the pipeline now has."""
-            run = repo.get_run(run_id) if run_id else None
-            if run is None:
-                return
-            if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
-                gr.Warning("Run is already active")
-                return
-            if run.status == "awaiting_review":
-                gr.Warning("Run is waiting for your review: accept the step to continue")
-                return
-            # planned afresh, in case the view is stale
-            start, added = plan_completion(workspace, run, repo.get_steps(run.id))
-            if added:
-                repo.replace_steps_from(run.id, start, added)
-            jobs.submit(run.id)
+            # locked, so a Save in the Edit tab lands either before the run starts or not at all
+            with review_lock:
+                run = repo.get_run(run_id) if run_id else None
+                if run is None:
+                    return
+                if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
+                    gr.Warning("Run is already active")
+                    return
+                if run.status == "awaiting_review":
+                    gr.Warning("Run is waiting for your review: accept the step to continue")
+                    return
+                # planned afresh, in case the view is stale
+                start, added = plan_completion(workspace, run, repo.get_steps(run.id))
+                if added:
+                    repo.replace_steps_from(run.id, start, added)
+                jobs.submit(run.id)
 
         def step_in_review(run_id: str | None) -> tuple[RunRecord, StepRecord]:
             """The run and its step waiting for review; a gr.Error if there isn't one."""
@@ -912,6 +964,91 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 return gr.update(), gr.update(), None
             return run.default_model, _editor_pass_model(run, config.editor.model), None
 
+        # --- Edit ---
+
+        def load_edit(run_id: str | None, index: int | None) -> list[Any]:
+            """The chosen step's text: in the text box, or Finalise's in its own fields."""
+            steps = repo.get_steps(run_id) if run_id else []
+            record = next((r for r in steps if r.step.index == index), None)
+            text = _editable_text(record) if record is not None else None
+            if record is None or text is None:
+                return [
+                    gr.Textbox(value="", visible=True),
+                    gr.Column(visible=False),
+                    *[""] * 4,
+                    None,
+                ]
+            loaded = {"index": record.step.index, "text": text}
+            parsed = parse_finalise(text) if record.step.kind == "title" else None
+            if parsed is None or isinstance(parsed, str):
+                return [
+                    gr.Textbox(value=text, visible=True),
+                    gr.Column(visible=False),
+                    *[""] * 4,
+                    {**loaded, "fields": False},
+                ]
+            return [
+                gr.Textbox(value="", visible=False),
+                gr.Column(visible=True),
+                parsed.title,
+                parsed.teaser,
+                parsed.synopsis,
+                parsed.author_notes,
+                {**loaded, "fields": True},
+            ]
+
+        def save_edit(
+            run_id: str | None,
+            loaded: dict[str, Any] | None,
+            text: str | None,
+            title: str | None,
+            teaser: str | None,
+            synopsis: str | None,
+            notes: str | None,
+        ) -> dict[str, Any]:
+            """Save the edited text as the step's new version; returns what's now loaded."""
+            if not loaded:
+                raise gr.Error("Choose a step to edit")
+            with review_lock:
+                run = repo.get_run(run_id) if run_id else None
+                if run is None or run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
+                    raise gr.Error("Editing is available once nothing is running for this run")
+                record = next(
+                    (r for r in repo.get_steps(run.id) if r.step.index == loaded["index"]), None
+                )
+                current = _editable_text(record) if record is not None else None
+                if record is None or current is None:
+                    raise gr.Error("This step can't be edited now")
+                label = _edit_label(record)
+                if current != loaded["text"]:
+                    raise gr.Error(
+                        f"{label} has changed since you opened it. Copy your changes, then "
+                        "Discard changes to load the new text"
+                    )
+                if loaded["fields"]:
+                    finalise = _finalise_from_fields(title, teaser, synopsis, notes)
+                    if finalise == parse_finalise(current):
+                        gr.Info("No changes to save")
+                        return loaded
+                    output = format_finalise(finalise)
+                else:
+                    output = (text or "").strip()
+                    if not output:
+                        raise gr.Error("The text is empty")
+                    if output == current:
+                        gr.Info("No changes to save")
+                        return loaded
+                    parsed = parse_finalise(output) if record.step.kind == "title" else None
+                    if isinstance(parsed, str) and record.status == "done":
+                        raise gr.Error(f"Can't save {label}: {parsed}")
+                    finalise = parsed if isinstance(parsed, Finalise) else None
+                repo.edit_step(run.id, record.step.index, output=output, finalise=finalise)
+            gr.Info(f"Saved your edit to {label}")
+            return {**loaded, "text": output}
+
+        def clear_edit() -> None:
+            """Forget the chosen step when another run is selected."""
+
         def cancel(run_id: str | None) -> None:
             if run_id and not jobs.cancel(run_id):
                 gr.Warning("Run is not active")
@@ -965,6 +1102,31 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             button.click(action, inputs=[selected_run, past_round]).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             ).then(view_round, inputs=[selected_run, past_round], outputs=past_view_outputs)
+        edit_outputs: list[Any] = [
+            edit_text,
+            finalise_fields,
+            edit_title,
+            edit_teaser,
+            edit_synopsis,
+            edit_notes,
+            edit_loaded,
+        ]
+        selected_run.change(clear_edit, outputs=edit_step)
+        edit_step.change(load_edit, inputs=[selected_run, edit_step], outputs=edit_outputs)
+        discard_edit_btn.click(load_edit, inputs=[selected_run, edit_step], outputs=edit_outputs)
+        save_edit_btn.click(
+            save_edit,
+            inputs=[
+                selected_run,
+                edit_loaded,
+                edit_text,
+                edit_title,
+                edit_teaser,
+                edit_synopsis,
+                edit_notes,
+            ],
+            outputs=edit_loaded,
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         delete_btn.click(confirm_delete, outputs=[delete_btn, confirm_delete_btn])
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
@@ -1278,12 +1440,13 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
                 }
             )
             messages.append({"role": "assistant", "content": version.output or ""})
-        elif version.source == "restore":
+        elif version.source in ("restore", "manual"):
+            title = "Your edit" if version.source == "manual" else f"Restored ({version.model_id})"
             messages.append(
                 {
                     "role": "assistant",
                     "content": version.output or "",
-                    "metadata": {"title": f"Restored ({version.model_id})"},
+                    "metadata": {"title": title},
                 }
             )
         else:
@@ -1292,6 +1455,64 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
     if not versions and record.output:  # from before versions were recorded
         messages.append({"role": "assistant", "content": record.output})
     return messages
+
+
+def _chapter_nav(steps: Sequence[StepRecord]) -> str:
+    """Links to the Story tab's chapters; chapter_nav.js scrolls to them."""
+    chapters = [r.step.chapter_number for r in steps if r.step.kind == "chapter" and r.output]
+    if not chapters:
+        return ""
+    links = "".join(f'<a href="#" data-chapter="{n}">Ch {n}</a>' for n in chapters)
+    return f'<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>{links}</nav>'
+
+
+def _editable_text(record: StepRecord) -> str | None:
+    """
+    A step's text to edit: its output, or its latest version while it's in review.
+
+    None if it can't be edited now: not written yet, or waiting for a revision on feedback.
+    """
+    if record.pending_feedback is not None:
+        return None
+    if record.status == "review":
+        return record.versions[-1].output if record.versions else None
+    return record.output if record.status == "done" else None
+
+
+def _edit_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
+    """The Edit tab's steps: every one with text to edit, Finalise as 'Title & summary'."""
+    return [(_edit_label(r), r.step.index) for r in steps if _editable_text(r) is not None]
+
+
+def _edit_label(record: StepRecord) -> str:
+    return "Title & summary" if record.step.kind == "title" else record.step.label
+
+
+def _finalise_from_fields(
+    title: str | None, teaser: str | None, synopsis: str | None, notes: str | None
+) -> Finalise:
+    """The Edit tab's title and summary fields, checked as a Finalise reply would be."""
+    wanted = Finalise(
+        title=" ".join((title or "").split()),
+        teaser=" ".join((teaser or "").split()),
+        synopsis=(synopsis or "").strip(),
+        author_notes=(notes or "").strip(),
+    )
+    if not all((wanted.title, wanted.teaser, wanted.synopsis, wanted.author_notes)):
+        raise gr.Error("Fill in the title, teaser, synopsis and author's notes")
+    if len(wanted.teaser) > TEASER_MAX_CHARS:
+        raise gr.Error(f"The teaser is {len(wanted.teaser)} characters; at most {TEASER_MAX_CHARS}")
+    # saved as a Finalise reply, so it must read back the same
+    parsed = parse_finalise(format_finalise(wanted))
+    if isinstance(parsed, str) or (parsed.synopsis, parsed.author_notes) != (
+        wanted.synopsis,
+        wanted.author_notes,
+    ):
+        raise gr.Error(
+            "A line in the synopsis starts like the next section's label ('Author's notes:'); "
+            "reword it"
+        )
+    return parsed
 
 
 def _versions_summary(record: StepRecord) -> str:
@@ -1305,6 +1526,8 @@ def _versions_summary(record: StepRecord) -> str:
             parts.append(f"{version.source} ({len(version.edits)} edits)")
         elif version.source == "restore":
             parts.append(f"restored {version.model_id}")
+        elif version.source == "manual":
+            parts.append("your edit")
         else:
             feedback += 1
     if feedback:

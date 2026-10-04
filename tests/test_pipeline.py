@@ -709,6 +709,30 @@ class TestInteractive:
         ]
         assert replies(messages) == ["[run/model] Revise it: Shorter.", FEEDBACK_ACK]
 
+    async def test_feedback_after_your_own_edit_revises_your_text(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        run_id = create_run(repo, workspace, mode="interactive")
+        await generate_run(run_id, repo, fake_llm)
+        feedback(repo, workspace, run_id, 1, "Darker.")
+        await generate_run(run_id, repo, fake_llm)
+        repo.edit_step(run_id, 1, output="My ideas.")
+        feedback(repo, workspace, run_id, 1, "Shorter.")
+        await generate_run(run_id, repo, fake_llm)
+
+        # the revision started from the user's text, not the earlier feedback round
+        _, messages = fake_llm.calls[-1]
+        assert user_prompts(messages)[-2:] == [
+            repo.get_steps(run_id)[0].step.prompt,
+            "Revise it: Shorter.",
+        ]
+        assert replies(messages) == ["My ideas."]
+
+        # later steps recall only the feedback since the edit
+        await accept_current(repo, run_id, fake_llm)
+        _, messages = fake_llm.calls[-1]
+        assert f"{FEEDBACK_NOTE}\n\n- Shorter." in user_prompts(messages)
+
     async def test_switching_to_one_shot_finishes_the_run(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
     ):
