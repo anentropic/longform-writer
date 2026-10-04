@@ -57,7 +57,7 @@ pricing config="config.yaml":
 
 # List runs in the database (status, progress, genre, model)
 runs:
-    @sqlite3 -header -column {{db}} "SELECT substr(id, 1, 8) AS id, datetime(created_at, 'localtime') AS created, status, (SELECT COUNT(*) FROM steps WHERE run_id = runs.id AND status = 'done') || '/' || (SELECT COUNT(*) FROM steps WHERE run_id = runs.id) AS progress, genre_name AS genre, default_model AS model FROM runs ORDER BY created_at DESC"
+    @sqlite3 -header -column {{db}} "SELECT substr(id, 1, 8) AS id, datetime(created_at, 'localtime') AS created, status, (SELECT COUNT(*) FROM steps WHERE run_id = runs.id AND status = 'done') || '/' || (SELECT COUNT(*) FROM steps WHERE run_id = runs.id) AS progress, genre_name AS genre, CASE WHEN planner_model = writer_model THEN writer_model ELSE planner_model || ' / ' || writer_model END AS model FROM runs ORDER BY created_at DESC"
 
 # Open a SQLite shell on the database
 db:
