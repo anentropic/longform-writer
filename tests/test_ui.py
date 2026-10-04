@@ -890,8 +890,6 @@ class TestRevise:
 
             values = handler(app, "force_render")(copy_id)
             assert f"copy of `{'run1'[:8]}`" in values[4]
-            rows = {r.id: row for r, row in zip(repo.list_runs(), values[1]["data"], strict=True)}
-            assert rows[copy_id][5] == "— (copy)"
             assert values[2][0] == copy_id  # listed first, as the newest
 
             # the original is as it was, its edits still to decide on

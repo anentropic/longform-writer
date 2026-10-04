@@ -24,7 +24,7 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from longform_writer.domain import StepEdit, StepSettings, Usage
+from longform_writer.domain import Finalise, StepEdit, StepSettings, Usage
 from longform_writer.editor import (
     Edit,
     apply_edits,
@@ -39,6 +39,8 @@ from longform_writer.pipeline import (
     Sleep,
     call_with_http_retries,
     describe_model_failure,
+    format_finalise,
+    parse_finalise,
     plan_editor,
     render_run_prompt,
     usage_of,
@@ -66,6 +68,9 @@ logger = logging.getLogger(__name__)
 # The Revise chat's least max_tokens (the run's own is for writing one chapter): a reply may
 # reason over the whole story and edit many chapters. Only tokens used are charged.
 REVISE_MAX_TOKENS = 32_000
+
+# added to the title of a story saved as a copy
+COPY_MARK = "(copy)"
 
 
 class RevisionError(Exception):
@@ -436,7 +441,25 @@ def apply_to_copy(
     if not ticked:
         raise ValueError("Tick the edits to apply to the copy")
     repo.copy_run(run_id, copy_id)
+    _mark_copy_title(repo, copy_id)
     return apply_decisions(repo, copy_id, round_number, ticked)
+
+
+def _mark_copy_title(repo: Repository, copy_id: str) -> None:
+    """
+    Title a copy 'Original title (copy)', as if the user had edited it: renaming drops it.
+
+    Left alone if it has no Finalise to edit, or one in the old title-and-teaser format.
+    """
+    title = next(
+        (r for r in repo.get_steps(copy_id) if r.step.kind == "title" and r.status == "done"),
+        None,
+    )
+    finalise = parse_finalise(title.output or "") if title is not None else None
+    if title is None or not isinstance(finalise, Finalise):
+        return
+    marked = replace(finalise, title=f"{finalise.title} {COPY_MARK}")
+    repo.edit_step(copy_id, title.step.index, output=format_finalise(marked), finalise=marked)
 
 
 def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:
