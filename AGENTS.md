@@ -31,6 +31,11 @@ Private Python application (not a published library). Docs live in README.md onl
   since, so a manual edit drops the feedback it replaced
 - `build_history` replays a revised step as its accepted output plus a feedback note
   (`FEEDBACK_NOTE`/`FEEDBACK_ACK`), not its drafts
+- A sequel's `previous_story` (`PreviousStory`, snapshotted on the run) is appended to
+  `{background_context}` as `prompts.previous_story_block`. `build_history` swaps it for
+  `previous_story_note` (a note and its last chapter) in the prompts it replays, except for
+  steps before the chapters, and the chapters with `writer_sees_all`
+  (`sees_full_previous_story`); keep the block deterministic so the swap finds it
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits in
   sync with it

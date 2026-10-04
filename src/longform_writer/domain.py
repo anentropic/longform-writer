@@ -164,6 +164,20 @@ class Finalise:
 
 
 @dataclass(frozen=True)
+class PreviousStory:
+    """
+    The story a sequel follows, snapshotted when the sequel is created.
+
+    The steps before the chapters see its full text; the chapters and later steps see a note
+    and its last chapter, unless `writer_sees_all` gives the chapters the full text too.
+    """
+
+    title: str
+    chapters: tuple[str, ...]  # a tuple: Gradio hashes it, holding it in a gr.State
+    writer_sees_all: bool = False
+
+
+@dataclass(frozen=True)
 class NewRun:
     id: str
     # the defaults for steps without a model of their own: every step but the chapters, and
@@ -177,6 +191,7 @@ class NewRun:
     background: str = ""
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None
+    previous_story: PreviousStory | None = None  # a sequel's
 
 
 @dataclass(frozen=True)
@@ -199,6 +214,7 @@ class RunRecord:
     background: str = ""
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None  # None: chapters aren't edited
+    previous_story: PreviousStory | None = None  # a sequel's
     # written by the pipeline's `type: title` step, if it has one
     title: str | None = None
     teaser: str | None = None

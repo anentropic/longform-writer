@@ -12,7 +12,7 @@ from pydantic_ai import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Finalise, NewRun, StepEdit
+from longform_writer.domain import Finalise, NewRun, PreviousStory, StepEdit
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
 from longform_writer.ui import (
@@ -198,6 +198,8 @@ def test_generate_uses_edited_guidance_and_background(
         "one-shot",
         False,  # no editor
         "(default)",
+        None,  # not a sequel
+        False,
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -266,7 +268,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -297,11 +299,13 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
-    _min_p, _max_tokens, mode, use_editor, editor_model, *per_step = rest
+    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *per_step = rest
     return {
         "mode": mode,
         "use_editor": use_editor,
         "editor_model": editor_model,
+        "previous_story": previous,
+        "writer_sees_all": sees_all,
         "selected": selected,
         "tabs": tabs,
         "planner": planner,
@@ -335,10 +339,18 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     assert form["guidance"] == NOIR_GUIDANCE
 
 
+def write_chapters(repo: Repository, count: int, run_id: str = "run1") -> None:
+    chapters = [r for r in repo.get_steps(run_id) if r.step.kind == "chapter"]
+    for record in chapters[:count]:
+        text = f"Text of chapter {record.step.chapter_number}."
+        repo.promote_step(run_id, record.step.index, output=text)
+
+
 def test_sequel_cell_starts_from_synopsis_and_author_notes(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = app_with_finished_run(repo, workspace, jobs)
+    write_chapters(repo, 1)  # only written chapters count
     table = handler(app, "force_render")(None)[1]
     assert table["data"][0][1] == "➕ Sequel"
 
@@ -354,6 +366,52 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
     # the rest is reused as is
     assert form["step_models"] == ["ui/override", "(default)", "ui/chapters"]
     assert form["guidance"] == NOIR_GUIDANCE
+    # with the story itself as the previous story, for the planning steps only by default
+    previous = form["previous_story"]
+    assert previous == PreviousStory("The Last Witness", ("Text of chapter 1.",))
+    assert form["writer_sees_all"] is False
+    hash(previous)  # Gradio hashes it, held in a gr.State
+    box, note = handler(app, "show_sequel")(previous)
+    assert box.visible
+    assert note.startswith('**Sequel to "The Last Witness"**: the planning steps read its full')
+
+
+def test_generating_a_sequel_keeps_its_previous_story(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = app_with_finished_run(repo, workspace, jobs)
+    write_chapters(repo, 4)
+    values = handler(app, "select_in_table")(["run1"], select(0, 1))[2:]
+    values[4] = "What came next."  # the story prompt
+    values[14] = True  # writer sees all
+    _tabs, run_id, _ = handler(app, "start_run")(*values)
+    jobs.wait(run_id, timeout=10)
+
+    sequel = repo.get_run(run_id)
+    assert sequel is not None and sequel.previous_story is not None
+    assert (sequel.previous_story.title, sequel.previous_story.writer_sees_all) == (
+        "The Last Witness",
+        True,
+    )
+    summary = handler(app, "force_render")(run_id)[-2]
+    assert '*Sequel to "The Last Witness": its full text (4 chapters) went to the planning ' in (
+        summary
+    )
+
+    # reusing the sequel keeps its previous story; reusing a plain story has none
+    newest_first = [r.id for r in repo.list_runs()]
+    form = unpack_form(
+        handler(app, "select_in_table")(newest_first, select(newest_first.index(run_id), 0))
+    )
+    assert form["previous_story"] == sequel.previous_story
+    assert form["writer_sees_all"] is True
+    form = unpack_form(
+        handler(app, "select_in_table")(newest_first, select(newest_first.index("run1"), 0))
+    )
+    assert form["previous_story"] is None
+    assert handler(app, "not_a_sequel")() is None
+    box, note = handler(app, "show_sequel")(None)
+    assert (box.visible, note) == (False, "")
 
 
 def test_sequel_cell_needs_a_synopsis_or_author_notes(
@@ -494,6 +552,7 @@ def test_generate_with_interactive_mode_and_editor(
         _tabs, run_id, _ = start_run(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
+            None, False,
             *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)

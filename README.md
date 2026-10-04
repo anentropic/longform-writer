@@ -33,11 +33,23 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
   - Under *Advanced*, you can adjust the chapter count, words per chapter, temperature, min_p and max tokens.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
-- **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in.
+- **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in. See [Sequels](#sequels).
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Complete** it, which continues from the first unfinished step.
 
 **Complete** also brings older runs up to the current pipeline. If you've added steps to the end of the pipeline since a run was created, Complete adds them to the run and runs them, with the story so far as context. A Finalise step written before synopses and author's notes existed is also redone. The button names what it will add, e.g. *Complete (+ Finalise)*. Added steps use the run's own settings, genre guidance and background. Only steps after the run's last one can be added: a step inserted earlier in the pipeline can't be fitted into a conversation that has already moved past it.
+
+### Sequels
+
+**➕ Sequel** fills the New story form from a finished story: the author's notes and synopsis become the background context, and the story itself, all its chapters as they are now, becomes the new story's *previous story*. A note under the background says so; **Not a sequel** drops the previous story and keeps the background.
+
+Background context goes into the brainstorm prompt, and every step replays the conversation, so it reaches every step. A whole story is much bigger (a 16-chapter story is about 27K tokens), so a sequel handles it differently:
+
+- The steps before the chapters (brainstorm to characters, on the planner model) read the previous story in full, to plan what comes next.
+- The chapters and Finalise see the author's notes and synopsis as usual, plus a note that the planning had the full text, and the previous story's last chapter for continuity. The plan and characters carry the rest.
+- Tick **Writer sees the full previous story** to have every chapter re-read it too. That adds about the story's size to every chapter's input (over 400K tokens for 16 chapters, though it caches well), and the writer may echo its prose. It can be worth it for a short previous story or close stylistic continuity.
+
+A sequel of a sequel gets only its immediate predecessor in full: earlier stories carry over through the author's notes, which Finalise writes with the whole series in mind. The Summary tab says what the steps saw, and **↩ Reuse** on a sequel keeps its previous story.
 
 ## How generation works
 
@@ -164,7 +176,7 @@ Prompts use Python `str.format` placeholders. Write literal braces as `{{` and `
 | Placeholder | Value |
 |---|---|
 | `{story_prompt}` | the story prompt entered in the UI |
-| `{background_context}` | the background context entered in the UI, under a `Background context:` heading (empty if none) |
+| `{background_context}` | the background context entered in the UI, under a `Background context:` heading (empty if none); for a sequel, followed by the previous story (see [Sequels](#sequels)) |
 | `{genre_name}` | the selected genre |
 | `{genre_guidance}` | the genre's guidance for *this prompt* (empty if none) |
 | `{n_chapters}`, `{words_per_chapter}` | run settings |
