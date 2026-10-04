@@ -8,7 +8,14 @@ import pytest
 
 from longform_writer import db
 from longform_writer.db import SCHEMA_VERSION, Repository
-from longform_writer.domain import EditorSettings, Finalise, NewRun, StepEdit, Usage
+from longform_writer.domain import (
+    EditorSettings,
+    Finalise,
+    NewRun,
+    PreviousStory,
+    StepEdit,
+    Usage,
+)
 
 from .conftest import create_run, make_steps
 
@@ -265,6 +272,29 @@ def test_set_finalise(repo: Repository, workspace: Workspace):
     )
 
 
+def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    plain = repo.get_run("run1")
+    assert plain is not None and plain.previous_story is None
+    previous = PreviousStory("The Last Witness", ("One.", "Two."), writer_sees_all=True)
+    repo.create_run(
+        NewRun(
+            id="run2",
+            planner_model="run/model",
+            writer_model="run/model",
+            genre_name="Noir",
+            genre_guidance={},
+            story_prompt="A prompt.",
+            settings=workspace.config.generation,
+            previous_story=previous,
+        ),
+        make_steps(workspace),
+    )
+    sequel = repo.get_run("run2")
+    assert sequel is not None and sequel.previous_story == previous
+    hash(sequel.previous_story)  # Gradio hashes it in a gr.State
+
+
 def test_background_round_trips(repo: Repository, workspace: Workspace):
     repo.create_run(
         NewRun(
@@ -508,6 +538,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
         # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN previous_story_json")
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
         conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")
         conn.execute("PRAGMA user_version = 6")

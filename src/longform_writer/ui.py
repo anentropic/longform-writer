@@ -5,6 +5,7 @@ import html
 import re
 import threading
 import uuid
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -13,7 +14,7 @@ import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import GenerationSettings
-from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, RunMode
+from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
 from longform_writer.export import (
     delete_exports,
     edits_markdown,
@@ -161,8 +162,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             value=config.planner_model,
                             allow_custom_value=True,
                             label="Planner model",
-                            info="Every step but the chapters (planning, Finalise). Pick a "
-                            "preset or type any OpenRouter model code",
+                            info="Every step but the chapters (planning, Finalise)",
                         )
                         writer_model = gr.Dropdown(
                             model_choices,
@@ -179,12 +179,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         label="Background context",
                         info="Optional. Added to the brainstorm prompt, before the story prompt",
                     )
+                    # a sequel's previous story (a PreviousStory), snapshotted by ➕ Sequel
+                    sequel_source = gr.State(None)
+                    with gr.Column(visible=False) as sequel_box:
+                        sequel_note = gr.Markdown()
+                        writer_sees_all = gr.Checkbox(
+                            value=False,
+                            label="Writer sees the full previous story",
+                            info="Off: only the planning steps read it in full; the chapters "
+                            "get the background above and its last chapter. On: every chapter "
+                            "re-reads it too (more input tokens, and the writer may echo it)",
+                        )
+                        not_sequel_btn = gr.Button("Not a sequel", size="sm")
                     story_prompt = gr.Textbox(
                         workspace.genres[genre_names[0]].example or "",
                         lines=6,
                         label="Story prompt",
                         info="Pre-filled with the genre's example; edit or replace it",
                     )
+                    n_chapters = gr.Slider(2, 30, value=gen.n_chapters, step=1, label="Chapters")
                     with gr.Accordion("Per-step models", open=False):
                         step_models = [
                             gr.Dropdown(
@@ -214,9 +227,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             info=f"{DEFAULT_CHOICE} = the writer model",
                         )
                     with gr.Accordion("Advanced", open=False):
-                        n_chapters = gr.Slider(
-                            2, 30, value=gen.n_chapters, step=1, label="Chapters"
-                        )
                         words_per_chapter = gr.Number(
                             gen.words_per_chapter,
                             precision=0,
@@ -467,6 +477,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_mode: RunMode | None,
             edit_chapters: bool,
             editor_choice: str | None,
+            previous: PreviousStory | None,
+            writer_sees_all_value: bool,
             *per_step: str | None,
         ) -> tuple[Any, str | None, str]:
             step_model_values = per_step[: len(step_models)]
@@ -501,6 +513,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 for (prompt_name, _), value in zip(guidance_slots, guidance_values, strict=True)
                 if value and value.strip()
             }
+            previous_story = (
+                replace(previous, writer_sees_all=bool(writer_sees_all_value)) if previous else None
+            )
             steps = plan_steps(
                 workspace,
                 genre_name=genre_name,
@@ -511,6 +526,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 model_overrides=overrides,
                 genre_guidance=guidance,
                 background=context or "",
+                previous_story=previous_story,
             )
             editor = None
             if edit_chapters:
@@ -536,6 +552,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     background=(context or "").strip(),
                     mode=run_mode or "one-shot",
                     editor=editor,
+                    previous_story=previous_story,
                 ),
                 steps,
             )
@@ -730,6 +747,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             mode,
             use_editor,
             editor_model,
+            sequel_source,
+            writer_sees_all,
             *step_models,
             *guidance_boxes,
         ]
@@ -745,13 +764,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             Values for the New story form that reproduce a past run's parameters.
 
             A sequel keeps them too, but starts from the run's synopsis and author's notes
-            as background, with an empty story prompt.
+            as background, with an empty story prompt, and the run's chapters as its previous
+            story. Reusing a sequel keeps its previous story.
             """
             genre_value: Any = run.genre_name
             if run.genre_name not in workspace.genres:
                 gr.Warning(f"Genre {run.genre_name!r} is no longer in genres.yaml")
                 genre_value = gr.update()
             s = run.settings
+            steps = repo.get_steps(run.id)
+            previous = (
+                PreviousStory(
+                    title=story_title(run),
+                    chapters=tuple(
+                        r.output for r in steps if r.step.kind == "chapter" and r.output
+                    ),
+                )
+                if sequel
+                else run.previous_story
+            )
             return [
                 run.planner_model,
                 run.writer_model,
@@ -766,7 +797,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 run.mode,
                 run.editor is not None,
                 _editor_model_value(run, config.editor.model),
-                *_step_model_overrides(pipeline, run, repo.get_steps(run.id)),
+                previous,
+                previous.writer_sees_all if previous else False,
+                *_step_model_overrides(pipeline, run, steps),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
             ]
@@ -788,6 +821,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Warning("This story has no synopsis or author's notes yet")
                 return unchanged
             return [gr.update(), gr.Tabs(selected="new"), *reuse_run(run, sequel=sequel)]
+
+        def show_sequel(previous: PreviousStory | None) -> tuple[Any, str]:
+            """Show the sequel options while the form holds a previous story."""
+            if previous is None:
+                return gr.Column(visible=False), ""
+            return gr.Column(visible=True), _sequel_note(previous)
+
+        def not_a_sequel() -> None:
+            """Drop the previous story, keeping the background text."""
+
+        sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
+        not_sequel_btn.click(not_a_sequel, outputs=sequel_source)
 
         runs_table.select(
             select_in_table,
@@ -1574,6 +1619,14 @@ def _complete_label(steps: list[StepRecord], start: int, added: list[PlannedStep
 
 def _has_sequel_background(run: RunRecord) -> bool:
     return bool(run.synopsis or run.author_notes)
+
+
+def _sequel_note(previous: PreviousStory) -> str:
+    chars = sum(len(text) for text in previous.chapters)
+    return (
+        f'**Sequel to "{previous.title}"**: the planning steps read its full text '
+        f"({len(previous.chapters)} chapters, ~{max(1, round(chars / 4400))}K tokens)."
+    )
 
 
 def _sequel_background(run: RunRecord) -> str:
