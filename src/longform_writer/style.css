@@ -30,4 +30,25 @@
 .dark .diff-del { background: rgba(248, 81, 73, 0.25); color: #ffa198; }
 .dark .diff-ins { background: rgba(46, 160, 67, 0.25); color: #7ee787; }
 .dark .diff-cut { color: #ffa198; }
+/* the Story tab's chapter links: they stay in view while the story scrolls. Gradio's
+   `overflow: hidden` on its container would stop them sticking; `clip` crops the same */
+.gradio-container { overflow: clip !important; }
+#chapter-nav-col { position: sticky; top: var(--spacing-lg); align-self: flex-start; }
+#story-view h2 { scroll-margin-top: var(--spacing-xl); }
+.chapter-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: calc(100vh - 2 * var(--spacing-lg));
+  overflow-y: auto;
+  font-size: var(--text-sm);
+}
+.chapter-nav a {
+  padding: 2px var(--spacing-md);
+  border-radius: var(--radius-sm);
+  color: var(--body-text-color-subdued);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.chapter-nav a:hover { background: var(--background-fill-secondary); color: var(--body-text-color); }
 .virtual-row { font-size: calc(0.75 * var(--input-text-size)); }

@@ -92,6 +92,9 @@ MODE_CHOICES: list[tuple[str, RunMode]] = [("One-shot", "one-shot"), ("Interacti
 
 # Gradio 6 takes custom CSS at launch(); see cli.main. Edit style.css to restyle
 CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
+# and scripts in the page head: the Story tab's chapter links
+_NAV_JS = (Path(__file__).parent / "chapter_nav.js").read_text(encoding="utf-8")
+HEAD = f"<script>{_NAV_JS}</script>"
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
@@ -281,8 +284,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
                         bundle_dl = gr.DownloadButton("Bundle (.zip)", visible=False)
                     with gr.Tabs():
-                        with gr.Tab("Story"):
+                        with gr.Tab("Story"), gr.Row(equal_height=False):
                             story_view = gr.Markdown(elem_id="story-view")
+                            with gr.Column(scale=0, min_width=90, elem_id="chapter-nav-col"):
+                                chapter_nav = gr.HTML()
                         with gr.Tab("Planning"):
                             planning_view = gr.Markdown()
                         with gr.Tab("Steps"):
@@ -587,6 +592,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
                 *edit_view(steps, editable=not active),
+                _chapter_nav(steps),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
@@ -629,6 +635,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             edit_note,
             edit_step,
             save_edit_btn,
+            chapter_nav,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -1446,6 +1453,15 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
     if not versions and record.output:  # from before versions were recorded
         messages.append({"role": "assistant", "content": record.output})
     return messages
+
+
+def _chapter_nav(steps: Sequence[StepRecord]) -> str:
+    """Links to the Story tab's chapters; chapter_nav.js scrolls to them."""
+    chapters = [r.step.chapter_number for r in steps if r.step.kind == "chapter" and r.output]
+    if not chapters:
+        return ""
+    links = "".join(f'<a href="#" data-chapter="{n}">Ch {n}</a>' for n in chapters)
+    return f'<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>{links}</nav>'
 
 
 def _editable_text(record: StepRecord) -> str | None:

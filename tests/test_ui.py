@@ -1095,3 +1095,16 @@ class TestEdit:
             assert "My ideas." in str(llm.calls[-1])
         finally:
             jobs.shutdown()
+
+
+def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
+    app = build_app(workspace, repo, jobs)
+    create_run(repo, workspace)
+    assert handler(app, "force_render")("run1")[29] == ""  # nothing written yet
+
+    jobs.submit("run1")
+    jobs.wait("run1", timeout=10)
+    nav = handler(app, "force_render")("run1")[29]
+    assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
+    assert nav.count("data-chapter=") == 4  # Top and 3 chapters
+    assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav

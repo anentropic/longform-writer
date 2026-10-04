@@ -1,0 +1,14 @@
+// The Story tab's chapter links (ui._chapter_nav): scroll to the chapter's heading, found by
+// its text, since Gradio doesn't give markdown headings stable ids
+document.addEventListener("click", (event) => {
+  const link = event.target.closest(".chapter-nav a[data-chapter]");
+  const story = document.getElementById("story-view");
+  if (!link || !story) return;
+  event.preventDefault();
+  const wanted = link.dataset.chapter;
+  const target =
+    wanted === "top"
+      ? story
+      : [...story.querySelectorAll("h2")].find((h) => h.textContent.trim() === `Chapter ${wanted}`);
+  target?.scrollIntoView({ behavior: "smooth", block: "start" });
+});
