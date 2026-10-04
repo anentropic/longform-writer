@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -60,7 +60,8 @@ CREATE TABLE IF NOT EXISTS runs (
     mode TEXT NOT NULL DEFAULT 'one-shot',
     editor_json TEXT,
     planner_model TEXT NOT NULL DEFAULT '',
-    previous_story_json TEXT
+    previous_story_json TEXT,
+    copied_from TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -223,6 +224,7 @@ _MIGRATIONS = {
         "UPDATE runs SET planner_model = writer_model",
     ],
     9: ["ALTER TABLE runs ADD COLUMN previous_story_json TEXT"],
+    10: ["ALTER TABLE runs ADD COLUMN copied_from TEXT"],
 }
 
 _RUN_SELECT = """
@@ -232,6 +234,15 @@ SELECT runs.*,
     (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total
 FROM runs
 """
+
+# every table holding a run's data, and the column naming the run: `copy_run` copies them all
+_RUN_TABLES = (
+    ("runs", "id"),
+    ("steps", "run_id"),
+    ("step_versions", "run_id"),
+    ("revision_rounds", "run_id"),
+    ("revision_edits", "run_id"),
+)
 
 _NO_USAGE = Usage()
 # the model_id of versions the user wrote (`manual`)
@@ -343,6 +354,28 @@ class Repository:
             )
             _insert_steps(conn, run_id, steps)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
+
+    def copy_run(self, run_id: str, new_id: str) -> None:
+        """
+        Copy a run as `new_id`: its steps, versions and revision rounds, as they are now.
+
+        The copy is created now, so it lists first, and records which run it came from.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            # parents before children, for the foreign keys
+            for table, key in _RUN_TABLES:
+                columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+                values = ", ".join("?" if column == key else column for column in columns)
+                conn.execute(
+                    f"INSERT INTO {table} ({', '.join(columns)}) "  # noqa: S608 (our names)
+                    f"SELECT {values} FROM {table} WHERE {key} = ?",
+                    (new_id, run_id),
+                )
+            conn.execute(
+                "UPDATE runs SET created_at = ?, updated_at = ?, copied_from = ? WHERE id = ?",
+                (now, now, run_id, new_id),
+            )
 
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
@@ -481,6 +514,22 @@ class Repository:
                 """UPDATE steps SET status = 'pending', rewrite = 1
                 WHERE run_id = ? AND step_index = ?""",
                 (run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
+
+    def regenerate_step(
+        self, run_id: str, step_index: int, *, model_id: str, settings: StepSettings
+    ) -> None:
+        """
+        Have a step in review written again from scratch, on `model_id` from now on.
+
+        Its versions are kept; the new one is reviewed like the first.
+        """
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE steps SET model_id = ?, settings_json = ?, rewrite = 1
+                WHERE run_id = ? AND step_index = ?""",
+                (model_id, json.dumps(asdict(settings)), run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
@@ -859,6 +908,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         mode=cast("RunMode", row["mode"]),
         editor=_editor_from_json(row["editor_json"]),
         previous_story=_previous_story_from_json(row["previous_story_json"]),
+        copied_from=row["copied_from"],
     )
 
 

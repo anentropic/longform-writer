@@ -520,11 +520,7 @@ async def _process_step(
     if not record.versions or record.rewrite:
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
-    if (
-        run.editor is not None
-        and record.step.kind == "chapter"
-        and not any(v.source == "editor" for v in record.versions)
-    ):
+    if run.editor is not None and record.step.kind == "chapter" and _needs_editor(record):
         await _edit(repo, run, run.editor, steps, record, model_factory, sleep)
         steps, record = current()
     if (pending := record.pending_feedback) is not None:
@@ -536,6 +532,13 @@ async def _process_step(
         return True
     promote(repo, run.id, record)
     return False
+
+
+def _needs_editor(record: StepRecord) -> bool:
+    """Whether the writer's latest draft hasn't been edited yet (revisions aren't edited)."""
+    versions = record.versions
+    drafted = max((i for i, v in enumerate(versions) if v.source == "writer"), default=-1)
+    return not any(v.source == "editor" for v in versions[drafted + 1 :])
 
 
 def promote(repo: Repository, run_id: str, record: StepRecord) -> None:
