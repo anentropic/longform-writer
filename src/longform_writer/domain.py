@@ -166,7 +166,8 @@ class Finalise:
 @dataclass(frozen=True)
 class NewRun:
     id: str
-    # the defaults for steps without a model of their own: chapters, and every other step
+    # the defaults for steps without a model of their own: every step but the chapters, and
+    # the chapters
     planner_model: str
     writer_model: str
     genre_name: str
