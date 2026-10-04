@@ -10,7 +10,7 @@ Your job is to make small, targeted edits that fix real problems. You are not re
 
 - Contradictions with the plan, the character profiles or the earlier chapters: names, ages, relationships, places, objects, injuries, timeline, who knows what.
 - Characters acting or speaking out of character, or knowing things they haven't learned yet.
-- Confusing staging: who is speaking, where people are, what just happened.
+- Confusing staging: who is speaking, where people are, how are they posed when interacting physically, what just happened.
 - Logic slips, repeated information, and sentences that don't follow from the one before.
 
 ## Signs of AI-written prose
@@ -26,6 +26,7 @@ Your job is to make small, targeted edits that fix real problems. You are not re
 - Synonym cycling to avoid repeating a name or word ("the detective... the investigator... the sleuth").
 - AI vocabulary: tapestry, testament, delve, intricate, vibrant, palpable, unspoken, symphony, dance (figurative), echo (figurative), whisper (for non-speech).
 - Purple prose: stacked adjectives and metaphors that obscure rather than show.
+- Weird scents and tastes: chosen for the vibe of the words without regard for whether they make sense in context
 - Monotonous rhythm: runs of sentences with the same length and shape. Vary it where it drags, but don't chop prose that's working.
 - Dialogue that explains the plot, states feelings outright, or sounds like everyone talks the same way.
 
