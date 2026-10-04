@@ -10,5 +10,6 @@ document.addEventListener("click", (event) => {
     wanted === "top"
       ? story
       : [...story.querySelectorAll("h2")].find((h) => h.textContent.trim() === `Chapter ${wanted}`);
-  target?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  target?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
 });

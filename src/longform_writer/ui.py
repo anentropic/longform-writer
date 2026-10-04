@@ -777,20 +777,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def complete_run(run_id: str | None) -> None:
             """Finish the run's pending steps, after adding any the pipeline now has."""
-            run = repo.get_run(run_id) if run_id else None
-            if run is None:
-                return
-            if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
-                gr.Warning("Run is already active")
-                return
-            if run.status == "awaiting_review":
-                gr.Warning("Run is waiting for your review: accept the step to continue")
-                return
-            # planned afresh, in case the view is stale
-            start, added = plan_completion(workspace, run, repo.get_steps(run.id))
-            if added:
-                repo.replace_steps_from(run.id, start, added)
-            jobs.submit(run.id)
+            # locked, so a Save in the Edit tab lands either before the run starts or not at all
+            with review_lock:
+                run = repo.get_run(run_id) if run_id else None
+                if run is None:
+                    return
+                if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
+                    gr.Warning("Run is already active")
+                    return
+                if run.status == "awaiting_review":
+                    gr.Warning("Run is waiting for your review: accept the step to continue")
+                    return
+                # planned afresh, in case the view is stale
+                start, added = plan_completion(workspace, run, repo.get_steps(run.id))
+                if added:
+                    repo.replace_steps_from(run.id, start, added)
+                jobs.submit(run.id)
 
         def step_in_review(run_id: str | None) -> tuple[RunRecord, StepRecord]:
             """The run and its step waiting for review; a gr.Error if there isn't one."""

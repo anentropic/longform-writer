@@ -339,7 +339,8 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
     Replay completed steps before index `upto` as alternating user/assistant turns.
 
     A step revised on feedback replays its accepted output, then a short turn recalling the
-    feedback, so later steps keep to it without replaying every draft.
+    feedback, so later steps keep to it without replaying every draft. Feedback from before
+    the user's own edit isn't recalled: their text replaced what it was about.
     """
     history: list[ModelMessage] = []
     for record in steps:
@@ -350,9 +351,11 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
                 f"Cannot run step {upto}: earlier step {record.step.index} has no output"
             )
         history.extend(_turn(record.step.prompt, record.output))
+        start = _base_version(record.versions)
+        since = record.versions if start is None else record.versions[start + 1 :]
         feedback = [
             v.feedback
-            for v in record.versions
+            for v in since
             if v.source == "feedback" and v.output is not None and v.feedback
         ]
         if feedback:
@@ -370,7 +373,7 @@ def revision_history(steps: Sequence[StepRecord], record: StepRecord) -> list[Mo
     """
     history = build_history(steps, record.step.index)
     versions = record.versions
-    start = max((i for i, v in enumerate(versions) if v.source != "feedback"), default=None)
+    start = _base_version(versions)
     base = versions[start].output if start is not None else None
     if start is None or base is None:
         raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
@@ -380,6 +383,11 @@ def revision_history(steps: Sequence[StepRecord], record: StepRecord) -> list[Mo
             assert version.prompt is not None
             history.extend(_turn(version.prompt, version.output))
     return history
+
+
+def _base_version(versions: Sequence[StepVersion]) -> int | None:
+    """The index of a step's latest version that isn't a feedback revision, if any."""
+    return max((i for i, v in enumerate(versions) if v.source != "feedback"), default=None)
 
 
 def _turn(prompt: str, output: str) -> list[ModelMessage]:
