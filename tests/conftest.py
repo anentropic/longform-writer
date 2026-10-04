@@ -38,7 +38,8 @@ models:
   test/default:
   test/other:
     openrouter_reasoning: {effort: low}
-default_model: test/default
+planner_model: test/default
+writer_model: test/default
 generation:
   n_chapters: 3
   min_response_chars: 5
@@ -109,7 +110,8 @@ def make_steps(
         workspace,
         genre_name=genre,
         story_prompt="  A detective who is also the victim.  ",
-        default_model="run/model",
+        planner_model="run/model",
+        writer_model="run/model",
         settings=settings,
         model_overrides=overrides,
         background=background,
@@ -128,7 +130,8 @@ def create_run(
     repo.create_run(
         NewRun(
             id=run_id,
-            default_model="run/model",
+            planner_model="run/model",
+            writer_model="run/model",
             genre_name="Noir",
             genre_guidance=workspace.genres["Noir"].steps,
             story_prompt="A detective who is also the victim.",

@@ -23,7 +23,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
-    assert (run.status, run.genre_name, run.default_model) == ("pending", "Noir", "run/model")
+    assert (run.status, run.genre_name, run.writer_model) == ("pending", "Noir", "run/model")
     assert run.genre_guidance == workspace.genres["Noir"].steps
     assert run.settings == workspace.config.generation
     assert (run.steps_done, run.steps_total) == (0, 5)
@@ -269,7 +269,8 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
     repo.create_run(
         NewRun(
             id="run1",
-            default_model="run/model",
+            planner_model="run/model",
+            writer_model="run/model",
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
@@ -405,7 +406,8 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
     repo.create_run(
         NewRun(
             id="run1",
-            default_model="run/model",
+            planner_model="run/model",
+            writer_model="run/model",
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
@@ -505,9 +507,14 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     with sqlite3.connect(repo.path) as conn:
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
+        # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
+        conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
+    run = migrated.get_run("run1")
+    assert run is not None and (run.planner_model, run.writer_model) == ("run/model", "run/model")
     first, second = migrated.get_rounds("run1")
     assert first.applied_at == first_applied_at  # when its version was saved
     assert second.applied_at is None  # nothing of it was applied
