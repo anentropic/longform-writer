@@ -119,6 +119,14 @@ def parse_finalise(text: str) -> Finalise | str:
     return Finalise(**sections)
 
 
+def format_finalise(finalise: Finalise) -> str:
+    """A title step's reply with these sections, as `prompts/title.md` asks for it."""
+    return (
+        f"Title: {finalise.title}\nTeaser: {finalise.teaser}\n"
+        f"Synopsis:\n{finalise.synopsis}\n\nAuthor's notes:\n{finalise.author_notes}"
+    )
+
+
 def _strip_decoration(value: str) -> str:
     return value.strip().strip("*_").strip().strip("\"'“”‘’").strip()
 
@@ -355,16 +363,19 @@ def build_history(steps: Sequence[StepRecord], upto: int) -> list[ModelMessage]:
 
 def revision_history(steps: Sequence[StepRecord], record: StepRecord) -> list[ModelMessage]:
     """
-    History for revising a step on feedback: the step's first output and earlier rounds.
+    History for revising a step on feedback: the step's base output and the rounds since.
 
-    The first output is the editor's version if there is one, else the writer's.
+    The base is its latest version that isn't a feedback revision: the writer's, the
+    editor's, or the user's own edit (which earlier feedback rounds then don't follow).
     """
     history = build_history(steps, record.step.index)
-    base = [v for v in record.versions if v.source != "feedback"]
-    if not base or base[-1].output is None:
+    versions = record.versions
+    start = max((i for i, v in enumerate(versions) if v.source != "feedback"), default=None)
+    base = versions[start].output if start is not None else None
+    if start is None or base is None:
         raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
-    history.extend(_turn(record.step.prompt, base[-1].output))
-    for version in record.versions:
+    history.extend(_turn(record.step.prompt, base))
+    for version in versions[start + 1 :]:
         if version.source == "feedback" and version.output is not None:
             assert version.prompt is not None
             history.extend(_turn(version.prompt, version.output))

@@ -16,8 +16,8 @@ type StepKind = Literal["prompt", "chapter", "title"]
 # review: generated, waiting for the user to give feedback or accept it (interactive runs)
 type StepStatus = Literal["pending", "review", "done"]
 # revision: edits applied from the Revise chat on a finished story; restore: the text from
-# before a revision round, put back
-type VersionSource = Literal["writer", "editor", "feedback", "revision", "restore"]
+# before a revision round, put back; manual: text the user wrote in the Edit tab
+type VersionSource = Literal["writer", "editor", "feedback", "revision", "restore", "manual"]
 type RoundKind = Literal["chat", "editor"]
 # working: model calls running; ready: edits await a decision; done: decided (or none proposed)
 type RoundStatus = Literal["working", "ready", "done", "failed"]

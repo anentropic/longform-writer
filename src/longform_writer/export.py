@@ -97,6 +97,7 @@ _SOURCE_LABELS: dict[VersionSource, str] = {
     "feedback": "Revision on feedback",
     "revision": "Edits from the Revise chat",
     "restore": "Restored",
+    "manual": "Edited by you",
 }
 
 
