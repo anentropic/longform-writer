@@ -762,6 +762,26 @@ class TestSequel:
         assert full in user_prompts(revision_history(steps, steps[1], PREVIOUS))[0]  # the plan
         assert full not in user_prompts(revision_history(steps, steps[2], PREVIOUS))[0]
 
+    async def test_a_later_step_using_the_background_gets_the_note(
+        self, repo: Repository, tmp_path: Path
+    ):
+        # a custom step after the chapters whose own prompt has {background_context}
+        config = MINIMAL_CONFIG + "  wrapup:\n    min_response_chars: 1\n"
+        prompts = {**MINIMAL_PROMPTS, "wrapup": "Wrap up.\n\n{background_context}"}
+        workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
+        llm = FakeLLM()
+        run_id = sequel_run(repo, workspace, PREVIOUS)
+        await generate_run(run_id, repo, llm)
+
+        sent = last_prompt(llm.calls[-1][1])
+        assert sent.startswith("Wrap up.")
+        assert previous_story_note(PREVIOUS) in sent
+        assert "She found the body." not in sent
+        # and so does revising it on feedback
+        steps = repo.get_steps(run_id)
+        history = revision_history(steps, steps[-1], PREVIOUS)
+        assert "She found the body." not in user_prompts(history)[-1]
+
     async def test_completion_keeps_the_previous_story(
         self, repo: Repository, workspace: Workspace, title_workspace: Workspace
     ):
