@@ -74,7 +74,7 @@ models:
 # Default models for new runs (each can be changed in the UI): the planner writes every step
 # except the chapters (brainstorm, plan, ..., Finalise), the writer writes the chapters. A
 # step's own `model:` below overrides both.
-planner_model: google/gemini-3.8-flash
+planner_model: anthropic/claude-opus-5.5
 writer_model: google/gemini-3.8-flash
 
 # The optional chapter editor, switched on per run in the UI (New story > Editor). After
