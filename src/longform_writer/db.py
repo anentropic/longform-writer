@@ -35,14 +35,14 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
     id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    default_model TEXT NOT NULL,
+    writer_model TEXT NOT NULL,
     genre_name TEXT NOT NULL,
     genre_json TEXT NOT NULL,
     story_prompt TEXT NOT NULL,
@@ -57,7 +57,8 @@ CREATE TABLE IF NOT EXISTS runs (
     synopsis TEXT,
     author_notes TEXT,
     mode TEXT NOT NULL DEFAULT 'one-shot',
-    editor_json TEXT
+    editor_json TEXT,
+    planner_model TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -213,6 +214,12 @@ _MIGRATIONS = {
                 AND v.created_at > revision_rounds.created_at
         ) WHERE status = 'done'""",
     ],
+    8: [
+        # one default model for every step became a planner and a writer default
+        "ALTER TABLE runs RENAME COLUMN default_model TO writer_model",
+        "ALTER TABLE runs ADD COLUMN planner_model TEXT NOT NULL DEFAULT ''",
+        "UPDATE runs SET planner_model = writer_model",
+    ],
 }
 
 _RUN_SELECT = """
@@ -298,15 +305,16 @@ class Repository:
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
-                """INSERT INTO runs (id, created_at, updated_at, default_model, genre_name,
-                    genre_json, story_prompt, background, settings_json, mode, editor_json,
-                    status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
+                    genre_name, genre_json, story_prompt, background, settings_json, mode,
+                    editor_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
                     now,
-                    run.default_model,
+                    run.planner_model,
+                    run.writer_model,
                     run.genre_name,
                     json.dumps(run.genre_guidance),
                     run.story_prompt,
@@ -827,7 +835,8 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         id=row["id"],
         created_at=created_at,
         updated_at=updated_at,
-        default_model=row["default_model"],
+        planner_model=row["planner_model"],
+        writer_model=row["writer_model"],
         genre_name=row["genre_name"],
         genre_guidance=cast("dict[str, str]", json.loads(row["genre_json"])),
         story_prompt=row["story_prompt"],

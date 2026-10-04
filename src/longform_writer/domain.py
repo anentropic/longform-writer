@@ -166,7 +166,10 @@ class Finalise:
 @dataclass(frozen=True)
 class NewRun:
     id: str
-    default_model: str
+    # the defaults for steps without a model of their own: every step but the chapters, and
+    # the chapters
+    planner_model: str
+    writer_model: str
     genre_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
@@ -181,7 +184,8 @@ class RunRecord:
     id: str
     created_at: datetime
     updated_at: datetime
-    default_model: str
+    planner_model: str  # the default for steps other than chapters
+    writer_model: str  # the default for chapters
     genre_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
