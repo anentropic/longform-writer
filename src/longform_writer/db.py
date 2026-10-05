@@ -361,21 +361,57 @@ class Repository:
 
         The copy is created now, so it lists first, and records which run it came from.
         """
-        now = _ts(_now())
         with self._connect() as conn:
-            # parents before children, for the foreign keys
-            for table, key in _RUN_TABLES:
-                columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
-                values = ", ".join("?" if column == key else column for column in columns)
-                conn.execute(
-                    f"INSERT INTO {table} ({', '.join(columns)}) "  # noqa: S608 (our names)
-                    f"SELECT {values} FROM {table} WHERE {key} = ?",
-                    (new_id, run_id),
-                )
+            _copy_run(conn, run_id, new_id)
+
+    def fork_run(self, run_id: str, new_id: str, step_index: int) -> None:
+        """
+        Copy a run as `new_id` to carry on, interactively, from one of its done steps.
+
+        The steps before it are kept as they are. It waits for review with its text as it
+        is (its versions kept), and the steps after it are cleared to be written again, with
+        the run's Finalise if one of them made it. The copy starts with no revision rounds:
+        they were about the story as it was.
+        """
+        with self._connect() as conn:
+            _copy_run(conn, run_id, new_id)
+            conn.execute("DELETE FROM revision_rounds WHERE run_id = ?", (new_id,))
             conn.execute(
-                "UPDATE runs SET created_at = ?, updated_at = ?, copied_from = ? WHERE id = ?",
-                (now, now, run_id, new_id),
+                "DELETE FROM step_versions WHERE run_id = ? AND step_index > ?",
+                (new_id, step_index),
             )
+            conn.execute(
+                """UPDATE steps SET status = 'pending', output = NULL, attempts = 0,
+                    input_tokens = NULL, output_tokens = NULL, cache_read_tokens = NULL,
+                    started_at = NULL, finished_at = NULL, notes = '[]', rewrite = 0
+                WHERE run_id = ? AND step_index > ?""",
+                (new_id, step_index),
+            )
+            _keep_baseline(conn, new_id, step_index)
+            conn.execute(
+                """UPDATE steps SET status = 'review', rewrite = 0
+                WHERE run_id = ? AND step_index = ?""",
+                (new_id, step_index),
+            )
+            # a Finalise still to be written again takes its title and summary with it
+            redone = conn.execute(
+                "SELECT 1 FROM steps WHERE run_id = ? AND step_index > ? AND kind = 'title'",
+                (new_id, step_index),
+            ).fetchone()
+            conn.execute(
+                # started again: its first job sets started_at, as a new run's does
+                """UPDATE runs SET status = 'awaiting_review', mode = 'interactive',
+                    error = NULL, started_at = NULL, finished_at = NULL
+                WHERE id = ?""",
+                (new_id,),
+            )
+            if redone:
+                conn.execute(
+                    """UPDATE runs SET title = NULL, teaser = NULL, synopsis = NULL,
+                        author_notes = NULL
+                    WHERE id = ?""",
+                    (new_id,),
+                )
 
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
@@ -518,19 +554,34 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def regenerate_step(
-        self, run_id: str, step_index: int, *, model_id: str, settings: StepSettings
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        model_id: str,
+        settings: StepSettings,
+        prompt: str | None = None,
     ) -> None:
         """
-        Have a step in review written again from scratch, on `model_id` from now on.
+        Have a step in review written again from scratch, with its new model and settings.
 
+        They're its own from now on, as is `prompt` if given (e.g. for another word count).
         Its versions are kept; the new one is reviewed like the first.
         """
         with self._connect() as conn:
+            _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
-                """UPDATE steps SET model_id = ?, settings_json = ?, rewrite = 1
+                """UPDATE steps SET rewrite = 1, prompt = COALESCE(?, prompt)
                 WHERE run_id = ? AND step_index = ?""",
-                (model_id, json.dumps(asdict(settings)), run_id, step_index),
+                (prompt, run_id, step_index),
             )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
+
+    def set_step_models(self, run_id: str, models: Sequence[tuple[int, str, StepSettings]]) -> None:
+        """Give steps (by index) a model, with its settings, for when they're written."""
+        with self._connect() as conn:
+            for step_index, model_id, settings in models:
+                _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def set_step_status(self, run_id: str, step_index: int, status: StepStatus) -> None:
@@ -816,6 +867,33 @@ def _insert_version(
             *usage,
             now,
         ),
+    )
+
+
+def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
+    now = _ts(_now())
+    # parents before children, for the foreign keys
+    for table, key in _RUN_TABLES:
+        columns = [row[1] for row in conn.execute(f"PRAGMA table_info({table})")]
+        values = ", ".join("?" if column == key else column for column in columns)
+        conn.execute(
+            f"INSERT INTO {table} ({', '.join(columns)}) "  # noqa: S608 (our names)
+            f"SELECT {values} FROM {table} WHERE {key} = ?",
+            (new_id, run_id),
+        )
+    conn.execute(
+        "UPDATE runs SET created_at = ?, updated_at = ?, copied_from = ? WHERE id = ?",
+        (now, now, run_id, new_id),
+    )
+
+
+def _set_step_model(
+    conn: sqlite3.Connection, run_id: str, step_index: int, model_id: str, settings: StepSettings
+) -> None:
+    conn.execute(
+        """UPDATE steps SET model_id = ?, settings_json = ?
+        WHERE run_id = ? AND step_index = ?""",
+        (model_id, json.dumps(asdict(settings)), run_id, step_index),
     )
 
 
