@@ -97,7 +97,8 @@ generation:
   words_per_chapter: 1000
   temperature: 0.7
   min_p: 0.1
-  max_tokens: 8000          # per response, including any reasoning tokens
+  max_tokens: 8000          # per response, including any reasoning tokens; chapters get at
+                            # least 3 per word of words_per_chapter
   min_response_chars: 500   # shorter responses are retried, as are ones cut off at max_tokens
   content_retries: 5
   http_retries: 3
