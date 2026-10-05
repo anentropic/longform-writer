@@ -43,6 +43,8 @@ class StepSettings:
     max_tokens: int
     min_response_chars: int
     extras: dict[str, Any] = field(default_factory=dict[str, Any])
+    # a chapter's own word count, once regenerated with one (else the run's)
+    words_per_chapter: int | None = None
 
 
 @dataclass(frozen=True)

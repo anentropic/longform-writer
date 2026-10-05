@@ -171,12 +171,7 @@ def plan_steps(
         step_config = pipeline_step.config
         default = writer_model if kind == "chapter" else planner_model
         model_id = (overrides.get(pipeline_step.name) or step_config.model or default).strip()
-        values: dict[str, object] = {
-            **common,
-            "genre_guidance": guidance_block(genre_name, guidance.get(prompt_name)),
-        }
-        if chapter_number is not None:
-            values["chapter_number"] = chapter_number
+        values = _step_values(common, genre_name, guidance, prompt_name, chapter_number)
         planned.append(
             PlannedStep(
                 index=len(planned) + 1,
@@ -221,6 +216,54 @@ def plan_steps(
                 chapter_number=number,
             )
     return planned
+
+
+def _step_values(
+    common: Mapping[str, object],
+    genre_name: str,
+    guidance: Mapping[str, str],
+    prompt_name: str,
+    chapter_number: int | None,
+) -> dict[str, object]:
+    """A step's placeholder values: the run's, its genre guidance, and its chapter number."""
+    values: dict[str, object] = {
+        **common,
+        "genre_guidance": guidance_block(genre_name, guidance.get(prompt_name)),
+    }
+    if chapter_number is not None:
+        values["chapter_number"] = chapter_number
+    return values
+
+
+def reword_prompt(
+    workspace: Workspace, run: RunRecord, step: PlannedStep, words_per_chapter: int
+) -> str:
+    """
+    A step's prompt asking for another number of words per chapter.
+
+    Rendered again from its prompt file, which must still give exactly the step's prompt
+    (with its current word count): else edits made to the file since would come with it.
+    """
+    template = workspace.prompts.get(step.prompt_name)
+
+    def render(words: int) -> str:
+        assert template is not None
+        settings = run.settings.model_copy(update={"words_per_chapter": words})
+        common = _common_values(
+            run.genre_name, run.story_prompt, settings, run.background, run.previous_story
+        )
+        values = _step_values(
+            common, run.genre_name, run.genre_guidance, step.prompt_name, step.chapter_number
+        )
+        return render_prompt(template, **values)
+
+    current = step.settings.words_per_chapter or run.settings.words_per_chapter
+    if template is None or render(current) != step.prompt:
+        raise StepFailedError(
+            f"prompts/{step.prompt_name}.md has changed since this story was planned, so "
+            f"{step.label}'s word count can't be changed"
+        )
+    return render(words_per_chapter)
 
 
 def plan_editor(

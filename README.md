@@ -85,11 +85,19 @@ Every output a step goes through is kept as a version: the writer's, the editor'
 An interactive run pauses after every step, including each chapter, and the Library shows a review panel with the step's output. You can:
 
 - **Send feedback**: the step's model replies with a complete revision. Send more feedback to keep refining it.
-- **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own.
+- **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own. **Regenerate settings** can also change, for this step, the word count (chapters only), temperature, min_p and max tokens: a box left empty keeps the step's setting, shown above them. Like the model, they stay with the step for any feedback after. A new word count rewrites the chapter's prompt from its prompt file, so it's refused if that file has changed since the story was planned (the edit would come with it).
 - **Accept & continue**: the latest version becomes the step's output, and the run goes on to the next step.
 - **Accept & finish one-shot**: accept, then run the rest of the steps without pausing.
 
+**Models for the steps ahead** changes the model of the steps not written yet: choose a kind of step (each lists the steps of that kind still to come, and their model), for example the remaining chapters, and a model, then **Set model**. The model's settings from `config.yaml` come with it. The Steps tab shows each step's model.
+
 Later steps replay the accepted output followed by a short note listing the feedback you gave, so the writer keeps to it without replaying every draft. A paused run uses no model calls and survives a restart. If a revision or regeneration fails, **Complete** retries it.
+
+### Forking a story
+
+**Fork** (in a story's Library view) copies the story to take it a different way from one of its written steps. In the fork, the steps before the one you choose stay as they are, the one you choose waits for your review with its text as it is, and every step after it is cleared to be written again. The fork runs in interactive mode, so you can accept the step as it is, or give feedback, regenerate it or edit it first, and change the models of the steps ahead. **Accept & finish one-shot** writes the rest without pausing.
+
+The original isn't changed. The fork lists first in the Library and its header names the run it came from. If the steps written again include Finalise, the fork has no title until Finalise writes one. It starts with no Revise history, since that was about the story as it was.
 
 ### The chapter editor
 

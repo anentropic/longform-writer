@@ -37,6 +37,7 @@ from longform_writer.pipeline import (
     plan_steps,
     promote,
     revise_prompt,
+    reword_prompt,
 )
 from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
 from longform_writer.revise import (
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
         RunRecord,
         StepEdit,
         StepRecord,
+        StepSettings,
     )
     from longform_writer.jobs import JobManager
     from longform_writer.llm import ModelFactory
@@ -314,6 +316,50 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 scale=3,
                             )
                             regenerate_btn = gr.Button("Regenerate", scale=1)
+                        with gr.Accordion("Regenerate settings", open=False):
+                            regenerate_note = gr.Markdown()
+                            with gr.Row():
+                                regenerate_words = gr.Number(
+                                    None, precision=0, minimum=50, label="Words (chapters)"
+                                )
+                                regenerate_temperature = gr.Number(
+                                    None, minimum=0, maximum=2, step=0.05, label="Temperature"
+                                )
+                                regenerate_min_p = gr.Number(
+                                    None, minimum=0, maximum=1, step=0.01, label="min_p"
+                                )
+                                regenerate_max_tokens = gr.Number(
+                                    None, precision=0, minimum=256, label="Max tokens per response"
+                                )
+                        with (
+                            gr.Accordion("Models for the steps ahead", open=False),
+                            gr.Row(equal_height=True),
+                        ):
+                            ahead_step = gr.Dropdown(
+                                [],
+                                value=None,
+                                label="Steps",
+                                info="Every step of this kind not written yet",
+                                scale=2,
+                            )
+                            ahead_model = gr.Dropdown(
+                                model_choices,
+                                value=None,
+                                allow_custom_value=True,
+                                label="Model",
+                                scale=2,
+                            )
+                            ahead_btn = gr.Button("Set model", scale=1)
+                    with gr.Accordion("Fork", open=False), gr.Row(equal_height=True):
+                        fork_step = gr.Dropdown(
+                            [],
+                            value=None,
+                            label="Fork from",
+                            info="Copies the story to continue interactively: you review this "
+                            "step, then the steps after it are written again",
+                            scale=3,
+                        )
+                        fork_btn = gr.Button("Fork", scale=1)
                     with gr.Row():
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
                         planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
@@ -643,6 +689,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
+                _regenerate_note(run, review) if review else "",
+                gr.update(choices=_ahead_choices(steps)),
+                gr.Button(interactive=can_review),
+                gr.update(choices=_fork_choices(steps)),
+                gr.Button(interactive=not active),
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
                 *edit_view(steps, editable=not active),
@@ -676,6 +727,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept_btn,
             accept_finish_btn,
             regenerate_btn,
+            regenerate_note,
+            ahead_step,
+            ahead_btn,
+            fork_step,
+            fork_btn,
             revisions_view,
             revise_note,
             revise_chat,
@@ -926,17 +982,98 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
 
-        def regenerate(run_id: str | None, model_id: str | None) -> str:
-            """Write the step in review again, on the chosen model; resets the model choice."""
+        def regenerate(
+            run_id: str | None,
+            model_id: str | None,
+            words: float | None,
+            temperature: float | None,
+            min_p: float | None,
+            max_tokens: float | None,
+        ) -> tuple[str, None, None, None, None]:
+            """
+            Write the step in review again, on the chosen model and settings.
+
+            An empty setting keeps the step's own. Resets the choices.
+            """
             with review_lock:
                 run, record = step_in_review(run_id)
+                step = record.step
                 chosen = (model_id or "").strip()
-                chosen = record.step.model_id if chosen in ("", SAME_MODEL) else chosen
-                # the model's own settings (e.g. reasoning) come with it; the rest are the step's
-                settings = replace(record.step.settings, extras=dict(config.models.get(chosen, {})))
-                repo.regenerate_step(run.id, record.step.index, model_id=chosen, settings=settings)
+                chosen = step.model_id if chosen in ("", SAME_MODEL) else chosen
+                if words is not None and step.kind != "chapter":
+                    raise gr.Error("The word count is for chapters")
+                overrides = {
+                    "temperature": temperature,
+                    "min_p": min_p,
+                    "max_tokens": None if max_tokens is None else int(max_tokens),
+                    "words_per_chapter": None if words is None else int(words),
+                }
+                overrides = {k: v for k, v in overrides.items() if v is not None}
+                try:  # checked as a run's settings would be
+                    GenerationSettings.model_validate({**run.settings.model_dump(), **overrides})
+                except ValidationError as e:
+                    raise gr.Error(f"Invalid settings: {e}") from e
+                settings = replace(with_model(step.settings, chosen), **overrides)
+                prompt = None
+                if words is not None:
+                    try:
+                        prompt = reword_prompt(workspace, run, step, int(words))
+                    except StepFailedError as e:
+                        raise gr.Error(str(e)) from e
+                repo.regenerate_step(
+                    run.id, step.index, model_id=chosen, settings=settings, prompt=prompt
+                )
                 jobs.submit(run.id)
-            return SAME_MODEL
+            return SAME_MODEL, None, None, None, None
+
+        def with_model(settings: StepSettings, model_id: str) -> StepSettings:
+            """A step's settings on another model: its own (e.g. reasoning) come with it."""
+            return replace(settings, extras=dict(config.models.get(model_id, {})))
+
+        def paused_run(run_id: str | None, action: str) -> RunRecord:
+            """The run, if nothing is running for it; a gr.Error otherwise."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None or run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
+                raise gr.Error(f"{action} is available once nothing is running for this run")
+            return run
+
+        def set_ahead_model(run_id: str | None, name: str | None, model_id: str | None) -> None:
+            """Have the chosen kind of step use the chosen model, wherever not written yet."""
+            chosen = (model_id or "").strip()
+            if not name or not chosen:
+                raise gr.Error("Choose the steps and a model")
+            with review_lock:
+                run = paused_run(run_id, "Changing models")
+                ahead = [
+                    r
+                    for r in repo.get_steps(run.id)
+                    if r.status == "pending" and r.step.name == name
+                ]
+                if not ahead:
+                    raise gr.Error("Those steps have all been written")
+                repo.set_step_models(
+                    run.id,
+                    [(r.step.index, chosen, with_model(r.step.settings, chosen)) for r in ahead],
+                )
+            gr.Info(f"{_ahead_label(ahead)} will be written by {chosen}")
+
+        def fork(run_id: str | None, index: int | None) -> str:
+            """Copy the run to continue interactively from the chosen step; selects the copy."""
+            if index is None:
+                raise gr.Error("Choose a step to fork from")
+            with review_lock:
+                run = paused_run(run_id, "Forking")
+                record = next((r for r in repo.get_steps(run.id) if r.step.index == index), None)
+                if record is None or record.status != "done":
+                    raise gr.Error("Fork from a step that's been written")
+                fork_id = uuid.uuid4().hex
+                repo.fork_run(run.id, fork_id, record.step.index)
+            gr.Info(f"Forked from {record.step.label}: review it to continue")
+            return fork_id
+
+        def clear_choices() -> tuple[None, None]:
+            """Forget the chosen steps when another run is selected."""
+            return None, None
 
         # --- Revise (finished stories) ---
 
@@ -1196,9 +1333,24 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             button.click(accept_fn, inputs=selected_run).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             )
+        regenerate_overrides: list[Any] = [
+            regenerate_words,
+            regenerate_temperature,
+            regenerate_min_p,
+            regenerate_max_tokens,
+        ]
         regenerate_btn.click(
-            regenerate, inputs=[selected_run, regenerate_model], outputs=regenerate_model
+            regenerate,
+            inputs=[selected_run, regenerate_model, *regenerate_overrides],
+            outputs=[regenerate_model, *regenerate_overrides],
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        ahead_btn.click(set_ahead_model, inputs=[selected_run, ahead_step, ahead_model]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        fork_btn.click(fork, inputs=[selected_run, fork_step], outputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        selected_run.change(clear_choices, outputs=[ahead_step, fork_step])
         revise_send.click(
             send_revision, inputs=[selected_run, revise_model, revise_box], outputs=revise_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -1602,6 +1754,21 @@ def _outcome_summary(outcome: dict[int, EditStatus]) -> str:
     return ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
 
 
+def _regenerate_note(run: RunRecord, record: StepRecord) -> str:
+    """The step's settings now, which the Regenerate settings left empty keep."""
+    s = record.step.settings
+    words = (
+        f"~{s.words_per_chapter or run.settings.words_per_chapter} words · "
+        if record.step.kind == "chapter"
+        else ""
+    )
+    return (
+        f"*{record.step.label}* now: {words}temperature {s.temperature} · min_p {s.min_p} · "
+        f"max_tokens {s.max_tokens}. Leave a box empty to keep its setting; what you set stays "
+        "with the step, for feedback after too."
+    )
+
+
 def _write_again(model_id: str) -> str:
     return f"*Write it again with {model_id}*"
 
@@ -1627,6 +1794,34 @@ def _editable_text(record: StepRecord) -> str | None:
     if record.status == "review":
         return record.versions[-1].output if record.versions else None
     return record.output if record.status == "done" else None
+
+
+def _ahead_choices(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
+    """
+    Kinds of step (by pipeline step name) not all written yet, e.g. 'Chapters 4–8 · model'.
+
+    Each lists the steps of that kind still to be written, and their model(s).
+    """
+    ahead: dict[str, list[StepRecord]] = {}
+    for record in steps:
+        if record.status == "pending":
+            ahead.setdefault(record.step.name, []).append(record)
+    return [
+        (f"{_ahead_label(records)} · {', '.join(models_used(records))}", name)
+        for name, records in ahead.items()
+    ]
+
+
+def _ahead_label(records: Sequence[StepRecord]) -> str:
+    first, last = records[0].step, records[-1].step
+    if first.kind == "chapter" and len(records) > 1:
+        return f"Chapters {first.chapter_number}–{last.chapter_number}"
+    return first.label
+
+
+def _fork_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
+    """The steps a run can be forked from: those written."""
+    return [(r.step.label, r.step.index) for r in steps if r.status == "done"]
 
 
 def _edit_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
