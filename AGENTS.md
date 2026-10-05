@@ -24,8 +24,12 @@ Private Python application (not a published library). Docs live in README.md onl
   run, pauses the run as `awaiting_review` with the step in `review`. `repo.reopen_step` sets a
   done step's `rewrite` flag so it's written again in place (Redo Finalise), keeping its
   versions and the steps after it; `repo.regenerate_step` does the same for a step in review
-  (Regenerate), switching its model and `settings.extras`. The editor reruns on a chapter
-  whose latest writer version it hasn't edited (`_needs_editor`)
+  (Regenerate), switching its model and `settings.extras` (`repo.set_step_models` alone, for
+  the steps ahead), and any of its settings; a new word count re-renders its prompt
+  (`pipeline.reword_prompt`, only while its prompt file still renders its snapshot). `repo.fork_run` copies a run, puts a done step in review and clears the
+  steps after it (and their versions, the revision rounds, and a Finalise to be redone).
+  The editor reruns on a chapter whose latest writer version it hasn't edited
+  (`_needs_editor`)
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
   Feedback counts only since a step's latest non-feedback version (`_base_version`): a
