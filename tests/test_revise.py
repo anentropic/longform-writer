@@ -540,7 +540,10 @@ class TestComparingAndRestoring:
         # then chapter 1 was revised under schema 6, which didn't keep the text it replaced
         repo.add_version(run_id, 3, source="editor", model_id="ed/model", output="Edited.")
         with sqlite3.connect(repo.path) as conn:  # as applying a round does: still finished then
-            conn.execute("UPDATE steps SET output = 'Edited.' WHERE step_index = 3")
+            conn.execute(
+                "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = 3",
+                ("Edited.", run_id),
+            )
 
         chapter1 = repo.get_steps(run_id)[2]
         assert text_as_of(chapter1, repo.get_rounds(run_id)[0].created_at) is None
