@@ -107,27 +107,29 @@ The editor sees the outputs of the steps in `editor.context_steps` (by default F
 
 If the editor keeps failing, the run fails with the reason in the steps table. The written chapter is kept, so **Complete** only retries the edit.
 
-### Revising a finished story
+### Revising a story
 
-A completed story has a **Revise** tab in the Library:
+A completed story, or one paused for review in interactive mode, has a **Revise** tab in the Library:
 
-- **Send** a message to talk about the story with a model (by default the one that wrote it). Ask a question, or ask for a change ("the detective's motive is unclear in chapters 3 and 7"). The model sees `prompts/revise_story.md` as instructions, the outputs of `editor.context_steps`, the whole story as it is now, and the conversation so far. Its reply can include edits to any chapters.
-- **Run editor** has the editor go over every chapter again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept.
+- **Send** a message to talk about the story with a model (by default the one that wrote the chapters, or the planner while the story is still being written). Ask a question, or ask for a change ("the detective's motive is unclear in chapters 3 and 7"). The model sees `prompts/revise_story.md` as instructions, the outputs of `editor.context_steps`, every chapter written so far as it is now, and the conversation so far. Its reply can include edits to the steps ticked under **May edit**: any written step but Finalise. By default that's every chapter of a finished story, or the plan (the steps in `editor.context_steps`) of one paused for review.
+- **Run editor** has the editor go over every chapter written again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept.
 
-Proposed edits appear as cards, grouped by chapter, each with a red/green word-level diff and some of the text around it. Untick any you don't want, then **Apply ticked**, or **Reject all**. Nothing changes until you do, and you decide on one batch before sending another message. Applied edits become new versions of their chapters, shown in the Revisions tab. An edit that no longer matches its chapter exactly once, for example because another applied edit changed the same text, is marked *stale* and skipped. The next chat reply is told which of its edits you applied.
+Proposed edits appear as cards, grouped by step, each with a red/green word-level diff and some of the text around it. Untick any you don't want, then **Apply ticked**, or **Reject all**. Nothing changes until you do, and you decide on one batch before sending another message. Applied edits become new versions of their steps, shown in the Revisions tab. An edit that no longer matches its step's text exactly once, for example because another applied edit changed the same text, is marked *stale* and skipped. The next chat reply is told which of its edits you applied.
+
+**Changing course mid-story.** When the chapters have gone somewhere the plan didn't expect, revise the plan while the run is paused for review: tick only the plan steps, and talk through where the rest of the story should go. The model has read the chapters written so far, so the revised plan can build on them. It isn't shown the step in review, which is a draft. Applied edits to the plan are what every chapter still to come replays. The chapter in review was drafted from the old plan, so its review panel says so: **Regenerate** writes it again from the plan as it is now. Reviewing waits while the chat is working or its edits await a decision.
 
 **Apply ticked to a copy** saves the story as a new one in the Library, with the ticked edits applied to it, and opens it. The copy has everything the original had, including its version history and the Revise conversation, so you can keep revising it. The original doesn't change, and its edits still wait for you to decide on them. The copy is titled "*Original title* (copy)", saved as your edit to its Title & summary, so renaming it in the Edit tab (or **Redo Finalise**) drops the mark. Its header names the run it was copied from.
 
-Once edits have changed the chapters, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now. The previous Finalise stays in the step's history.
+Once edits have changed the chapters of a finished story, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now. The previous Finalise stays in the step's history.
 
 **Past rounds** lists every chat reply and editor pass, with what became of its edits. Pick one to see its edits as diffs against the text they were proposed for, each marked applied, rejected or stale. From there:
 
 - **Reopen unapplied edits** offers a round's rejected (or stale) edits again as tick cards. They're checked against the story as it is now, and any that no longer fit start unticked, with the reason.
-- **Restore to before this round** puts every chapter back to its text from just before that round was applied, undoing it and any later rounds. The restore is saved as new versions, so nothing is lost and you can still reopen or restore other rounds afterwards. It refuses, changing nothing, if a chapter's text from then wasn't kept: stories revised before version history kept original text lost it.
+- **Restore to before this round** puts every written step back to its text from just before that round was applied, undoing it and any later rounds. Chapters accepted since the round are kept as they are. The restore is saved as new versions, so nothing is lost and you can still reopen or restore other rounds afterwards. It refuses, changing nothing, if a step's text from then wasn't kept: stories revised before version history kept original text lost it.
 
 To compare editor models, run an editor pass with each and **Reject all** every time, so each model edits the same text. Then compare them in Past rounds and reopen the one you like best. Or apply one, read the story, restore, and try the next.
 
-Each chat message sends the context steps and the whole story: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation. A reply may think over the whole story and edit many chapters, so it gets at least 32,000 output tokens, whatever the run's `max_tokens`; you pay only for what it uses.
+Each chat message sends the context steps (and any other steps it may edit) and the whole story written so far: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation. A reply may think over the whole story and edit many chapters, so it gets at least 32,000 output tokens, whatever the run's `max_tokens`; you pay only for what it uses.
 
 ### Editing by hand
 
@@ -198,7 +200,7 @@ Two prompt files aren't pipeline steps:
 
 - `editor.md`: the chapter editor's instructions. It takes the same placeholders as the other prompts except `{chapter_number}`. Genres can give it guidance under `steps: editor:`, which also gets a box on the New story form.
 - `revise.md`: the user turn sent with your feedback in interactive mode. Its only placeholder is `{feedback}`.
-- `revise_story.md`: the Revise chat's instructions for a finished story. It takes the same placeholders as `editor.md`, and genres can guide it under `steps: revise_story:`.
+- `revise_story.md`: the Revise chat's instructions, for a finished story or one paused for review. Keep its rules on edits in line with the chat's checks (an edit names its part by heading, and its `find` matches that part's text exactly once). It takes the same placeholders as `editor.md`, and genres can guide it under `steps: revise_story:`.
 
 Unknown placeholders and missing prompt files are reported at startup.
 

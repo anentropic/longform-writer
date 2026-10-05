@@ -1,8 +1,9 @@
 """
-Revising a finished story: the Revise chat and editor passes.
+Revising a story: the Revise chat and editor passes.
 
 Both propose edits in rounds. Nothing changes until the user decides which to apply; the
-applied ones become new chapter versions.
+applied ones become new versions of the steps they edit. A story can be revised once it's
+finished, or while it's paused for review: then edits to its plan shape the chapters to come.
 """
 
 import asyncio
@@ -32,7 +33,6 @@ from longform_writer.editor import (
     check_edits,
     editor_agent,
     editor_message,
-    retry_message,
     step_edits,
 )
 from longform_writer.llm import make_model_settings
@@ -56,10 +56,12 @@ if TYPE_CHECKING:
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditStatus,
+        PlannedStep,
         RevisionEdit,
         RevisionRound,
         RoundStatus,
         RunRecord,
+        RunStatus,
         StepRecord,
     )
     from longform_writer.llm import ModelFactory
@@ -69,6 +71,9 @@ logger = logging.getLogger(__name__)
 # The Revise chat's least max_tokens (the run's own is for writing one chapter): a reply may
 # reason over the whole story and edit many chapters. Only tokens used are charged.
 REVISE_MAX_TOKENS = 32_000
+
+# the run statuses a story can be revised in (while no job is running for it)
+REVISABLE_STATUSES: frozenset[RunStatus] = frozenset({"completed", "awaiting_review"})
 
 # added to the title of a story saved as a copy
 COPY_MARK = "(copy)"
@@ -80,58 +85,172 @@ class RevisionError(Exception):
     """A round failed for a reason that reads well as it is (no exception type needed)."""
 
 
-class ChapterEdit(Edit):
-    chapter: int = Field(description="The number of the chapter this edit changes")
+class PartEdit(Edit):
+    part: str = Field(
+        description="The heading of the part this edit changes, e.g. `Chapter 3` or `Final plan`"
+    )
 
 
 class ReviseReply(BaseModel):
     message: str = Field(description="What you say to the author")
-    edits: list[ChapterEdit] = Field(
+    edits: list[PartEdit] = Field(
         description="Edits you propose; empty when you're only discussing the story"
     )
 
 
-# deps: each chapter's current text by chapter number, which the validator checks edits against
+# deps: the current text of each part the reply may edit, by its heading (the step's label),
+# which the validator checks edits against
 revise_agent = Agent(
-    output_type=ReviseReply, deps_type=dict[int, str], name="longform-reviser", retries=2
+    output_type=ReviseReply, deps_type=dict[str, str], name="longform-reviser", retries=2
 )
 
 
 @revise_agent.output_validator
-def _check_reply(ctx: RunContext[dict[int, str]], reply: ReviseReply) -> ReviseReply:
+def _check_reply(ctx: RunContext[dict[str, str]], reply: ReviseReply) -> ReviseReply:
     if problems := reply_problems(ctx.deps, reply.edits):
-        raise ModelRetry(retry_message(problems))
+        raise ModelRetry(
+            "Some edits can't be applied. Each edit must name a part you may edit, and its "
+            "`find` must be copied exactly from that part, occur in it only once, and not "
+            "overlap another edit's. Fix these and send your full reply again:\n"
+            + "\n".join(f"- {p}" for p in problems)
+        )
     return reply
 
 
-def reply_problems(chapters: Mapping[int, str], edits: Sequence[ChapterEdit]) -> list[str]:
+def resolve_part(parts: Collection[str], name: str) -> str | None:
+    """
+    The part (a step's label) an edit's `part` names, if one of `parts`.
+
+    Case, spacing and markdown decoration don't matter, and a bare number is a chapter's.
+    """
+
+    def key(text: str) -> str:
+        flat = " ".join(text.strip().strip("#*_").split()).casefold()
+        return f"chapter {flat}" if flat.isdigit() else flat
+
+    wanted = key(name)
+    return next((part for part in parts if key(part) == wanted), None)
+
+
+def reply_problems(parts: Mapping[str, str], edits: Sequence[PartEdit]) -> list[str]:
     """Why each of a reply's edits can't be applied, numbered by its place in the reply."""
     problems: dict[int, str] = {}
-    by_chapter: dict[int, list[int]] = {}
+    by_part: dict[str, list[int]] = {}
     for index, edit in enumerate(edits):
-        if edit.chapter in chapters:
-            by_chapter.setdefault(edit.chapter, []).append(index)
+        part = resolve_part(parts, edit.part)
+        if part is None:
+            allowed = ", ".join(parts) or "nothing"
+            problems[index] = f"changes {edit.part!r}, which you may not edit (you may: {allowed})"
         else:
-            problems[index] = f"there is no chapter {edit.chapter}"
-    for chapter, indices in by_chapter.items():
-        found = check_edits(chapters[chapter], [edits[i] for i in indices])
-        problems.update({indices[i]: f"in chapter {chapter} {p}" for i, p in found.items()})
+            by_part.setdefault(part, []).append(index)
+    for part, indices in by_part.items():
+        found = check_edits(parts[part], [edits[i] for i in indices], where=part)
+        problems.update({indices[i]: f"in {part} {p}" for i, p in found.items()})
     return [f"edit {index + 1} {problems[index]}" for index in sorted(problems)]
 
 
 def chapters_of(steps: Sequence[StepRecord]) -> dict[int, StepRecord]:
-    """The written chapters by number."""
+    """The written chapters by number (not one in review: that's a draft)."""
     return {
         r.step.chapter_number: r
         for r in steps
-        if r.step.kind == "chapter" and r.step.chapter_number is not None and r.output
+        if r.step.kind == "chapter"
+        and r.step.chapter_number is not None
+        and r.status == "done"
+        and r.output
     }
 
 
-def story_context(steps: Sequence[StepRecord], context_steps: Collection[str]) -> str:
-    """The planning steps the reviser sees, then every chapter's current text."""
-    plan = [f"## {r.step.label}\n\n{r.output}" for r in steps if r.step.name in context_steps]
+def target_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
+    """The steps a Revise chat round can be given to edit, as (label, index)."""
+    return [(r.step.label, r.step.index) for r in steps if _editable(r)]
+
+
+def _editable(record: StepRecord) -> bool:
+    """
+    Whether a round can edit the step: it's written (if only to nothing, by an edit).
+
+    Not Finalise, whose text is parsed into the run's title and summary: Redo Finalise.
+    """
+    return record.status == "done" and record.output is not None and record.step.kind != "title"
+
+
+def default_targets(
+    run: RunRecord, steps: Sequence[StepRecord], plan_steps: Collection[str]
+) -> list[int]:
+    """
+    What the Revise chat edits unless told otherwise: a finished story's chapters.
+
+    A story paused for review gets its plan (`plan_steps`, the editor's context steps) instead,
+    to change where the chapters still to come go.
+    """
+    written = [r for r in steps if _editable(r)]
+    if run.status == "completed":
+        return [r.step.index for r in written if r.step.kind == "chapter"]
+    return [r.step.index for r in written if r.step.name in plan_steps]
+
+
+def round_targets(current: RevisionRound, steps: Sequence[StepRecord]) -> list[StepRecord]:
+    """The written steps a chat round may edit: its targets, or every chapter (older rounds)."""
+    written = [r for r in steps if _editable(r)]
+    if current.targets is None:
+        return [r for r in written if r.step.kind == "chapter"]
+    return [r for r in written if r.step.index in current.targets]
+
+
+def parts_label(steps: Sequence[PlannedStep]) -> str:
+    """E.g. 'Final plan, Characters, Chapters 1–3, 5': chapters by number, in runs."""
+    names = [s.label for s in steps if s.kind != "chapter" or s.chapter_number is None]
+    numbers = sorted(
+        s.chapter_number for s in steps if s.kind == "chapter" and s.chapter_number is not None
+    )
+    if numbers:
+        spans: list[list[int]] = []
+        for number in numbers:
+            if spans and number == spans[-1][-1] + 1:
+                spans[-1].append(number)
+            else:
+                spans.append([number])
+        listed = ", ".join(str(s[0]) if len(s) == 1 else f"{s[0]}–{s[-1]}" for s in spans)
+        names.append(f"{'Chapter' if len(numbers) == 1 else 'Chapters'} {listed}")
+    return ", ".join(names)
+
+
+def targets_note(current: RevisionRound, steps: Sequence[StepRecord]) -> str:
+    """
+    E.g. '(You may edit: Final plan.)', starting a chat round's user turn; '' for older rounds.
+
+    From the round's stored targets, so a replayed turn reads as it was sent.
+    """
+    if current.targets is None:
+        return ""
+    by_index = {r.step.index: r.step for r in steps}
+    named = [by_index[i] for i in sorted(current.targets) if i in by_index]
+    return f"(You may edit: {parts_label(named) or 'nothing'}.)\n\n"
+
+
+def story_context(
+    steps: Sequence[StepRecord], context_steps: Collection[str], targets: Collection[int] = ()
+) -> str:
+    """
+    The planning steps the reviser sees (with any it may edit), then every chapter's text.
+
+    In a story still being written, a line says which chapters are still to come.
+    """
+    plan = [
+        f"## {r.step.label}\n\n{r.output}"
+        for r in steps
+        if r.step.kind != "chapter"
+        and r.status == "done"
+        and r.output
+        and (r.step.name in context_steps or r.step.index in targets)
+    ]
     chapters = [f"## {r.step.label}\n\n{r.output}" for r in chapters_of(steps).values()]
+    to_come = [r.step for r in steps if r.step.kind == "chapter" and r.status != "done"]
+    if to_come:
+        chapters.insert(
+            0, f"(Not written yet: {parts_label(to_come)}. They'll be written from the plan.)"
+        )
     parts = [*(["# The plan", *plan] if plan else []), "# The story", *chapters]
     return "\n\n".join(parts)
 
@@ -142,7 +261,8 @@ def chat_history(
     """
     Earlier chat rounds as turns, and a note of what became of the last one's edits.
 
-    The note starts the next user turn, so the model knows which edits were applied. Edits
+    The note starts the next user turn, so the model knows which edits were applied (then
+    comes the `targets_note` of what it may edit, as in each replayed turn). Edits
     reopened (`reopen_round`) and decided on again update it: by number if they came from the
     last reply, else as reconsidered earlier edits.
     """
@@ -162,9 +282,8 @@ def chat_history(
             )
             reply = done.reply + (f"\n\nProposed edits:{proposed}" if proposed else "")
             note = decision_note(list(last.values()), reconsidered, labels)
-            history.append(
-                ModelRequest(parts=[UserPromptPart(content=note + (done.request or ""))])
-            )
+            request = note + targets_note(done, steps) + (done.request or "")
+            history.append(ModelRequest(parts=[UserPromptPart(content=request)]))
             history.append(ModelResponse(parts=[TextPart(content=reply)]))
             last, last_round, reconsidered = {e.number: e for e in done.edits}, done.round, []
         elif done.reopened_from is not None:
@@ -241,11 +360,15 @@ async def revise_story(
 
     async def work(run: RunRecord, current: RevisionRound, spent: _Spent) -> RoundStatus:
         steps = repo.get_steps(run_id)
-        chapters = chapters_of(steps)
+        editable = {r.step.label: r for r in round_targets(current, steps)}
         instructions = (
             _run_prompt(workspace, run, REVISE_STORY_PROMPT)
             + "\n\n"
-            + story_context(steps, workspace.config.editor.context_steps)
+            + story_context(
+                steps,
+                workspace.config.editor.context_steps,
+                {r.step.index for r in editable.values()},
+            )
         )
         history, note = chat_history(
             [r for r in repo.get_rounds(run_id) if r.round < round_number], steps
@@ -257,11 +380,11 @@ async def revise_story(
             try:
                 result = await call_with_http_retries(
                     lambda: revise_agent.run(
-                        note + (current.request or ""),
+                        note + targets_note(current, steps) + (current.request or ""),
                         model=model,
                         message_history=history,
                         instructions=instructions,
-                        deps={number: r.output or "" for number, r in chapters.items()},
+                        deps={label: r.output or "" for label, r in editable.items()},
                         model_settings=settings,
                     ),
                     run.settings,
@@ -278,14 +401,12 @@ async def revise_story(
             finally:
                 spent.add(usage_of(messages))
         reply = result.output
-        repo.add_round_edits(
-            run_id,
-            round_number,
-            [
-                (chapters[e.chapter].step.index, StepEdit(e.find, e.replace, e.reason))
-                for e in reply.edits
-            ],
-        )
+        edits: list[tuple[int, StepEdit]] = []
+        for e in reply.edits:
+            part = resolve_part(editable, e.part)
+            assert part is not None  # the validator saw to it
+            edits.append((editable[part].step.index, StepEdit(e.find, e.replace, e.reason)))
+        repo.add_round_edits(run_id, round_number, edits)
         status: RoundStatus = "ready" if reply.edits else "done"
         repo.finish_round(
             run_id, round_number, status=status, reply=reply.message, usage=spent.usage
@@ -529,11 +650,12 @@ def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
 
 def restore_before_round(repo: Repository, run_id: str, round_number: int) -> int:
     """
-    Put every chapter back to its text from just before a round was applied.
+    Put every written step back to its text from just before a round was applied.
 
-    Later changes are undone too: it's the story as it was then. Saved as new versions, so
-    nothing is lost. Returns how many chapters changed. Changes nothing if any chapter's text
-    from then is lost (see `text_as_of`).
+    Later changes are undone too: it's the story (and its plan) as it was then, though steps
+    finished since (chapters accepted after it) are kept. Saved as new versions, so nothing
+    is lost. Returns how many steps changed. Changes nothing if any step's text from then is
+    lost (see `text_as_of`).
     """
     source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
     if (
@@ -543,22 +665,24 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
     ):
         raise ValueError(f"Round {round_number} wasn't applied")
     applied_at = source.applied_at
-    # every written chapter, including any an edit cut to nothing
-    chapters = [
-        r for r in repo.get_steps(run_id) if r.step.kind == "chapter" and r.output is not None
+    # every step a round can edit, including any chapter an edit cut to nothing
+    steps = [
+        r
+        for r in repo.get_steps(run_id)
+        if _editable(r) and r.finished_at is not None and r.finished_at <= applied_at
     ]
-    then = {r.step.index: text_as_of(r, applied_at, before=True) for r in chapters}
-    if lost := [r.step.label for r in chapters if then[r.step.index] is None]:
+    then = {r.step.index: text_as_of(r, applied_at, before=True) for r in steps}
+    if lost := [r.step.label for r in steps if then[r.step.index] is None]:
         raise ValueError(
             f"Can't restore: the text of {', '.join(lost)} from before round {round_number} "
             "wasn't kept (it was revised before version history kept original text)"
         )
     updates = [
         (r.step.index, text)
-        for r in chapters
+        for r in steps
         if (text := then[r.step.index]) is not None and text != r.output
     ]
-    repo.restore_chapters(run_id, round_number, updates)
+    repo.restore_steps(run_id, round_number, updates)
     return len(updates)
 
 

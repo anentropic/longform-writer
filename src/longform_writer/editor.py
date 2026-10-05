@@ -50,9 +50,11 @@ def retry_message(problems: Iterable[str]) -> str:
     )
 
 
-def check_edits(text: str, edits: Sequence[Edit | StepEdit]) -> dict[int, str]:
+def check_edits(
+    text: str, edits: Sequence[Edit | StepEdit], *, where: str = "the chapter"
+) -> dict[int, str]:
     """
-    Edits that can't be applied to `text`, by index: why not, prefixed with a snippet.
+    Edits that can't be applied to `text` (`where` names it), by index: why not, with a snippet.
 
     A `find` must occur exactly once, and mustn't overlap an earlier usable edit: checking
     against all of those, in order, means the edits left over never overlap each other.
@@ -62,8 +64,8 @@ def check_edits(text: str, edits: Sequence[Edit | StepEdit]) -> dict[int, str]:
     for index, edit in enumerate(edits):
         count = text.count(edit.find)
         if count != 1:
-            where = "not found in the chapter" if count == 0 else f"occurs {count} times"
-            problems[index] = f"({_snippet(edit.find)}): {where}"
+            why = f"not found in {where}" if count == 0 else f"occurs {count} times"
+            problems[index] = f"({_snippet(edit.find)}): {why}"
             continue
         start = text.index(edit.find)
         end = start + len(edit.find)

@@ -31,6 +31,7 @@ from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
     StepFailedError,
+    changed_since_draft,
     chapter_max_tokens,
     format_finalise,
     parse_finalise,
@@ -43,14 +44,17 @@ from longform_writer.pipeline import (
 )
 from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
 from longform_writer.revise import (
+    REVISABLE_STATUSES,
     apply_decisions,
     apply_to_copy,
+    default_targets,
     edit_fit,
     editor_pass,
     finalise_is_stale,
     reopen_round,
     restore_before_round,
     revise_story,
+    target_choices,
     text_as_of,
 )
 
@@ -418,12 +422,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 placeholder="Ask about the story, or ask for a change. "
                                 "Changes come back as edits for you to apply or reject.",
                             )
+                            revise_targets = gr.CheckboxGroup(
+                                [],
+                                label="May edit",
+                                info="What the chat may propose edits to; it reads the plan "
+                                "and every chapter written either way",
+                            )
                             with gr.Row():
                                 revise_model = gr.Dropdown(
                                     model_choices,
                                     allow_custom_value=True,
                                     label="Model",
-                                    info="For the chat; defaults to the run's writer model",
+                                    info="For the chat; defaults to the run's writer model, or "
+                                    "its planner's while it's being written",
                                 )
                                 revise_send = gr.Button("Send", variant="primary")
                             with gr.Row():
@@ -677,7 +688,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             unfinished = any(r.status != "done" for r in steps)
             # shown while waiting, revising, or failed mid-revision
             review = next((r for r in steps if r.status == "review"), None)
-            can_review = waiting and review is not None and review.pending_feedback is None
+            # not while Revise chat edits (which may change the plan) are being made or decided
+            round_open = any(r.status in ("working", "ready") for r in rounds)
+            can_review = (
+                waiting
+                and review is not None
+                and review.pending_feedback is None
+                and not round_open
+            )
             return [
                 current,
                 table,
@@ -692,7 +710,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(visible=not active),
                 gr.Button(visible=False),
                 gr.Column(visible=review is not None),
-                _review_header(review) if review else "",
+                _review_header(review, steps, round_open=round_open) if review else "",
                 _review_messages(review) if review else [],
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
@@ -753,6 +771,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_pass_btn,
             redo_finalise_btn,
             past_round,
+            revise_targets,
             edit_note,
             edit_step,
             save_edit_btn,
@@ -773,17 +792,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             current_key: str | None,
         ) -> list[Any]:
             """The Revise tab's outputs, in `view_outputs` order."""
-            finished = run.status == "completed" and not jobs.is_active(run.id)
+            revisable = run.status in REVISABLE_STATUSES and not jobs.is_active(run.id)
             open_round = next((r for r in rounds if r.status in ("working", "ready")), None)
             ready = open_round if open_round and open_round.status == "ready" else None
-            key = f"{run.id}:{ready.round}" if ready and finished else None
-            stale = finished and finalise_is_stale(steps)
+            key = f"{run.id}:{ready.round}" if ready and revisable else None
+            stale = revisable and run.status == "completed" and finalise_is_stale(steps)
             if key == current_key:
                 key_outputs: list[Any] = [gr.update(), gr.update()]
             else:
                 fit = edit_fit(ready, steps) if key and ready else {}
                 key_outputs = [key, [n for n, problem in fit.items() if problem is None]]
-            can_start = finished and open_round is None
+            can_start = revisable and open_round is None
             return [
                 _revise_note(run, open_round, stale=stale),
                 _revise_messages(rounds, steps),
@@ -795,6 +814,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_start),
                 gr.Button(visible=stale, interactive=can_start),
                 gr.update(choices=_round_choices(rounds)),
+                gr.update(choices=target_choices(steps)),
             ]
 
         def edit_view(steps: list[StepRecord], *, editable: bool) -> list[Any]:
@@ -954,6 +974,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             record = next((r for r in repo.get_steps(run.id) if r.status == "review"), None)
             if record is None or record.pending_feedback is not None:
                 raise gr.Error("This run isn't waiting for review")
+            if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
+                raise gr.Error("Decide on the Revise tab's proposed edits first")
             return run, record
 
         def send_feedback(run_id: str | None, feedback: str | None) -> str:
@@ -1087,13 +1109,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Forget the chosen steps and Regenerate's choices when another run is selected."""
             return None, None, SAME_MODEL, None, None, None, None
 
-        # --- Revise (finished stories) ---
+        # --- Revise (finished stories, or paused for review) ---
 
-        def finished_run(run_id: str | None) -> RunRecord:
-            """A completed run with no job running; a gr.Error otherwise."""
+        def revisable_run(run_id: str | None) -> RunRecord:
+            """A run finished or paused for review, with no job running; a gr.Error otherwise."""
             run = repo.get_run(run_id) if run_id else None
-            if run is None or run.status != "completed" or jobs.is_active(run.id):
-                raise gr.Error("Revising is for finished stories, while nothing is running")
+            if run is None or run.status not in REVISABLE_STATUSES or jobs.is_active(run.id):
+                raise gr.Error(
+                    "Revising is for finished stories, or ones paused for review, while nothing "
+                    "is running"
+                )
             return run
 
         def submit_round(
@@ -1109,18 +1134,31 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
                 raise gr.Error("Decide on the proposed edits first")
 
-        def send_revision(run_id: str | None, model_id: str | None, message: str | None) -> str:
+        def send_revision(
+            run_id: str | None,
+            model_id: str | None,
+            message: str | None,
+            targets: list[int] | None,
+        ) -> str:
             """Start a Revise chat round with the user's message; clears the message box."""
             if not message or not message.strip():
                 raise gr.Error("Write a message first")
+            if not targets:
+                raise gr.Error("Tick what the chat may edit")
             with review_lock:
-                run = finished_run(run_id)
+                run = revisable_run(run_id)
                 no_open_round(run)
+                choices = {index for _, index in target_choices(repo.get_steps(run.id))}
+                if not set(targets) <= choices:
+                    raise gr.Error(
+                        "Some of the ticked steps aren't written: refresh and tick again"
+                    )
                 number = repo.start_round(
                     run.id,
                     "chat",
-                    (model_id or "").strip() or run.writer_model,
+                    (model_id or "").strip() or _revise_model(run),
                     request=message.strip(),
+                    targets=sorted(targets),
                 )
                 submit_round(
                     run.id, number, lambda f: revise_story(repo, workspace, run.id, number, f)
@@ -1130,7 +1168,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def run_editor_pass(run_id: str | None, model_id: str | None) -> None:
             """Have the editor propose edits to every chapter."""
             with review_lock:
-                run = finished_run(run_id)
+                run = revisable_run(run_id)
                 no_open_round(run)
                 chosen = (model_id or "").strip() or _editor_pass_model(run, config.editor.model)
                 number = repo.start_round(run.id, "editor", chosen)
@@ -1140,7 +1178,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def round_to_decide(run_id: str | None, key: str | None) -> tuple[RunRecord, int]:
             """The run and its round `key` (the one whose cards are showing), if still ready."""
-            run = finished_run(run_id)
+            run = revisable_run(run_id)
             ready = next((r for r in repo.get_rounds(run.id) if r.status == "ready"), None)
             if ready is None:
                 raise gr.Error("No edits are waiting for a decision")
@@ -1182,7 +1220,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def redo_finalise(run_id: str | None) -> None:
             """Rerun the title step, replaying the story as it is now."""
             with review_lock:
-                run = finished_run(run_id)
+                run = revisable_run(run_id)
+                if run.status != "completed":
+                    raise gr.Error("Finalise is redone once the story is finished")
                 title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
                 if title is None:
                     raise gr.Error("This run has no Finalise step")
@@ -1192,7 +1232,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def reopen_past(run_id: str | None, number: int | None) -> None:
             """Offer the viewed round's unapplied edits again, for ticking."""
             with review_lock:
-                run = finished_run(run_id)
+                run = revisable_run(run_id)
                 no_open_round(run)
                 try:
                     reopen_round(repo, run.id, int(number or 0))
@@ -1202,13 +1242,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def restore_past(run_id: str | None, number: int | None) -> None:
             """Put the story back as it was just before the viewed round was applied."""
             with review_lock:
-                run = finished_run(run_id)
+                run = revisable_run(run_id)
                 no_open_round(run)
                 try:
                     changed = restore_before_round(repo, run.id, int(number or 0))
                 except ValueError as e:
                     raise gr.Error(str(e)) from e
-            gr.Info(f"Restored {changed} chapter(s) to before round {number}")
+            gr.Info(f"Restored {changed} step(s) to before round {number}")
 
         def view_round(run_id: str | None, number: int | None) -> tuple[str, Any, Any]:
             """The viewed past round's edits, and whether it can be reopened or restored."""
@@ -1226,12 +1266,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=current.applied_at is not None and applied),
             )
 
-        def revise_models(run_id: str | None) -> tuple[Any, Any, Any]:
-            """Default the Revise tab's models for the selected run, and clear the round view."""
+        def revise_models(run_id: str | None) -> tuple[Any, Any, Any, Any]:
+            """
+            Default the Revise tab's models and what it may edit for the selected run.
+
+            Clears the round view too.
+            """
             run = repo.get_run(run_id) if run_id else None
             if run is None:
-                return gr.update(), gr.update(), None
-            return run.writer_model, _editor_pass_model(run, config.editor.model), None
+                return gr.update(), gr.update(), None, gr.update()
+            steps = repo.get_steps(run.id)
+            return (
+                _revise_model(run),
+                _editor_pass_model(run, config.editor.model),
+                None,
+                gr.update(
+                    choices=target_choices(steps),
+                    value=default_targets(run, steps, config.editor.context_steps),
+                ),
+            )
 
         # --- Edit ---
 
@@ -1367,7 +1420,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[ahead_step, fork_step, regenerate_model, *regenerate_overrides],
         )
         revise_send.click(
-            send_revision, inputs=[selected_run, revise_model, revise_box], outputs=revise_box
+            send_revision,
+            inputs=[selected_run, revise_model, revise_box, revise_targets],
+            outputs=revise_box,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
@@ -1389,7 +1444,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         selected_run.change(
             revise_models,
             inputs=selected_run,
-            outputs=[revise_model, editor_pass_model, past_round],
+            outputs=[revise_model, editor_pass_model, past_round, revise_targets],
         )
         past_view_outputs: list[Any] = [past_view, reopen_btn, restore_btn]
         past_round.change(view_round, inputs=[selected_run, past_round], outputs=past_view_outputs)
@@ -1463,7 +1518,7 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
     if has_guidance_slot(workspace.prompts.get(EDITOR_PROMPT, "")):
         slots.setdefault(EDITOR_PROMPT, "Editor (if on)")
     if has_guidance_slot(workspace.prompts.get(REVISE_STORY_PROMPT, "")):
-        slots.setdefault(REVISE_STORY_PROMPT, "Revise chat (finished story)")
+        slots.setdefault(REVISE_STORY_PROMPT, "Revise chat")
     return list(slots.items())
 
 
@@ -1489,6 +1544,11 @@ def _step_model_overrides(
     return values
 
 
+def _revise_model(run: RunRecord) -> str:
+    """The Revise chat's default model: the writer's, or the planner's while it's being written."""
+    return run.writer_model if run.status == "completed" else run.planner_model
+
+
 def _editor_pass_model(run: RunRecord, config_default: str | None) -> str:
     """Run editor's default model: the run's editor's, else the configured one, else its writer."""
     if run.editor is not None:
@@ -1500,12 +1560,21 @@ _EDIT_ICONS = {"proposed": "•", "applied": "✅", "rejected": "✖️", "stale
 
 
 def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: bool) -> str:
-    if run.status != "completed":
-        return f"*Revising is for finished stories; this one is {run.status}.*"
+    if run.status not in REVISABLE_STATUSES:
+        return (
+            f"*Revising is for finished stories, or ones paused for review; this one is "
+            f"{run.status}.*"
+        )
     lines = [
-        "Ask about the story or ask for changes, or have the editor go over every chapter. "
-        "Proposed edits appear here for you to apply or reject; nothing changes until then."
+        "Ask about the story or ask for changes, or have the editor go over every chapter "
+        "written. Proposed edits appear here for you to apply or reject; nothing changes "
+        "until then."
     ]
+    if run.status == "awaiting_review":
+        lines.append(
+            "The story is paused for review: edits to its plan shape the chapters still to "
+            "come. Review resumes once you've decided on the edits."
+        )
     if open_round is not None and open_round.status == "working":
         what = "the editor pass" if open_round.kind == "editor" else "your message"
         lines.append(f"*Working on {what} ({open_round.model_id})…*")
@@ -1706,16 +1775,24 @@ def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
     return run.editor.model_id
 
 
-def _review_header(record: StepRecord) -> str:
+def _review_header(record: StepRecord, steps: Sequence[StepRecord], *, round_open: bool) -> str:
     if record.pending_feedback is not None:
         return f"### Revising *{record.step.label}* on your feedback…"
     if record.rewrite:
         return f"### Writing *{record.step.label}* again with {record.step.model_id}…"
-    return (
+    lines = [
         f"### Reviewing *{record.step.label}*\n\nSend feedback for a revision, regenerate it "
         f"(on {record.step.model_id} or another model), or accept the latest version to "
         "continue."
-    )
+    ]
+    if changed := changed_since_draft(steps, record):
+        lines.append(
+            f"⚠️ {', '.join(changed)} changed after this draft was written: **Regenerate** "
+            "writes it again from the text as it is now."
+        )
+    if round_open:
+        lines.append("*Decide on the Revise tab's proposed edits to carry on reviewing.*")
+    return "\n\n".join(lines)
 
 
 def _review_messages(record: StepRecord) -> list[dict[str, Any]]:

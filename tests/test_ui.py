@@ -970,11 +970,14 @@ def revise_tab(values: list[Any]) -> dict[str, Any]:
     }
 
 
+# the minimal pipeline's chapter steps, which the Revise chat edits in a finished story
+CHAPTERS = [3, 4, 5]
+
 VERB_EDITS: Reply = {
     "message": "Changed the verbs.",
     "edits": [
-        {"chapter": 1, "find": "Write", "replace": "Wrote", "reason": "Past tense."},
-        {"chapter": 2, "find": "Write", "replace": "Penned", "reason": "Livelier."},
+        {"part": "Chapter 1", "find": "Write", "replace": "Wrote", "reason": "Past tense."},
+        {"part": "Chapter 2", "find": "Write", "replace": "Penned", "reason": "Livelier."},
     ],
 }
 
@@ -999,8 +1002,8 @@ class TestRevise:
             assert not idle["redo"].visible  # no title step
 
             with pytest.raises(gr.Error, match="Write a message first"):
-                handler(app, "send_revision")("run1", "rev/model", " ")
-            assert handler(app, "send_revision")("run1", "rev/model", "Past tense.") == ""
+                handler(app, "send_revision")("run1", "rev/model", " ", CHAPTERS)
+            assert handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS) == ""
             jobs.wait("run1", timeout=10)
 
             view = revise_tab(handler(app, "force_render")("run1"))
@@ -1013,7 +1016,7 @@ class TestRevise:
                 "Changed the verbs.\n\n- #1 Chapter 1: Past tense. •\n- #2 Chapter 2: Livelier. •"
             )
             with pytest.raises(gr.Error, match="Decide on the proposed edits first"):
-                handler(app, "send_revision")("run1", "rev/model", "More.")
+                handler(app, "send_revision")("run1", "rev/model", "More.", CHAPTERS)
 
             # a render while the same round is pending leaves the cards (and ticks) alone
             same = revise_tab(handler(app, "force_render")("run1", "run1:1"))
@@ -1034,7 +1037,7 @@ class TestRevise:
     def test_apply_ticked_to_a_copy(self, repo: Repository, workspace: Workspace):
         app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
         try:
-            handler(app, "send_revision")("run1", "rev/model", "Past tense.")
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS)
             jobs.wait("run1", timeout=10)
             assert revise_tab(handler(app, "force_render")("run1"))["copy"].visible
 
@@ -1088,7 +1091,7 @@ class TestRevise:
 
             def send(message: str) -> None:
                 try:
-                    handler(app, "send_revision")("run1", "rev/model", message)
+                    handler(app, "send_revision")("run1", "rev/model", message, CHAPTERS)
                 except gr.Error as e:
                     errors.append(e)
 
@@ -1132,7 +1135,7 @@ class TestRevise:
         llm.revise = lambda _m: VERB_EDITS
         app, jobs = self.finished_app(repo, title_workspace, llm)
         try:
-            handler(app, "send_revision")("run1", "rev/model", "Past tense.")
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS)
             jobs.wait("run1", timeout=10)
             handler(app, "apply_ticked")("run1", "run1:1", [1, 2])
             view = revise_tab(handler(app, "force_render")("run1"))
@@ -1172,7 +1175,7 @@ class TestRevise:
         jobs.wait("run1", timeout=10)
         app = build_app(workspace, repo, jobs)
         try:
-            handler(app, "send_revision")("run1", "rev/model", "Past tense.")
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS)
             assert started.wait(timeout=10)
             values = handler(app, "force_render")("run1")
             cancel, delete = values[6], values[7]
@@ -1195,15 +1198,77 @@ class TestRevise:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         view = revise_tab(handler(app, "force_render")("run1"))
-        assert view["note"] == "*Revising is for finished stories; this one is pending.*"
+        assert view["note"] == (
+            "*Revising is for finished stories, or ones paused for review; this one is pending.*"
+        )
         assert not view["send"].interactive
         for name, args in (
-            ("send_revision", ("run1", "m", "Hi.")),
+            ("send_revision", ("run1", "m", "Hi.", CHAPTERS)),
             ("run_editor_pass", ("run1", "m")),
             ("redo_finalise", ("run1",)),
         ):
             with pytest.raises(gr.Error, match="Revising is for finished stories"):
                 handler(app, name)(*args)
+
+
+class TestReviseWhilePaused:
+    def test_revise_the_plan_then_regenerate_the_chapter_in_review(
+        self, repo: Repository, workspace: Workspace
+    ):
+        plan_edit: Reply = {
+            "message": "Changed course.",
+            "edits": [
+                {"part": "Plan", "find": "Make the plan.", "replace": "New.", "reason": "R."}
+            ],
+        }
+        jobs = JobManager(repo, FakeLLM(revise=lambda _m: plan_edit), max_concurrent=1)
+        create_run(repo, workspace, mode="interactive")
+        app = build_app(workspace, repo, jobs)
+        try:
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            for _ in range(3):  # brainstorm, plan, chapter 1
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[3].status == "review"  # chapter 2
+
+            # it defaults to the planner, editing the plan (here, the editor's context steps)
+            model, _, _, targets = handler(app, "revise_models")("run1")
+            assert model == "run/model"
+            assert targets["choices"] == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
+            assert targets["value"] == []  # the minimal config's editor sees no steps
+            with pytest.raises(gr.Error, match="Tick what the chat may edit"):
+                handler(app, "send_revision")("run1", "rev/model", "Change course.", [])
+            with pytest.raises(gr.Error, match="aren't written"):
+                handler(app, "send_revision")("run1", "rev/model", "Change course.", [4])
+            handler(app, "send_revision")("run1", "rev/model", "Change course.", [2])
+            jobs.wait("run1", timeout=10)
+
+            values = handler(app, "force_render")("run1")
+            view = revise_tab(values)
+            assert view["key"] == "run1:1" and view["apply"].visible
+            assert "paused for review" in view["note"]
+            assert not view["redo"].visible
+            # reviewing waits for the decision
+            assert not values[13].interactive
+            assert "Decide on the Revise tab's proposed edits" in values[10]
+            with pytest.raises(gr.Error, match="Decide on the Revise tab's proposed edits"):
+                handler(app, "accept_review")("run1")
+            with pytest.raises(gr.Error, match="once the story is finished"):
+                handler(app, "redo_finalise")("run1")
+
+            handler(app, "apply_ticked")("run1", "run1:1", [1])
+            values = handler(app, "force_render")("run1")
+            assert values[13].interactive
+            assert "⚠️ Plan changed after this draft was written" in values[10]
+            assert repo.get_steps("run1")[1].output == "[test/other] New."
+
+            handler(app, "regenerate")("run1", None, None, None, None, None)
+            jobs.wait("run1", timeout=10)
+            values = handler(app, "force_render")("run1")
+            assert "changed after this draft" not in values[10]
+        finally:
+            jobs.shutdown()
 
 
 class TestEditDiffHtml:
@@ -1306,7 +1371,7 @@ CHAPTER_1 = "[run/model] Write chapter 1."
 
 def edit_tab(values: list[Any]) -> dict[str, Any]:
     """The Edit tab's parts of a render, in `view_outputs` order."""
-    note, step, save = values[33:36]
+    note, step, save = values[34:37]
     return {
         "note": note,
         "choices": step["choices"],
@@ -1505,11 +1570,11 @@ class TestEdit:
 def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
-    assert handler(app, "force_render")("run1")[36] == ""  # nothing written yet
+    assert handler(app, "force_render")("run1")[37] == ""  # nothing written yet
 
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
-    nav = handler(app, "force_render")("run1")[36]
+    nav = handler(app, "force_render")("run1")[37]
     assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
     assert nav.count("data-chapter=") == 4  # Top and 3 chapters
     assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav
