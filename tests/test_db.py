@@ -17,7 +17,7 @@ from longform_writer.domain import (
     Usage,
 )
 
-from .conftest import create_run, make_steps
+from .conftest import create_run, finish_run, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -388,6 +388,20 @@ def test_copy_run_copies_everything_and_stands_alone(repo: Repository, workspace
     assert [r.id for r in repo.list_runs()] == ["run2"]
     assert len(repo.get_steps("run2")[2].versions) == 2
     assert len(repo.get_rounds("run2")[0].edits) == 1
+
+
+def test_fork_run_keeps_a_steps_text_from_before_versions(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    finish_run(repo)  # outputs with no versions, as before versions were kept
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    repo.fork_run("run1", "run2", 3)
+
+    fork = repo.get_run("run2")
+    assert fork is not None
+    assert fork.title == "Title"  # no Finalise step after it to write it again
+    chapter1 = repo.get_steps("run2")[2]
+    assert chapter1.status == "review"
+    assert [(v.source, v.output) for v in chapter1.versions] == [("writer", "Done.")]
 
 
 def test_replace_steps_from(repo: Repository, workspace: Workspace):
