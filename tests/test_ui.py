@@ -795,6 +795,13 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_choosing_another_run_clears_the_choices(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        clear = handler(build_app(workspace, repo, jobs), "clear_choices")
+        # the steps ahead and to fork from, then Regenerate's model and settings
+        assert clear() == (None, None, "(same model)", *KEEP)
+
     def test_review_panel_while_regenerating(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -870,6 +877,7 @@ class TestFork:
                 "run1",
             )
             assert run.title is None  # Finalise is to be written again
+            assert run.started_at is None  # set when it carries on, after it was created
             steps = repo.get_steps(fork_id)
             assert steps[:3] == original[:3]
             assert (steps[3].status, steps[3].versions) == ("review", original[3].versions)
@@ -900,6 +908,7 @@ class TestFork:
             jobs.wait(fork_id, timeout=10)
             run = repo.get_run(fork_id)
             assert run is not None and (run.status, run.title) == ("completed", "The Last Witness")
+            assert run.started_at is not None and run.started_at >= run.created_at
             steps = repo.get_steps(fork_id)
             assert steps[3].output == original[3].output  # accepted as it was
             assert steps[4].output is not None and steps[4].output.startswith("[test/other]")

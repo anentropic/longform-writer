@@ -399,8 +399,9 @@ class Repository:
                 (new_id, step_index),
             ).fetchone()
             conn.execute(
+                # started again: its first job sets started_at, as a new run's does
                 """UPDATE runs SET status = 'awaiting_review', mode = 'interactive',
-                    error = NULL, finished_at = NULL
+                    error = NULL, started_at = NULL, finished_at = NULL
                 WHERE id = ?""",
                 (new_id,),
             )

@@ -1071,9 +1071,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
-        def clear_choices() -> tuple[None, None]:
-            """Forget the chosen steps when another run is selected."""
-            return None, None
+        def clear_choices() -> tuple[None, None, str, None, None, None, None]:
+            """Forget the chosen steps and Regenerate's choices when another run is selected."""
+            return None, None, SAME_MODEL, None, None, None, None
 
         # --- Revise (finished stories) ---
 
@@ -1350,7 +1350,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         fork_btn.click(fork, inputs=[selected_run, fork_step], outputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        selected_run.change(clear_choices, outputs=[ahead_step, fork_step])
+        selected_run.change(
+            clear_choices,
+            outputs=[ahead_step, fork_step, regenerate_model, *regenerate_overrides],
+        )
         revise_send.click(
             send_revision, inputs=[selected_run, revise_model, revise_box], outputs=revise_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
