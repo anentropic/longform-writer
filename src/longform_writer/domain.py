@@ -15,8 +15,8 @@ type RunMode = Literal["one-shot", "interactive"]
 type StepKind = Literal["prompt", "chapter", "title"]
 # review: generated, waiting for the user to give feedback or accept it (interactive runs)
 type StepStatus = Literal["pending", "review", "done"]
-# revision: edits applied from the Revise chat on a finished story; restore: the text from
-# before a revision round, put back; manual: text the user wrote in the Edit tab
+# revision: edits applied from the Revise chat; restore: the text from before a revision
+# round, put back; manual: text the user wrote in the Edit tab
 type VersionSource = Literal["writer", "editor", "feedback", "revision", "restore", "manual"]
 type RoundKind = Literal["chat", "editor"]
 # working: model calls running; ready: edits await a decision; done: decided (or none proposed)
@@ -129,17 +129,17 @@ class StepRecord:
 
 @dataclass(frozen=True)
 class RevisionEdit:
-    """An edit proposed for a finished story's chapter, and what became of it."""
+    """An edit proposed for a step (a chapter, or a planning step), and what became of it."""
 
     number: int  # 1-based within its round
-    step_index: int  # the chapter step it edits
+    step_index: int  # the step it edits
     edit: StepEdit
     status: EditStatus = "proposed"
 
 
 @dataclass(frozen=True)
 class RevisionRound:
-    """One Revise chat reply, or one editor pass, over a finished story."""
+    """One Revise chat reply, or one editor pass, over a finished story or one paused for review."""
 
     round: int
     kind: RoundKind
@@ -153,6 +153,8 @@ class RevisionRound:
     edits: list[RevisionEdit] = field(default_factory=list[RevisionEdit])
     applied_at: datetime | None = None  # when its edits were applied (None if none were)
     reopened_from: int | None = None  # the round whose unapplied edits this one offers again
+    # the steps a chat round may edit, by index; None: every chapter (rounds from before)
+    targets: list[int] | None = None
 
 
 @dataclass(frozen=True)

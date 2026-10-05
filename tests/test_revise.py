@@ -1,4 +1,4 @@
-"""Tests for revising finished stories: the Revise chat, editor passes and applying edits."""
+"""Tests for revising stories: the Revise chat, editor passes and applying edits."""
 
 import asyncio
 import sqlite3
@@ -11,20 +11,30 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import StepEdit
-from longform_writer.pipeline import generate_run, parse_finalise, plan_completion
+from longform_writer.pipeline import (
+    changed_since_draft,
+    generate_run,
+    parse_finalise,
+    plan_completion,
+    promote,
+)
 from longform_writer.revise import (
     REVISE_MAX_TOKENS,
-    ChapterEdit,
+    PartEdit,
     apply_decisions,
     apply_to_copy,
     chat_history,
+    default_targets,
     edit_fit,
     editor_pass,
     finalise_is_stale,
+    parts_label,
     reopen_round,
     reply_problems,
+    resolve_part,
     restore_before_round,
     revise_story,
+    target_choices,
     text_as_of,
 )
 
@@ -36,6 +46,8 @@ from .conftest import (
     Reply,
     create_run,
     finish_run,
+    last_prompt,
+    make_steps,
     title_llm,
     user_prompts,
     write_workspace,
@@ -61,21 +73,29 @@ async def finished(repo: Repository, workspace: Workspace, llm: FakeLLM | None =
     return run_id
 
 
-def chapter_edit(chapter: int, find: str, replace: str = "X") -> ChapterEdit:
-    return ChapterEdit(chapter=chapter, find=find, replace=replace, reason="R.")
+def part_edit(part: str, find: str, replace: str = "X") -> PartEdit:
+    return PartEdit(part=part, find=find, replace=replace, reason="R.")
 
 
 def test_reply_problems_are_numbered_by_place_in_the_reply():
-    chapters = {1: "Rain fell. She waited.", 2: "Rain fell."}
+    parts = {"Chapter 1": "Rain fell. She waited.", "Chapter 2": "Rain fell."}
     edits = [
-        chapter_edit(3, "Rain"),
-        chapter_edit(2, "Rain fell."),
-        chapter_edit(1, "Snow"),
+        part_edit("Chapter 3", "Rain"),
+        part_edit("Chapter 2", "Rain fell."),
+        part_edit("Chapter 1", "Snow"),
     ]
-    assert reply_problems(chapters, edits) == [
-        "edit 1 there is no chapter 3",
-        "edit 3 in chapter 1 ('Snow'): not found in the chapter",
+    assert reply_problems(parts, edits) == [
+        "edit 1 changes 'Chapter 3', which you may not edit (you may: Chapter 1, Chapter 2)",
+        "edit 3 in Chapter 1 ('Snow'): not found in Chapter 1",
     ]
+
+
+def test_parts_are_named_loosely():
+    parts = ["Final plan", "Chapter 3"]
+    assert resolve_part(parts, "**final  Plan**") == "Final plan"
+    assert resolve_part(parts, "## Chapter 3") == "Chapter 3"
+    assert resolve_part(parts, "3") == "Chapter 3"
+    assert resolve_part(parts, "Characters") is None
 
 
 def instructions_of(messages: list[ModelMessage]) -> str:
@@ -98,8 +118,8 @@ def replies(messages: list[ModelMessage]) -> list[str]:
 TWO_EDITS: Reply = {
     "message": "Changed the verbs.",
     "edits": [
-        {"chapter": 1, "find": "Write", "replace": "Wrote", "reason": "Past tense."},
-        {"chapter": 2, "find": "Write", "replace": "Penned", "reason": "Livelier."},
+        {"part": "Chapter 1", "find": "Write", "replace": "Wrote", "reason": "Past tense."},
+        {"part": "Chapter 2", "find": "Write", "replace": "Penned", "reason": "Livelier."},
     ],
 }
 
@@ -519,7 +539,8 @@ class TestComparingAndRestoring:
         apply_decisions(repo, run_id, number, {1})
         # then chapter 1 was revised under schema 6, which didn't keep the text it replaced
         repo.add_version(run_id, 3, source="editor", model_id="ed/model", output="Edited.")
-        repo.promote_step(run_id, 3, output="Edited.")
+        with sqlite3.connect(repo.path) as conn:  # as applying a round does: still finished then
+            conn.execute("UPDATE steps SET output = 'Edited.' WHERE step_index = 3")
 
         chapter1 = repo.get_steps(run_id)[2]
         assert text_as_of(chapter1, repo.get_rounds(run_id)[0].created_at) is None
@@ -560,3 +581,148 @@ class TestChatHistoryAfterReopening:
 
         _, note = chat_history(repo.get_rounds(run_id), repo.get_steps(run_id))
         assert note == "(Earlier edits, reconsidered: Chapter 1: Tense. (applied).)\n\n"
+
+
+PLAN = "[test/other] Make the plan."
+PLAN_EDIT: Reply = {
+    "message": "Changed course.",
+    "edits": [{"part": "Plan", "find": "Make the plan.", "replace": "New plan.", "reason": "R."}],
+}
+
+
+async def paused_at_chapter_2(repo: Repository, workspace: Workspace, llm: FakeLLM) -> str:
+    """An interactive run with its plan and chapter 1 accepted, chapter 2 in review."""
+    run_id = create_run(repo, workspace, mode="interactive")
+    while True:
+        await generate_run(run_id, repo, llm)
+        review = next(r for r in repo.get_steps(run_id) if r.status == "review")
+        if review.step.index == 4:
+            return run_id
+        promote(repo, run_id, review)
+
+
+class TestRevisingAStoryPausedForReview:
+    async def test_revising_the_plan_shapes_the_chapters_to_come(
+        self, repo: Repository, workspace: Workspace
+    ):
+        llm = FakeLLM(revise=lambda _m: PLAN_EDIT)
+        run_id = await paused_at_chapter_2(repo, workspace, llm)
+        number = repo.start_round(
+            run_id, "chat", "rev/model", request="Change course.", targets=[2]
+        )
+        await revise_story(repo, workspace, run_id, number, llm)
+
+        # it sees the plan it may edit, the chapters written, and not the draft in review
+        _, messages = llm.revise_calls[0]
+        assert instructions_of(messages) == (
+            f"Revise this Noir story.\n\n# The plan\n\n## Plan\n\n{PLAN}\n\n# The story\n\n"
+            "(Not written yet: Chapters 2–3. They'll be written from the plan.)\n\n"
+            f"## Chapter 1\n\n{CHAPTER_1}"
+        )
+        assert user_prompts(messages) == ["(You may edit: Plan.)\n\nChange course."]
+        (current,) = repo.get_rounds(run_id)
+        assert [(e.step_index, e.status) for e in current.edits] == [(2, "proposed")]
+
+        apply_decisions(repo, run_id, number, {1})
+        steps = repo.get_steps(run_id)
+        assert steps[1].output == "[test/other] New plan."
+        assert [v.source for v in steps[1].versions][-1] == "revision"
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "awaiting_review"  # still paused
+        assert changed_since_draft(steps, steps[3]) == ["Plan"]
+
+        # written again, chapter 2 replays the revised plan
+        chapter2 = steps[3].step
+        repo.regenerate_step(
+            run_id, chapter2.index, model_id=chapter2.model_id, settings=chapter2.settings
+        )
+        await generate_run(run_id, repo, llm)
+        _, history = llm.calls[-1]
+        assert last_prompt(history) == "Write chapter 2."
+        assert "[test/other] New plan." in replies(history)
+        assert PLAN not in replies(history)
+        steps = repo.get_steps(run_id)
+        assert changed_since_draft(steps, steps[3]) == []
+
+    async def test_edits_to_parts_it_may_not_edit_are_sent_back(
+        self, repo: Repository, workspace: Workspace
+    ):
+        chapter_edit: Reply = {
+            "message": "Fixed chapter 1 too.",
+            "edits": [{"part": "Chapter 1", "find": "Write", "replace": "W", "reason": "R."}],
+        }
+        answers = iter([chapter_edit, PLAN_EDIT])
+        llm = FakeLLM(revise=lambda _m: next(answers))
+        run_id = await paused_at_chapter_2(repo, workspace, llm)
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.", targets=[2])
+        await revise_story(repo, workspace, run_id, number, llm)
+
+        _, messages = llm.revise_calls[-1]
+        assert "edit 1 changes 'Chapter 1', which you may not edit (you may: Plan)" in str(messages)
+        (current,) = repo.get_rounds(run_id)
+        assert [e.step_index for e in current.edits] == [2]
+
+    async def test_each_replayed_turn_says_what_it_could_edit(
+        self, repo: Repository, workspace: Workspace
+    ):
+        llm = FakeLLM()  # no edits
+        run_id = await paused_at_chapter_2(repo, workspace, llm)
+        first = repo.start_round(run_id, "chat", "rev/model", request="Plan?", targets=[2])
+        await revise_story(repo, workspace, run_id, first, llm)
+        second = repo.start_round(
+            run_id, "chat", "rev/model", request="And now?", targets=[1, 2, 3]
+        )
+        await revise_story(repo, workspace, run_id, second, llm)
+
+        _, messages = llm.revise_calls[-1]
+        assert user_prompts(messages) == [
+            "(You may edit: Plan.)\n\nPlan?",
+            "(You may edit: Brainstorm, Plan, Chapter 1.)\n\nAnd now?",
+        ]
+
+    async def test_restoring_puts_the_plan_back_and_keeps_chapters_accepted_since(
+        self, repo: Repository, workspace: Workspace
+    ):
+        llm = FakeLLM(revise=lambda _m: PLAN_EDIT)
+        run_id = await paused_at_chapter_2(repo, workspace, llm)
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.", targets=[2])
+        await revise_story(repo, workspace, run_id, number, llm)
+        apply_decisions(repo, run_id, number, {1})
+        review = repo.get_steps(run_id)[3]
+        repo.regenerate_step(run_id, 4, model_id="new/model", settings=review.step.settings)
+        await generate_run(run_id, repo, llm)
+        promote(repo, run_id, repo.get_steps(run_id)[3])
+
+        assert restore_before_round(repo, run_id, number) == 1
+        steps = repo.get_steps(run_id)
+        assert steps[1].output == PLAN
+        assert steps[1].versions[-1].source == "restore"
+        # accepted after the round, so not put back to its draft from before it
+        assert steps[3].output == "[new/model] Write chapter 2."
+
+
+async def test_default_targets_are_the_chapters_or_while_paused_the_plan(
+    repo: Repository, tmp_path: Path
+):
+    config = MINIMAL_CONFIG + "editor:\n  context_steps: [plan]\n"
+    workspace = load_workspace(write_workspace(tmp_path, config=config))
+    run_id = await paused_at_chapter_2(repo, workspace, FakeLLM())
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+    # written steps only: not chapter 2, in review
+    assert target_choices(steps) == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
+    assert default_targets(run, steps, ["plan"]) == [2]
+
+    finished_id = create_run(repo, workspace, "run2")
+    await generate_run(finished_id, repo, FakeLLM())
+    finished_run = repo.get_run(finished_id)
+    assert finished_run is not None
+    assert default_targets(finished_run, repo.get_steps(finished_id), ["plan"]) == [3, 4, 5]
+
+
+def test_parts_label_lists_chapters_by_runs(workspace: Workspace):
+    steps = make_steps(workspace, n_chapters=3)
+    assert parts_label([steps[i] for i in (1, 2, 3, 4)]) == "Plan, Chapters 1–3"
+    assert parts_label([steps[i] for i in (2, 4)]) == "Chapters 1, 3"
+    assert parts_label([steps[2]]) == "Chapter 1"
