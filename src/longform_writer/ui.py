@@ -29,7 +29,9 @@ from longform_writer.export import (
 from longform_writer.genres import Genre
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
+    TOKENS_PER_WORD,
     StepFailedError,
+    chapter_max_tokens,
     format_finalise,
     parse_finalise,
     plan_completion,
@@ -247,6 +249,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             precision=0,
                             minimum=256,
                             label="Max tokens per response",
+                            info=f"At least; chapters get {TOKENS_PER_WORD} per word if that's "
+                            "more",
                         )
                     mode = gr.Radio(
                         MODE_CHOICES,
@@ -329,7 +333,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     None, minimum=0, maximum=1, step=0.01, label="min_p"
                                 )
                                 regenerate_max_tokens = gr.Number(
-                                    None, precision=0, minimum=256, label="Max tokens per response"
+                                    None,
+                                    precision=0,
+                                    minimum=256,
+                                    label="Max tokens per response",
+                                    info=f"Empty with a new word count: {TOKENS_PER_WORD} per "
+                                    "word, at least the story's",
                                 )
                         with (
                             gr.Accordion("Models for the steps ahead", open=False),
@@ -1002,6 +1011,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 chosen = step.model_id if chosen in ("", SAME_MODEL) else chosen
                 if words is not None and step.kind != "chapter":
                     raise gr.Error("The word count is for chapters")
+                if max_tokens is None and words is not None:
+                    # enough for the new length, unless set
+                    max_tokens = chapter_max_tokens(run, int(words))
                 overrides = {
                     "temperature": temperature,
                     "min_p": min_p,

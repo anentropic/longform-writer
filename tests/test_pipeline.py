@@ -80,6 +80,25 @@ class TestPlanSteps:
         assert [s.chapter_number for s in steps[2:]] == [1, 2, 3, 4]
         assert steps[4].prompt == "Write chapter 3."
 
+    def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace):
+        def max_tokens(words: int) -> list[int]:
+            settings = workspace.config.generation.model_copy(
+                update={"words_per_chapter": words, "max_tokens": 8000}
+            )
+            steps = plan_steps(
+                workspace,
+                genre_name="Noir",
+                story_prompt="A detective.",
+                planner_model="run/model",
+                writer_model="run/model",
+                settings=settings,
+            )
+            return [s.settings.max_tokens for s in steps]
+
+        # the configured max_tokens is the least; the planning steps keep it
+        assert max_tokens(1000) == [8000] * 5
+        assert max_tokens(4000) == [8000, 8000, 12000, 12000, 12000]
+
     def test_two_chapters_use_first_and_last(self, workspace: Workspace):
         steps = make_steps(workspace, n_chapters=2)
         assert [s.prompt_name for s in steps if s.kind == "chapter"] == [

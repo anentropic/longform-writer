@@ -779,7 +779,13 @@ class TestReview:
             # again, from the new word count
             regenerate("run1", None, 800, None, None, None)
             jobs.wait("run1", timeout=10)
-            assert repo.get_steps("run1")[2].step.prompt == "Write chapter 1 in 800 words."
+            chapter1 = repo.get_steps("run1")[2]
+            assert chapter1.step.prompt == "Write chapter 1 in 800 words."
+            # max_tokens left empty: from the word count, the story's 8000 at least
+            assert chapter1.step.settings.max_tokens == 8000
+            regenerate("run1", None, 4000, None, None, None)
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[2].step.settings.max_tokens == 12000
 
             # not from a prompt file edited since: the edit would come with it
             workspace.prompts["chapter_first"] = "Write chapter 1, {words_per_chapter} words."
@@ -789,7 +795,7 @@ class TestReview:
             jobs.wait("run1", timeout=10)
             chapter1 = repo.get_steps("run1")[2]
             assert (chapter1.step.prompt, chapter1.step.settings.temperature) == (
-                "Write chapter 1 in 800 words.",
+                "Write chapter 1 in 4000 words.",
                 0.5,
             )
         finally:

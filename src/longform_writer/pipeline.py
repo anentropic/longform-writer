@@ -74,6 +74,9 @@ FEEDBACK_ACK = "Understood. I'll keep that feedback in mind."
 
 
 TEASER_MAX_CHARS = 280  # tweet length
+# a chapter's max_tokens allows this many per word asked for, if that's more than the
+# configured max_tokens: real chapters use 1.3-2, reasoning included
+TOKENS_PER_WORD = 3
 
 # section key -> its label in the reply
 _FINALISE_LABELS = {
@@ -185,7 +188,10 @@ def plan_steps(
                 settings=StepSettings(
                     temperature=_first(step_config.temperature, settings.temperature),
                     min_p=_first(step_config.min_p, settings.min_p),
-                    max_tokens=_first(step_config.max_tokens, settings.max_tokens),
+                    max_tokens=_max_tokens(
+                        _first(step_config.max_tokens, settings.max_tokens),
+                        settings.words_per_chapter if kind == "chapter" else None,
+                    ),
                     min_response_chars=_first(
                         step_config.min_response_chars, settings.min_response_chars
                     ),
@@ -216,6 +222,18 @@ def plan_steps(
                 chapter_number=number,
             )
     return planned
+
+
+def _max_tokens(max_tokens: int, words_per_chapter: int | None) -> int:
+    """A step's max_tokens: at least the configured one, more if a chapter's length needs it."""
+    if words_per_chapter is None:
+        return max_tokens
+    return max(max_tokens, words_per_chapter * TOKENS_PER_WORD)
+
+
+def chapter_max_tokens(run: RunRecord, words_per_chapter: int) -> int:
+    """A chapter's max_tokens for another word count, the run's max_tokens at least."""
+    return _max_tokens(run.settings.max_tokens, words_per_chapter)
 
 
 def _step_values(
