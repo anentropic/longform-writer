@@ -126,6 +126,7 @@
 .reader-sequels li, .reader-sequels .reader-toc-note { display: block; }
 .reader-prose { margin-top: 2rem; font-family: var(--reader-serif); font-size: calc(1.25 * var(--text-md)); line-height: 1.7; }
 .reader-prose p { margin: 0 0 1em; }
+.reader-prose hr { margin: 2em 0; opacity: 0.2; }
 .reader-pager {
   display: grid;
   grid-template-columns: 1fr auto 1fr;
