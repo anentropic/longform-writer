@@ -1,5 +1,7 @@
 """Tests for the Library tab's reader pages."""
 
+import sqlite3
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 from longform_writer.domain import Finalise, NewRun, PreviousStory
@@ -53,11 +55,26 @@ def sequel_of(run_id: str, title: str) -> PreviousStory:
     return PreviousStory(title, ("Its chapter.",), run_id=run_id)
 
 
+def _noon(month: int, day: int) -> str:
+    """A stored timestamp at local noon, so its date doesn't depend on the time zone."""
+    return datetime(2026, month, day, 12).astimezone().isoformat()
+
+
 class TestIndex:
-    def test_lists_published_stories_latest_first(self, repo: Repository, workspace: Workspace):
-        write_story(repo, workspace, "first", "The Last Witness", teaser="She solved every case.")
+    def test_lists_published_stories_latest_written_first(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(
+            repo,
+            workspace,
+            "first",
+            "The Last Witness",
+            teaser="She solved every case.",
+            publish=False,
+        )
         write_story(repo, workspace, "draft", "Not Yet", publish=False)
         write_story(repo, workspace, "second", "Salt & Iron")
+        repo.set_published("first", True)  # published last, but written first
 
         page = page_html(repo, LIBRARY)
         assert page.startswith('<div class="reader" data-location="library">')
@@ -68,6 +85,32 @@ class TestIndex:
         assert '<a href="#" data-nav="story/first" class="reader-card">' in page
         assert "She solved every case." in page
         assert "Noir" in page
+
+    def test_cards_date_the_story_from_its_original_to_its_latest_text(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(repo, workspace, "run1", "The Last Witness", publish=False)
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("UPDATE runs SET created_at = ? WHERE id = 'run1'", (_noon(1, 2),))
+        repo.copy_run("run1", "copy")
+        repo.delete_run("run1")  # the copy keeps its date
+        repo.set_published("copy", True)
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("UPDATE step_versions SET text_at = ?", (_noon(3, 4),))
+
+        page = page_html(repo, LIBRARY)
+        assert '<time datetime="2026-01-02">2 January 2026</time>' in page  # the original's
+        assert 'updated <time datetime="2026-03-04">4 March 2026</time> · Noir' in page
+        cover = page_html(repo, "story/copy")
+        assert "<dt>Written</dt><dd>2 January 2026</dd>" in cover
+        assert "<dt>Updated</dt><dd>4 March 2026</dd>" in cover
+
+    def test_cards_leave_out_an_update_on_the_day_it_was_written(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(repo, workspace, "run1", "The Last Witness")
+        page = page_html(repo, LIBRARY)
+        assert "Written <time" in page and "updated" not in page
 
     def test_says_how_to_publish_when_empty(self, repo: Repository, workspace: Workspace):
         write_story(repo, workspace, "draft", "Not Yet", publish=False)
@@ -153,8 +196,12 @@ class TestChapter:
         page = page_html(repo, "story/run1/2")
         assert location_of(page) == "story/run1/2"
         assert '<a href="#" data-nav="library">← Library</a>' in page
-        assert 'data-nav="story/run1">The Last Witness</a>' in page
-        assert '<h1 class="reader-title">Chapter 2</h1>' in page
+        # the story's title heads the page, the chapter's under it
+        assert (
+            '<h1 class="reader-title"><a href="#" data-nav="story/run1">The Last Witness</a>'
+            in page
+        )
+        assert '<h2 class="reader-chapter-title">Chapter 2</h2>' in page
         assert "<dt>Model</dt><dd>run/model</dd>" in page  # the step's own
         assert "<dt>Length</dt><dd>6 words (~1,000 asked)</dd>" in page
         assert "<p>Chapter 2 of The Last Witness.</p>" in page

@@ -222,6 +222,10 @@ class RunRecord:
     previous_story: PreviousStory | None = None  # a sequel's
     copied_from: str | None = None  # the run this one is a copy of (Revise's Apply to a copy)
     published_at: datetime | None = None  # when it was put in the Library (None: it isn't)
+    # when a step last got new text (its latest version's; None: no versions)
+    edited_at: datetime | None = None
+    # when the story was first started, if before this run: a copy's (its original's)
+    written_at: datetime | None = None
     # written by the pipeline's `type: title` step, if it has one
     title: str | None = None
     teaser: str | None = None
