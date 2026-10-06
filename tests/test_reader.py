@@ -196,3 +196,35 @@ class TestChapter:
             page = page_html(repo, location)
             assert "There's no such chapter." in page
             assert location_of(page) == location
+
+
+class TestMadeBy:
+    def test_a_regenerated_chapter_drops_the_edits_to_its_old_draft(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(repo, workspace, "run1", "The Last Witness")
+        index = repo.get_steps("run1")[2].step.index  # chapter 1
+        repo.add_version("run1", index, source="editor", model_id="ed/model", output="Edited.")
+        repo.edit_step("run1", index, output="Mine.")
+        repo.add_version("run1", index, source="writer", model_id="new/model", output="Anew.")
+        repo.promote_step("run1", index, output="Anew.")
+
+        page = page_html(repo, "story/run1/1")
+        assert "<dt>Editor</dt>" not in page and "<dt>Revised</dt>" not in page
+
+    def test_a_restore_takes_the_history_of_the_text_it_restores(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(repo, workspace, "run1", "The Last Witness")
+        index = repo.get_steps("run1")[2].step.index
+        repo.add_version("run1", index, source="editor", model_id="ed/model", output="Edited.")
+        repo.edit_step("run1", index, output="Mine.")
+        repo.restore_steps("run1", 1, [(index, "Edited.")])
+
+        page = page_html(repo, "story/run1/1")
+        assert "<dt>Editor</dt><dd>ed/model</dd>" in page
+        assert "<dt>Revised</dt>" not in page  # the hand edit came after the restored text
+
+        repo.restore_steps("run1", 1, [(index, "Chapter 1 of The Last Witness.")])
+        page = page_html(repo, "story/run1/1")
+        assert "<dt>Editor</dt>" not in page

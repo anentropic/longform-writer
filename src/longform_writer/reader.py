@@ -16,11 +16,11 @@ from markdown_it import MarkdownIt
 from longform_writer.export import story_title
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
     from datetime import datetime
 
     from longform_writer.db import Repository
-    from longform_writer.domain import RunRecord, StepRecord
+    from longform_writer.domain import RunRecord, StepRecord, StepVersion
 
 LIBRARY = "library"
 
@@ -71,7 +71,7 @@ def sequels(run: RunRecord, runs: Sequence[RunRecord]) -> list[RunRecord]:
 
     A sequel of a run that this one was copied from counts too: the copy is the same story.
     """
-    lineage = _lineage(run, runs)
+    lineage = _lineage(run, {r.id: r for r in runs})
     found = [
         r
         for r in published(runs)
@@ -85,12 +85,12 @@ def prequel(run: RunRecord, runs: Sequence[RunRecord]) -> RunRecord | None:
     previous = run.previous_story.run_id if run.previous_story else None
     if previous is None:
         return None
-    return next((r for r in published(runs) if previous in _lineage(r, runs)), None)
-
-
-def _lineage(run: RunRecord, runs: Sequence[RunRecord]) -> set[str]:
-    """The run's id and those of the runs it was copied from, back to the first."""
     by_id = {r.id: r for r in runs}
+    return next((r for r in published(runs) if previous in _lineage(r, by_id)), None)
+
+
+def _lineage(run: RunRecord, by_id: Mapping[str, RunRecord]) -> set[str]:
+    """The run's id and those of the runs it was copied from, back to the first."""
     ids = {run.id}
     current = run.copied_from
     while current is not None and current not in ids:
@@ -241,17 +241,41 @@ def _chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]
         ("Length", f"{_words(record.output):,} words (~{asked:,} asked)"),
         ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
     ]
-    editors = list(dict.fromkeys(v.model_id for v in record.versions if v.source == "editor"))
+    made_by = _made_by(record.versions)
+    editors = list(dict.fromkeys(v.model_id for v in made_by if v.source == "editor"))
     if editors:
         params.append(("Editor", ", ".join(editors)))
     reworked = [
-        label
-        for source, label in _REWORKED.items()
-        if any(v.source == source for v in record.versions)
+        label for source, label in _REWORKED.items() if any(v.source == source for v in made_by)
     ]
     if reworked:
         params.append(("Revised", ", ".join(reworked)))
     return params
+
+
+def _made_by(versions: Sequence[StepVersion]) -> list[StepVersion]:
+    """
+    The versions that made a step's latest text: back to its latest writer's draft.
+
+    Versions from before a regeneration don't count. A restore takes the history of the
+    latest earlier version with its text (none, if that's not kept).
+    """
+    histories: list[list[StepVersion]] = []
+    for i, version in enumerate(versions):
+        previous = histories[-1] if histories else []
+        if version.output is None:  # feedback waiting for its revision: no text yet
+            history = previous
+        elif version.source == "writer":
+            history = []
+        elif version.source == "restore":
+            match = next(
+                (j for j in range(i - 1, -1, -1) if versions[j].output == version.output), None
+            )
+            history = histories[match] if match is not None else []
+        else:
+            history = [*previous, version]
+        histories.append(history)
+    return histories[-1] if histories else []
 
 
 def _missing(location: str, message: str) -> str:
