@@ -332,42 +332,43 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             send_btn = gr.Button("Send feedback", variant="primary")
                             accept_btn = gr.Button("Accept & continue")
                             accept_finish_btn = gr.Button("Accept & finish one-shot")
-                        with gr.Row(equal_height=True):
-                            regenerate_model = gr.Dropdown(
-                                [SAME_MODEL, *model_choices],
-                                value=SAME_MODEL,
-                                allow_custom_value=True,
-                                label="Regenerate with",
-                                info="Writes the step again from scratch; a model chosen here "
-                                "also takes any feedback after",
-                                scale=3,
-                            )
-                            regenerate_btn = gr.Button("Regenerate", scale=1)
-                        with gr.Accordion("Regenerate settings", open=False):
-                            regenerate_note = gr.Markdown()
-                            with gr.Row():
-                                regenerate_words = gr.Number(
-                                    None,
-                                    precision=0,
-                                    minimum=50,
-                                    label="Words (chapters)",
-                                    info="A target written into the chapter's prompt as a hint "
-                                    "to the model, not enforced",
+                        with gr.Group():
+                            with gr.Row(equal_height=True):
+                                regenerate_model = gr.Dropdown(
+                                    [SAME_MODEL, *model_choices],
+                                    value=SAME_MODEL,
+                                    allow_custom_value=True,
+                                    label="Regenerate with",
+                                    info="Writes the step again from scratch; a model chosen here "
+                                    "also takes any feedback after",
+                                    scale=3,
                                 )
-                                regenerate_temperature = gr.Number(
-                                    None, minimum=0, maximum=2, step=0.05, label="Temperature"
-                                )
-                                regenerate_min_p = gr.Number(
-                                    None, minimum=0, maximum=1, step=0.01, label="min_p"
-                                )
-                                regenerate_max_tokens = gr.Number(
-                                    None,
-                                    precision=0,
-                                    minimum=0,
-                                    label="Max tokens per response",
-                                    info="0: no limit. Empty with a new word count: "
-                                    f"{TOKENS_PER_WORD} per word, at least the story's",
-                                )
+                                regenerate_btn = gr.Button("Regenerate", scale=1)
+                            with gr.Accordion("Regenerate settings", open=False):
+                                regenerate_note = gr.Markdown()
+                                with gr.Row():
+                                    regenerate_words = gr.Number(
+                                        None,
+                                        precision=0,
+                                        minimum=50,
+                                        label="Words (chapters)",
+                                        info="A target written into the chapter's prompt as a hint "
+                                        "to the model, not enforced",
+                                    )
+                                    regenerate_temperature = gr.Number(
+                                        None, minimum=0, maximum=2, step=0.05, label="Temperature"
+                                    )
+                                    regenerate_min_p = gr.Number(
+                                        None, minimum=0, maximum=1, step=0.01, label="min_p"
+                                    )
+                                    regenerate_max_tokens = gr.Number(
+                                        None,
+                                        precision=0,
+                                        minimum=0,
+                                        label="Max tokens per response",
+                                        info="0: no limit. Empty with a new word count: "
+                                        f"{TOKENS_PER_WORD} per word, at least the story's",
+                                    )
                         with (
                             gr.Accordion("Models for the steps ahead", open=False),
                             gr.Row(equal_height=True),
