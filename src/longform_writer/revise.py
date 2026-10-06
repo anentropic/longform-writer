@@ -68,8 +68,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# The Revise chat's least max_tokens (the run's own is for writing one chapter): a reply may
-# reason over the whole story and edit many chapters. Only tokens used are charged.
+# The Revise chat's least max_tokens, if the run has one (it's for writing one chapter): a
+# reply may reason over the whole story and edit many chapters. Only tokens used are charged.
 REVISE_MAX_TOKENS = 32_000
 
 # the run statuses a story can be revised in (while no job is running for it)
@@ -394,8 +394,13 @@ async def revise_story(
                 problem, out_of_tokens = describe_model_failure(e, step_settings.max_tokens)
                 if not out_of_tokens:
                     raise
+                limit = (
+                    "max_tokens"
+                    if step_settings.max_tokens is not None
+                    else "the model's output limit"
+                )
                 raise RevisionError(
-                    f"{problem}. Reasoning tokens count towards max_tokens: lower the "
+                    f"{problem}. Reasoning tokens count towards {limit}: lower the "
                     f"reasoning effort for {current.model_id} in config.yaml"
                 ) from e
             finally:
@@ -710,10 +715,11 @@ def _run_prompt(workspace: Workspace, run: RunRecord, prompt_name: str) -> str:
 
 
 def _settings(workspace: Workspace, run: RunRecord, model_id: str) -> StepSettings:
+    max_tokens = run.settings.max_tokens
     return StepSettings(
         temperature=run.settings.temperature,
         min_p=run.settings.min_p,
-        max_tokens=max(run.settings.max_tokens, REVISE_MAX_TOKENS),
+        max_tokens=None if max_tokens is None else max(max_tokens, REVISE_MAX_TOKENS),
         min_response_chars=0,
         extras=dict(workspace.config.models.get(model_id, {})),
     )

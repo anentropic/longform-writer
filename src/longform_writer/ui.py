@@ -253,8 +253,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             precision=0,
                             minimum=256,
                             label="Max tokens per response",
-                            info=f"At least; chapters get {TOKENS_PER_WORD} per word if that's "
-                            "more",
+                            info="Empty: no limit but the model's. At least; chapters get "
+                            f"{TOKENS_PER_WORD} per word if that's more",
                         )
                     mode = gr.Radio(
                         MODE_CHOICES,
@@ -339,10 +339,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 regenerate_max_tokens = gr.Number(
                                     None,
                                     precision=0,
-                                    minimum=256,
+                                    minimum=0,
                                     label="Max tokens per response",
-                                    info=f"Empty with a new word count: {TOKENS_PER_WORD} per "
-                                    "word, at least the story's",
+                                    info="0: no limit. Empty with a new word count: "
+                                    f"{TOKENS_PER_WORD} per word, at least the story's",
                                 )
                         with (
                             gr.Accordion("Models for the steps ahead", open=False),
@@ -579,7 +579,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "words_per_chapter": int(words or gen.words_per_chapter),
                         "temperature": temp,
                         "min_p": minp,
-                        "max_tokens": int(tokens or gen.max_tokens),
+                        "max_tokens": None if tokens is None else int(tokens),
                     }
                 )
             except ValidationError as e:
@@ -1042,7 +1042,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     "max_tokens": None if max_tokens is None else int(max_tokens),
                     "words_per_chapter": None if words is None else int(words),
                 }
-                overrides = {k: v for k, v in overrides.items() if v is not None}
+                overrides: dict[str, float | None] = {
+                    k: v for k, v in overrides.items() if v is not None
+                }
+                if max_tokens == 0:  # no limit
+                    overrides["max_tokens"] = None
                 try:  # checked as a run's settings would be
                     GenerationSettings.model_validate({**run.settings.model_dump(), **overrides})
                 except ValidationError as e:
@@ -1856,9 +1860,13 @@ def _regenerate_note(run: RunRecord, record: StepRecord) -> str:
     )
     return (
         f"*{record.step.label}* now: {words}temperature {s.temperature} · min_p {s.min_p} · "
-        f"max_tokens {s.max_tokens}. Leave a box empty to keep its setting; what you set stays "
-        "with the step, for feedback after too."
+        f"max_tokens {_limit(s.max_tokens)}. Leave a box empty to keep its setting; what you "
+        "set stays with the step, for feedback after too."
     )
+
+
+def _limit(max_tokens: int | None) -> str:
+    return "unlimited" if max_tokens is None else str(max_tokens)
 
 
 def _write_again(model_id: str) -> str:
@@ -2075,7 +2083,8 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     copied = f" · copy of `{run.copied_from[:8]}`" if run.copied_from else ""
     lines.append(
         f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
-        f"temperature {s.temperature} · min_p {s.min_p} · max_tokens {s.max_tokens}{editor} · "
+        f"temperature {s.temperature} · min_p {s.min_p} · "
+        f"max_tokens {_limit(s.max_tokens)}{editor} · "
         f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`{copied}"
         "</small>"
     )

@@ -37,8 +37,9 @@ def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
     merged: dict[str, Any] = {
         **extras,
         "temperature": settings.temperature,
-        "max_tokens": settings.max_tokens,
         # min_p isn't a standard OpenAI param; OpenRouter accepts it in the body
         "extra_body": {**extra_body, "min_p": settings.min_p},
     }
+    if settings.max_tokens is not None:  # else the model's own output limit
+        merged["max_tokens"] = settings.max_tokens
     return cast("OpenRouterModelSettings", merged)

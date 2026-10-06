@@ -174,6 +174,16 @@ def workspace(tmp_path: Path) -> Workspace:
     return load_workspace(write_workspace(tmp_path))
 
 
+# with a max_tokens, which MINIMAL_CONFIG leaves unset (no limit)
+CAPPED_CONFIG = MINIMAL_CONFIG.replace("  n_chapters: 3\n", "  n_chapters: 3\n  max_tokens: 8000\n")
+
+
+@pytest.fixture
+def capped_workspace(tmp_path: Path) -> Workspace:
+    """A workspace whose runs have `max_tokens: 8000`."""
+    return load_workspace(write_workspace(tmp_path, config=CAPPED_CONFIG))
+
+
 TITLE_CONFIG = MINIMAL_CONFIG + "  title:\n    type: title\n"
 TITLE_PROMPTS = {**MINIMAL_PROMPTS, "title": "Title it.\n\n{genre_guidance}"}
 TITLE_REPLY = """\

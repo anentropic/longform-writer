@@ -24,6 +24,7 @@ from longform_writer.ui import (
 )
 
 from .conftest import (
+    CAPPED_CONFIG,
     MINIMAL_PROMPTS,
     TITLE_REPLY,
     FakeLLM,
@@ -214,6 +215,7 @@ def test_generate_uses_edited_guidance_and_background(
     assert run is not None
     assert run.genre_guidance == {"brainstorm": "Fog, not rain.", "chapter_last": "End badly."}
     assert run.background == "Part one ended in fire."
+    assert run.settings.max_tokens is None  # left empty: no limit
     brainstorm = repo.get_steps(run_id)[0].step.prompt
     assert "Genre guidance (Noir):\nFog, not rain." in brainstorm
     assert "Rain and regret." not in brainstorm
@@ -745,7 +747,8 @@ class TestReview:
     def test_regenerate_with_other_settings(self, repo: Repository, tmp_path: Path):
         chapter_first = "Write chapter 1 in {words_per_chapter} words.\n\n{genre_guidance}"
         prompts = {**MINIMAL_PROMPTS, "chapter_first": chapter_first}
-        workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
+        config_path = write_workspace(tmp_path, config=CAPPED_CONFIG, prompts=prompts)
+        workspace = load_workspace(config_path)
         llm = FakeLLM()
         jobs = JobManager(repo, llm, max_concurrent=1)
         try:
@@ -786,6 +789,10 @@ class TestReview:
             regenerate("run1", None, 4000, None, None, None)
             jobs.wait("run1", timeout=10)
             assert repo.get_steps("run1")[2].step.settings.max_tokens == 12000
+            regenerate("run1", None, None, None, None, 0)  # 0: no limit
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[2].step.settings.max_tokens is None
+            assert "max_tokens unlimited" in review_view(app)["regenerate_note"]
 
             # not from a prompt file edited since: the edit would come with it
             workspace.prompts["chapter_first"] = "Write chapter 1, {words_per_chapter} words."
