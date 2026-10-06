@@ -1,4 +1,4 @@
-"""Gradio web UI: start new runs and browse, monitor and download past ones."""
+"""Gradio web UI: start new runs, browse, monitor and download past ones, and read the Library."""
 
 import difflib
 import html
@@ -43,6 +43,7 @@ from longform_writer.pipeline import (
     reword_prompt,
 )
 from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
+from longform_writer.reader import location_of, page_html
 from longform_writer.revise import (
     REVISABLE_STATUSES,
     apply_decisions,
@@ -107,6 +108,10 @@ CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
 # and scripts in the page head: the Story tab's chapter links
 _NAV_JS = (Path(__file__).parent / "chapter_nav.js").read_text(encoding="utf-8")
 HEAD = f"<script>{_NAV_JS}</script>"
+# the Library tab's reader, run by its gr.HTML
+_READER_JS = (Path(__file__).parent / "reader.js").read_text(encoding="utf-8")
+# marks a published story's title in the Workspace's list
+PUBLISHED_MARK = "📖"
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
@@ -158,6 +163,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     # e.g. a concurrent accept can't promote a step that feedback was just queued on, or two
     # sends both start a revision round
     review_lock = threading.Lock()
+
+    def reader_page(location: str) -> str:
+        """The Library reader's page at `location`, for reader.js."""
+        return page_html(repo, location)
 
     with gr.Blocks(title="Longform Writer") as app:
         selected_run = gr.State(None)
@@ -280,7 +289,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         for prompt_name, label in guidance_slots
                     ]
 
-            with gr.Tab("Library", id="library"):
+            with gr.Tab("Workspace", id="workspace"):
                 refresh = gr.Button("Refresh", size="sm")
                 runs_table = gr.Dataframe(
                     headers=RUN_HEADERS, interactive=False, wrap=True, max_height=320
@@ -293,6 +302,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         delete_btn = gr.Button("Delete", visible=False)
                         confirm_delete_btn = gr.Button(
                             "Confirm delete", variant="stop", visible=False
+                        )
+                        published = gr.Checkbox(
+                            value=False,
+                            label="Published",
+                            info=f"In the Library tab (marked {PUBLISHED_MARK} in the list)",
                         )
                     with gr.Column(visible=False) as review_panel:
                         review_header = gr.Markdown()
@@ -483,6 +497,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             with gr.Row():
                                 save_edit_btn = gr.Button("Save", variant="primary")
                                 discard_edit_btn = gr.Button("Discard changes")
+
+            with gr.Tab("Library", id="library") as library_tab:
+                # filled on load and whenever the tab is chosen; reader.js swaps the pages
+                reader = gr.HTML(
+                    "",
+                    js_on_load=_READER_JS,
+                    apply_default_css=False,
+                    server_functions=[reader_page],
+                    elem_id="reader",
+                )
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -639,15 +663,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             )
             jobs.submit(run.id)
             gr.Info(f"Started: {story_title(run)}")
-            return gr.Tabs(selected="library"), run.id, ""
+            return gr.Tabs(selected="workspace"), run.id, ""
 
-        # --- Library ---
+        # --- Workspace ---
 
         def render(
             run_id: str | None, previous: str | None, current_key: str | None = None
         ) -> list[Any]:
             """
-            Refresh the library; `previous=None` forces it, else unchanged views are skipped.
+            Refresh the workspace; `previous=None` forces it, else unchanged views are skipped.
 
             `current_key` is `proposal_key`'s value: it's only replaced (rebuilding the edit
             cards and their ticks) when a different round's edits await a decision.
@@ -724,6 +748,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
                 *edit_view(steps, editable=not active),
+                gr.Checkbox(value=run.published_at is not None, interactive=has_story),
                 _chapter_nav(steps),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
@@ -775,6 +800,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             edit_note,
             edit_step,
             save_edit_btn,
+            published,
             chapter_nav,
             story_dl,
             planning_dl,
@@ -883,6 +909,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     chapters=tuple(
                         r.output for r in steps if r.step.kind == "chapter" and r.output
                     ),
+                    run_id=run.id,
                 )
                 if sequel
                 else run.previous_story
@@ -1385,6 +1412,28 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     repo.delete_run(run_id)
                     delete_exports(run_id, config.exports_dir)
 
+        def set_published(run_id: str | None, value: bool) -> None:
+            """Put the story in the Library, or take it out."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None:
+                raise gr.Error("That run no longer exists")
+            if value and not any(
+                r.step.kind == "chapter" and r.output for r in repo.get_steps(run.id)
+            ):
+                raise gr.Error("Publish a story once it has a chapter")
+            repo.set_published(run.id, value)
+            gr.Info(
+                f"Published: {story_title(run)} is in the Library"
+                if value
+                else f"{story_title(run)} is no longer in the Library"
+            )
+
+        # --- Library ---
+
+        def refresh_library(page: str | None) -> str:
+            """The reader's page read afresh, e.g. with stories published since it was shown."""
+            return page_html(repo, location_of(page))
+
         complete_btn.click(complete_run, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
@@ -1481,6 +1530,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
         ).then(force_render, inputs=render_inputs, outputs=view_outputs)
+        # `input` (user changes only), so a render setting the box doesn't publish anything
+        published.input(set_published, inputs=[selected_run, published]).then(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        library_tab.select(refresh_library, inputs=reader, outputs=reader)
+        app.load(refresh_library, inputs=reader, outputs=reader)
 
     return app
 
@@ -1523,8 +1578,10 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
 
 
 def _fingerprint(runs: list[RunRecord], selected: RunRecord | None, *, active: bool) -> str:
-    """Changes whenever the library view would; `active`: the selected run has a job."""
-    parts = [f"{r.id}:{r.status}:{r.steps_done}:{r.title}" for r in runs]
+    """Changes whenever the workspace view would; `active`: the selected run has a job."""
+    parts = [
+        f"{r.id}:{r.status}:{r.steps_done}:{r.title}:{r.published_at is not None}" for r in runs
+    ]
     if selected is not None:
         parts.append(f"selected={selected.id}:{selected.updated_at.isoformat()}:{active}")
     return "|".join(parts)
@@ -2023,7 +2080,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
-        run.title or "—",
+        f"{PUBLISHED_MARK} {run.title or '—'}" if run.published_at else run.title or "—",
         run.genre_name,
         _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",

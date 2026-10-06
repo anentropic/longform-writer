@@ -1,0 +1,306 @@
+"""
+The Library tab's reader: published stories as linked HTML pages.
+
+A page is named by its location: `library` (the index), `story/<run id>` (a story's cover) or
+`story/<run id>/<chapter number>`. Links carry the location they lead to in `data-nav`, and
+reader.js asks the server for that page when one is clicked. Each page records its own
+location on its root element (`data-location`), so the tab can be refreshed in place.
+"""
+
+import html
+import re
+from typing import TYPE_CHECKING
+
+from markdown_it import MarkdownIt
+
+from longform_writer.export import story_title
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+    from datetime import datetime
+
+    from longform_writer.db import Repository
+    from longform_writer.domain import RunRecord, StepRecord
+
+LIBRARY = "library"
+
+# raw HTML in a chapter is shown as text; models often separate paragraphs with single newlines
+_MARKDOWN = MarkdownIt("commonmark", {"html": False, "breaks": True})
+_LOCATION = re.compile(r'data-location="([^"]*)"')
+# what the chapter's versions say about how it was written, beyond its writer's draft
+_REWORKED = {
+    "feedback": "revised on feedback",
+    "revision": "revised in the Revise tab",
+    "manual": "edited by hand",
+}
+
+
+def page_html(repo: Repository, location: str | None) -> str:
+    """The page at `location`; the index for anything that isn't a published story's."""
+    kind, _, rest = (location or "").partition("/")
+    if kind != "story" or not rest:
+        return _index(published(repo.list_runs()))
+    run_id, _, chapter = rest.partition("/")
+    runs = repo.list_runs()
+    run = next((r for r in runs if r.id == run_id and r.published_at), None)
+    if run is None:
+        return _missing(location or "", "This story isn't in the Library any more.")
+    steps = repo.get_steps(run.id)
+    if not chapter:
+        return _cover(run, steps, runs)
+    if chapter.isdecimal():
+        return _chapter(run, steps, int(chapter))
+    return _missing(location or "", "There's no such chapter.")
+
+
+def location_of(page: str | None) -> str:
+    """The location a page shows (from `page_html`), else the index's."""
+    match = _LOCATION.search(page or "")
+    return html.unescape(match.group(1)) if match else LIBRARY
+
+
+def published(runs: Sequence[RunRecord]) -> list[RunRecord]:
+    """The published runs, latest published first."""
+    shelf = [r for r in runs if r.published_at is not None]
+    return sorted(shelf, key=lambda r: r.published_at or r.created_at, reverse=True)
+
+
+def sequels(run: RunRecord, runs: Sequence[RunRecord]) -> list[RunRecord]:
+    """
+    The published sequels of a story, in the order they were published.
+
+    A sequel of a run that this one was copied from counts too: the copy is the same story.
+    """
+    lineage = _lineage(run, runs)
+    found = [
+        r
+        for r in published(runs)
+        if r.previous_story is not None and r.previous_story.run_id in lineage
+    ]
+    return found[::-1]
+
+
+def prequel(run: RunRecord, runs: Sequence[RunRecord]) -> RunRecord | None:
+    """The published story `run` is a sequel to (or the latest published copy of it)."""
+    previous = run.previous_story.run_id if run.previous_story else None
+    if previous is None:
+        return None
+    return next((r for r in published(runs) if previous in _lineage(r, runs)), None)
+
+
+def _lineage(run: RunRecord, runs: Sequence[RunRecord]) -> set[str]:
+    """The run's id and those of the runs it was copied from, back to the first."""
+    by_id = {r.id: r for r in runs}
+    ids = {run.id}
+    current = run.copied_from
+    while current is not None and current not in ids:
+        ids.add(current)
+        source = by_id.get(current)
+        current = source.copied_from if source else None
+    return ids
+
+
+def _index(shelf: Sequence[RunRecord]) -> str:
+    count = f"{len(shelf)} {'story' if len(shelf) == 1 else 'stories'}"
+    head = f'<header class="reader-masthead"><h1>Library</h1><p>{count}</p></header>'
+    if not shelf:
+        return _page(
+            LIBRARY,
+            head + '<p class="reader-empty">No stories are published yet. Tick '
+            "<strong>Published</strong> on a story in the Workspace tab to add it here.</p>",
+        )
+    cards = "".join(f"<li>{_link(f'story/{r.id}', _card(r), 'reader-card')}</li>" for r in shelf)
+    return _page(LIBRARY, f'{head}<ul class="reader-shelf">{cards}</ul>')
+
+
+def _card(run: RunRecord) -> str:
+    date = run.published_at or run.created_at
+    teaser = f'<span class="reader-card-teaser">{_e(run.teaser)}</span>' if run.teaser else ""
+    return (
+        f'<span class="reader-card-meta"><time datetime="{date.date().isoformat()}">'
+        f"{_date(date)}</time> · {_e(run.genre_name)}</span>"
+        f'<span class="reader-card-title">{_e(story_title(run))}</span>{teaser}'
+    )
+
+
+def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord]) -> str:
+    location = f"story/{run.id}"
+    chapters = _chapters(steps)
+    parts = [
+        _nav(_link(LIBRARY, "← Library")),
+        '<article class="reader-cover">',
+        f'<p class="reader-kicker">{_e(run.genre_name)}</p>',
+        f'<h1 class="reader-title">{_e(story_title(run))}</h1>',
+    ]
+    if run.teaser:
+        parts.append(f'<p class="reader-teaser">{_e(run.teaser)}</p>')
+    if run.previous_story is not None:
+        before = prequel(run, runs)
+        title = (
+            _link(f"story/{before.id}", _e(story_title(before)))
+            if before
+            else f"<em>{_e(run.previous_story.title)}</em>"
+        )
+        parts.append(f'<p class="reader-series">A sequel to {title}</p>')
+    parts.append(_params(_story_params(run, steps)))
+    parts.append(
+        '<details class="reader-prompt"><summary>Story prompt</summary>'
+        f"{_markdown(run.story_prompt)}</details>"
+    )
+    toc = "".join(
+        f"<li>{_link(f'{location}/{r.step.chapter_number}', _e(r.step.label))}"
+        f'<span class="reader-toc-note">{_words(r.output)} words</span></li>'
+        for r in chapters
+    )
+    parts.append(
+        f'<section><h2>Chapters</h2><ol class="reader-toc">{toc}</ol></section>'
+        if toc
+        else '<p class="reader-empty">No chapters written yet.</p>'
+    )
+    if found := sequels(run, runs):
+        items = "".join(
+            f"<li>{_link(f'story/{r.id}', _e(story_title(r)))}"
+            + (f'<span class="reader-toc-note">{_e(r.teaser)}</span>' if r.teaser else "")
+            + "</li>"
+            for r in found
+        )
+        parts.append(
+            f'<section><h2>Sequels</h2><ul class="reader-toc reader-sequels">{items}</ul></section>'
+        )
+    parts.append("</article>")
+    return _page(location, "".join(parts))
+
+
+def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
+    location = f"story/{run.id}/{number}"
+    chapters = _chapters(steps)
+    at = next((i for i, r in enumerate(chapters) if r.step.chapter_number == number), None)
+    if at is None:
+        return _missing(location, "There's no such chapter.")
+    record = chapters[at]
+    cover = f"story/{run.id}"
+    title = _e(story_title(run))
+
+    def neighbour(i: int, cls: str) -> str:
+        """A link to the chapter before or after, or a space keeping the pager's layout."""
+        if not 0 <= i < len(chapters):
+            return f'<span class="{cls}"></span>'
+        label = _e(chapters[i].step.label)
+        text = f"← {label}" if i < at else f"{label} →"
+        return _link(f"{cover}/{chapters[i].step.chapter_number}", text, cls)
+
+    pager = (
+        f'<nav class="reader-pager">{neighbour(at - 1, "reader-prev")}'
+        f"{_link(cover, 'Contents', 'reader-contents')}{neighbour(at + 1, 'reader-next')}</nav>"
+    )
+    body = (
+        _nav(_link(LIBRARY, "← Library"), _link(cover, title))
+        + '<article class="reader-chapter">'
+        + f'<p class="reader-kicker">{_link(cover, title)}</p>'
+        + f'<h1 class="reader-title">{_e(record.step.label)}</h1>'
+        + _params(_chapter_params(run, record))
+        + f'<div class="reader-prose">{_markdown(record.output or "")}</div>'
+        + "</article>"
+        + pager
+    )
+    return _page(location, body)
+
+
+def _story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
+    s = run.settings
+    chapters = _chapters(steps)
+    words = sum(_words(r.output) for r in chapters)
+    models = (
+        [("Model", run.writer_model)]
+        if run.planner_model == run.writer_model
+        else [("Planner", run.planner_model), ("Writer", run.writer_model)]
+    )
+    params = [
+        ("Genre", run.genre_name),
+        *models,
+        *([("Editor", run.editor.model_id)] if run.editor else []),
+        (
+            "Length",
+            f"{len(chapters)} chapters · {words:,} words "
+            f"(~{s.words_per_chapter:,} per chapter asked)",
+        ),
+        ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
+        ("Mode", run.mode),
+        ("Written", _date(run.created_at)),
+    ]
+    if run.published_at:
+        params.append(("Published", _date(run.published_at)))
+    return params
+
+
+def _chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]:
+    s = record.step.settings
+    asked = s.words_per_chapter or run.settings.words_per_chapter
+    params = [
+        ("Model", record.step.model_id),
+        ("Length", f"{_words(record.output):,} words (~{asked:,} asked)"),
+        ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
+    ]
+    editors = list(dict.fromkeys(v.model_id for v in record.versions if v.source == "editor"))
+    if editors:
+        params.append(("Editor", ", ".join(editors)))
+    reworked = [
+        label
+        for source, label in _REWORKED.items()
+        if any(v.source == source for v in record.versions)
+    ]
+    if reworked:
+        params.append(("Revised", ", ".join(reworked)))
+    return params
+
+
+def _missing(location: str, message: str) -> str:
+    return _page(
+        location,
+        _nav(_link(LIBRARY, "← Library")) + f'<p class="reader-empty">{_e(message)}</p>',
+    )
+
+
+def _chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
+    return [r for r in steps if r.step.kind == "chapter" and r.output]
+
+
+def _page(location: str, body: str) -> str:
+    return f'<div class="reader" data-location="{_attr(location)}">{body}</div>'
+
+
+def _nav(*links: str) -> str:
+    return f'<nav class="reader-nav">{"".join(links)}</nav>'
+
+
+def _link(location: str, content: str, cls: str = "") -> str:
+    """A link to a reader page; `content` is HTML."""
+    attr = f' class="{cls}"' if cls else ""
+    return f'<a href="#" data-nav="{_attr(location)}"{attr}>{content}</a>'
+
+
+def _params(params: Sequence[tuple[str, str]]) -> str:
+    rows = "".join(f"<div><dt>{_e(name)}</dt><dd>{_e(value)}</dd></div>" for name, value in params)
+    return f'<dl class="reader-params">{rows}</dl>'
+
+
+def _markdown(text: str) -> str:
+    return _MARKDOWN.render(text)
+
+
+def _words(text: str | None) -> int:
+    return len((text or "").split())
+
+
+def _date(value: datetime) -> str:
+    local = value.astimezone()
+    return f"{local.day} {local:%B %Y}"
+
+
+def _e(text: str) -> str:
+    """Text as HTML, outside attributes."""
+    return html.escape(text, quote=False)
+
+
+def _attr(text: str) -> str:
+    return html.escape(text)

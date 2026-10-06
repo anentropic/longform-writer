@@ -276,7 +276,9 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     plain = repo.get_run("run1")
     assert plain is not None and plain.previous_story is None
-    previous = PreviousStory("The Last Witness", ("One.", "Two."), writer_sees_all=True)
+    previous = PreviousStory(
+        "The Last Witness", ("One.", "Two."), writer_sees_all=True, run_id="run1"
+    )
     repo.create_run(
         NewRun(
             id="run2",
@@ -584,6 +586,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
         # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN published_at")
         conn.execute("ALTER TABLE runs DROP COLUMN copied_from")
         conn.execute("ALTER TABLE runs DROP COLUMN previous_story_json")
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
@@ -596,3 +599,74 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     first, second = migrated.get_rounds("run1")
     assert first.applied_at == first_applied_at  # when its version was saved
     assert second.applied_at is None  # nothing of it was applied
+
+
+class TestPublished:
+    def test_set_published_dates_it_once_and_unpublishing_clears_it(
+        self, repo: Repository, workspace: Workspace
+    ):
+        create_run(repo, workspace)
+        run = repo.get_run("run1")
+        assert run is not None and run.published_at is None
+
+        repo.set_published("run1", True)
+        published = repo.get_run("run1")
+        assert published is not None and published.published_at is not None
+        assert published.updated_at > run.updated_at
+        repo.set_published("run1", True)  # already published: keeps its date
+        again = repo.get_run("run1")
+        assert again is not None and again.published_at == published.published_at
+
+        repo.set_published("run1", False)
+        unpublished = repo.get_run("run1")
+        assert unpublished is not None and unpublished.published_at is None
+
+    def test_copies_and_forks_start_unpublished(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace)
+        finish_run(repo)
+        repo.set_published("run1", True)
+        repo.copy_run("run1", "copy")
+        repo.fork_run("run1", "fork", 3)
+        for run_id in ("copy", "fork"):
+            run = repo.get_run(run_id)
+            assert run is not None and run.published_at is None
+        original = repo.get_run("run1")
+        assert original is not None and original.published_at is not None
+
+    def test_migration_links_older_sequels_to_their_previous_story(
+        self, repo: Repository, workspace: Workspace
+    ):
+        create_run(repo, workspace, "older")
+        repo.set_finalise("older", FINALISE)
+        create_run(repo, workspace, "first")
+        repo.set_finalise("first", FINALISE)
+        for run_id, title in (("sequel", FINALISE.title), ("orphan", "Long Gone")):
+            repo.create_run(
+                NewRun(
+                    id=run_id,
+                    planner_model="run/model",
+                    writer_model="run/model",
+                    genre_name="Noir",
+                    genre_guidance={},
+                    story_prompt="A prompt.",
+                    settings=workspace.config.generation,
+                    previous_story=PreviousStory(title, ("One.",)),
+                ),
+                make_steps(workspace),
+            )
+        # back to how a version 11 database stored them: no published_at, no run_id
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN published_at")
+            conn.execute(
+                "UPDATE runs SET previous_story_json = json_remove(previous_story_json, '$.run_id')"
+            )
+            conn.execute("PRAGMA user_version = 11")
+
+        migrated = Repository(repo.path)
+        sequel, orphan = migrated.get_run("sequel"), migrated.get_run("orphan")
+        assert sequel is not None and sequel.previous_story is not None
+        assert orphan is not None and orphan.previous_story is not None
+        # the latest earlier run with its title
+        assert sequel.previous_story.run_id == "first"
+        assert orphan.previous_story.run_id is None
+        assert sequel.published_at is None
