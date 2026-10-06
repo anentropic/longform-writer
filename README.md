@@ -34,7 +34,8 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Set the number of **Chapters**.
   - Under *Advanced*, you can adjust the words per chapter, temperature, min_p and max tokens.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
-- **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in. See [Sequels](#sequels).
+- **Workspace** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in. See [Sequels](#sequels). Tick **Published** to put a story in the Library (its title is marked 📖 in the list).
+- **Library** tab: read the published stories. See [The Library](#the-library).
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. Closing the browser tab doesn't stop a run. If a run fails, is cancelled, or the server stops mid-run (the run then shows as *interrupted*), you can **Complete** it, which continues from the first unfinished step.
 
@@ -51,6 +52,14 @@ Background context goes into the brainstorm prompt, and every step replays the c
 - Tick **Writer sees the full previous story** to have every chapter re-read it too. That adds about the story's size to every chapter's input (over 400K tokens for 16 chapters, though it caches well), and the writer may echo its prose. It can be worth it for a short previous story or close stylistic continuity.
 
 A sequel of a sequel gets only its immediate predecessor in full: earlier stories carry over through the author's notes, which Finalise writes with the whole series in mind. The Summary tab says what the steps saw, and **↩ Reuse** on a sequel keeps its previous story.
+
+### The Library
+
+The **Library** tab is for reading. It lists the published stories, most recently published first, each with its date, genre, title and teaser. Tick **Published** on a story in the Workspace to add it (once it has a chapter); untick it to take it out. A copy or a fork starts unpublished.
+
+Click a story to open its cover: the title and teaser, how it was generated (genre, models, editor, length, temperature and min_p, mode, and when it was written and published, with the story prompt folded away), its chapters, and any published sequels. A sequel's cover links back to the story it follows. A chapter page has the story's title, the chapter, how it was generated (its model, length, temperature and min_p, and the editor or revisions that changed it), and links to the previous and next chapters and back to the cover. **← Library** at the top of every page goes back to the list.
+
+The Library shows each story as it is now, so edits and revisions show up as soon as they're saved. Leaving the tab keeps your place.
 
 ## How generation works
 
@@ -74,7 +83,7 @@ Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retr
 - was cut off by `max_tokens`, or
 - contains no text at all because the model used the whole budget on reasoning.
 
-Each failed attempt's reason and token usage are recorded and shown in the Library's steps table, along with how many input tokens the provider served from its prompt cache.
+Each failed attempt's reason and token usage are recorded and shown in the Workspace's steps table, along with how many input tokens the provider served from its prompt cache.
 
 Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 and 404 errors fail immediately.
 
@@ -82,7 +91,7 @@ Every output a step goes through is kept as a version: the writer's, the editor'
 
 ### Interactive mode
 
-An interactive run pauses after every step, including each chapter, and the Library shows a review panel with the step's output. You can:
+An interactive run pauses after every step, including each chapter, and the Workspace shows a review panel with the step's output. You can:
 
 - **Send feedback**: the step's model replies with a complete revision. Send more feedback to keep refining it.
 - **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own. **Regenerate settings** can also change, for this step, the word count (chapters only), temperature, min_p and max tokens: a box left empty keeps the step's setting, shown above them. Like the model, they stay with the step for any feedback after. With a new word count and max tokens left empty, max tokens becomes 3 per word, at least the story's max tokens. A new word count rewrites the chapter's prompt from its prompt file, so it's refused if that file has changed since the story was planned (the edit would come with it).
@@ -95,9 +104,9 @@ Later steps replay the accepted output followed by a short note listing the feed
 
 ### Forking a story
 
-**Fork** (in a story's Library view) copies the story to take it a different way from one of its written steps. In the fork, the steps before the one you choose stay as they are, the one you choose waits for your review with its text as it is, and every step after it is cleared to be written again. The fork runs in interactive mode, so you can accept the step as it is, or give feedback, regenerate it or edit it first, and change the models of the steps ahead. **Accept & finish one-shot** writes the rest without pausing.
+**Fork** (in a story's Workspace view) copies the story to take it a different way from one of its written steps. In the fork, the steps before the one you choose stay as they are, the one you choose waits for your review with its text as it is, and every step after it is cleared to be written again. The fork runs in interactive mode, so you can accept the step as it is, or give feedback, regenerate it or edit it first, and change the models of the steps ahead. **Accept & finish one-shot** writes the rest without pausing.
 
-The original isn't changed. The fork lists first in the Library and its header names the run it came from. If the steps written again include Finalise, the fork has no title until Finalise writes one. It starts with no Revise history, since that was about the story as it was.
+The original isn't changed. The fork lists first in the Workspace and its header names the run it came from. If the steps written again include Finalise, the fork has no title until Finalise writes one. It starts with no Revise history, since that was about the story as it was.
 
 ### The chapter editor
 
@@ -109,7 +118,7 @@ If the editor keeps failing, the run fails with the reason in the steps table. T
 
 ### Revising a story
 
-A completed story, or one paused for review in interactive mode, has a **Revise** tab in the Library:
+A completed story, or one paused for review in interactive mode, has a **Revise** tab in the Workspace:
 
 - **Send** a message to talk about the story with a model (by default the one that wrote the chapters, or the planner while the story is still being written). Ask a question, or ask for a change ("the detective's motive is unclear in chapters 3 and 7"). The model sees `prompts/revise_story.md` as instructions, the outputs of `editor.context_steps`, every chapter written so far as it is now, and the conversation so far. Its reply can include edits to the steps ticked under **May edit**: any written step but Finalise. By default that's every chapter of a finished story, or the plan (the steps in `editor.context_steps`) of one paused for review.
 - **Run editor** has the editor go over every chapter written again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept.
@@ -118,7 +127,7 @@ Proposed edits appear as cards, grouped by step, each with a red/green word-leve
 
 **Changing course mid-story.** When the chapters have gone somewhere the plan didn't expect, revise the plan while the run is paused for review: tick only the plan steps, and talk through where the rest of the story should go. The model has read the chapters written so far, so the revised plan can build on them. It isn't shown the step in review, which is a draft. Applied edits to the plan are what every chapter still to come replays. The chapter in review was drafted from the old plan, so its review panel says so: **Regenerate** writes it again from the plan as it is now. Reviewing waits while the chat is working or its edits await a decision.
 
-**Apply ticked to a copy** saves the story as a new one in the Library, with the ticked edits applied to it, and opens it. The copy has everything the original had, including its version history and the Revise conversation, so you can keep revising it. The original doesn't change, and its edits still wait for you to decide on them. The copy is titled "*Original title* (copy)", saved as your edit to its Title & summary, so renaming it in the Edit tab (or **Redo Finalise**) drops the mark. Its header names the run it was copied from.
+**Apply ticked to a copy** saves the story as a new one in the Workspace, with the ticked edits applied to it, and opens it. The copy has everything the original had, including its version history and the Revise conversation, so you can keep revising it. The original doesn't change, and its edits still wait for you to decide on them. The copy is titled "*Original title* (copy)", saved as your edit to its Title & summary, so renaming it in the Edit tab (or **Redo Finalise**) drops the mark. Its header names the run it was copied from.
 
 Once edits have changed the chapters of a finished story, **Redo Finalise** regenerates the title, teaser, synopsis and author's notes from the story as it is now. The previous Finalise stays in the step's history.
 
@@ -157,7 +166,7 @@ You can edit whenever nothing is running for the run: a finished story, one paus
 
   Exactly one step must have `type: chapters`. It expands into one turn per chapter.
 
-  An optional `type: title` step, placed after the chapters, finalises the story. Its reply must contain four labelled sections: `Title:`, `Teaser:` (at most 280 characters), `Synopsis:` and `Author's notes:`. Each section runs to the next label, so the synopsis and notes can span several paragraphs. A reply that is missing a section or leaves one empty is retried, with the reason recorded. The parsed fields are stored on the run. The title and teaser are shown in the Library and used in the downloads, all four are in `metadata.json`, and the synopsis and author's notes feed **➕ Sequel**. The title step is judged on this format rather than on `min_response_chars`.
+  An optional `type: title` step, placed after the chapters, finalises the story. Its reply must contain four labelled sections: `Title:`, `Teaser:` (at most 280 characters), `Synopsis:` and `Author's notes:`. Each section runs to the next label, so the synopsis and notes can span several paragraphs. A reply that is missing a section or leaves one empty is retried, with the reason recorded. The parsed fields are stored on the run. The title and teaser are shown in the Workspace and the Library, and used in the downloads, all four are in `metadata.json`, and the synopsis and author's notes feed **➕ Sequel**. The title step is judged on this format rather than on `min_response_chars`.
 
 **Model priority per step:** UI per-step override, then the step's `model` in config, then the run's writer model for chapters or its planner model for every other step.
 

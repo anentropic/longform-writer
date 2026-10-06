@@ -68,7 +68,13 @@ Private Python application (not a published library). Docs live in README.md onl
   to match (a test compares migrated vs fresh). A new table goes in its migration too
   (`CREATE TABLE IF NOT EXISTS`, as first added): `_SCHEMA` runs after the migrations
 - UI (`ui.py`, Gradio): `render` returns values positionally for `view_outputs`, and tests
-  call handlers by function name via `handler(app, name)`; keep both in step when editing
+  call handlers by function name via `handler(app, name)`; keep both in step when editing.
+  Tabs: New story, Workspace (every run: `render`), Library (published runs,
+  `runs.published_at`)
+- The Library tab's reader (`reader.py`) is one `gr.HTML`: `page_html` builds a page from its
+  location (`library`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
+  swaps pages by calling `reader_page`, a server function, with a link's `data-nav`. A
+  sequel finds the story before it by `PreviousStory.run_id` (or a published copy of it)
 
 ## Quality Gates (Mandatory)
 
