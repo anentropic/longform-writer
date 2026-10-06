@@ -255,6 +255,7 @@ async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspac
             "number": 1,
             "step_index": 3,
             "status": "proposed",
+            "comment": None,
             "find": "Write",
             "replace": "Wrote",
             "reason": "Tense.",

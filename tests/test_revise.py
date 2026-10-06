@@ -34,6 +34,7 @@ from longform_writer.revise import (
     resolve_part,
     restore_before_round,
     revise_story,
+    start_redo,
     target_choices,
     text_as_of,
 )
@@ -279,6 +280,111 @@ class TestChat:
             await task
         (current,) = repo.get_rounds(run_id)
         assert (current.status, current.error) == ("failed", "cancelled")
+
+
+REDONE: Reply = {
+    "message": "Scrawled it instead.",
+    "edits": [{"part": "Chapter 2", "find": "Write", "replace": "Scrawled", "reason": "Rougher."}],
+}
+
+
+class TestRedo:
+    async def test_an_edit_sent_back_is_asked_for_again_with_its_comment(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        answers = iter([TWO_EDITS, REDONE])
+        llm = FakeLLM(revise=lambda _m: next(answers))
+        first = repo.start_round(run_id, "chat", "rev/model", request="Past tense, please.")
+        await revise_story(repo, workspace, run_id, first, llm)
+
+        outcome = apply_decisions(repo, run_id, first, {1}, {2: " Rougher. "})
+        assert outcome == {1: "applied", 2: "redo"}
+        assert [(e.status, e.comment) for e in repo.get_rounds(run_id)[0].edits] == [
+            ("applied", None),
+            ("redo", "Rougher."),
+        ]
+        again = start_redo(repo, run_id, first)
+        assert again == 2
+        await revise_story(repo, workspace, run_id, again, llm)
+
+        redo = repo.get_rounds(run_id)[1]
+        assert (redo.kind, redo.model_id, redo.targets, redo.status) == (
+            "chat",
+            "rev/model",
+            [3, 4, 5],  # every chapter, as the round asked with no targets could
+            "ready",
+        )
+        assert redo.request == (
+            "Please redo these proposed edits, following my comments. Propose a new edit in "
+            "place of each, against the text as it is now.\n\n"
+            "1. Chapter 2: Livelier.\nPassage:\nWrite\nProposed:\nPenned\nMy comment: Rougher."
+        )
+        _, messages = llm.revise_calls[-1]
+        assert user_prompts(messages)[-1] == (
+            "(Of your last edits: applied 1; sent back to redo 2.)\n\n"
+            "(You may edit: Chapters 1–3.)\n\n" + redo.request
+        )
+        assert [(e.step_index, e.edit.replace) for e in redo.edits] == [(4, "Scrawled")]
+
+    async def test_an_editor_pass_edit_is_redone_by_the_chat(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
+
+        apply_decisions(repo, run_id, number, {1}, {3: ""})  # no comment
+        again = start_redo(repo, run_id, number)
+        assert again is not None
+        redo = repo.get_rounds(run_id)[-1]
+        assert (redo.kind, redo.model_id, redo.targets) == ("chat", "ed/model", [5])
+        assert redo.request is not None
+        assert redo.request.endswith("Proposed:\nCHAPTER\nMy comment: (none: try another way)")
+
+    async def test_nothing_to_redo_starts_no_round(self, repo: Repository, workspace: Workspace):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
+        with pytest.raises(ValueError, match="both applied and redone: 2"):
+            apply_decisions(repo, run_id, number, {1, 2}, {2: ""})
+
+        apply_decisions(repo, run_id, number, {1})
+        assert start_redo(repo, run_id, number) is None
+        assert len(repo.get_rounds(run_id)) == 1
+
+    async def test_a_reopened_chat_round_redoes_with_every_chapter_still_editable(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        first = repo.start_round(run_id, "chat", "rev/model", request="Past tense.", targets=[3, 4])
+        await revise_story(repo, workspace, run_id, first, FakeLLM(revise=lambda _m: TWO_EDITS))
+        apply_decisions(repo, run_id, first, set())
+        reopened = reopen_round(repo, run_id, first)  # stores no targets: every chapter
+        apply_decisions(repo, run_id, reopened, set(), {2: ""})
+
+        start_redo(repo, run_id, reopened)
+        assert repo.get_rounds(run_id)[-1].targets == [3, 4, 5]
+
+    async def test_a_copy_isnt_made_when_an_edit_is_both_applied_and_redone(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
+        with pytest.raises(ValueError, match="both applied and redone: 2"):
+            apply_to_copy(repo, run_id, number, {2}, "copy", {2: ""})
+        assert [r.id for r in repo.list_runs()] == [run_id]
+
+    async def test_a_copy_can_take_only_edits_to_redo(self, repo: Repository, workspace: Workspace):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
+
+        outcome = apply_to_copy(repo, run_id, number, set(), "copy", {2: "Softer."})
+        assert outcome == {1: "rejected", 2: "redo", 3: "rejected"}
+        assert repo.get_rounds(run_id)[0].status == "ready"  # the original still waits
+        assert start_redo(repo, "copy", number) is not None
 
 
 def shout(_message: str) -> Edits:

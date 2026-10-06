@@ -323,7 +323,12 @@ def decision_note(
 
     `reconsidered` are earlier replies' edits, reopened and decided on again since.
     """
-    groups = {"applied": "applied", "rejected": "rejected", "stale": "no longer matched the text"}
+    groups = {
+        "applied": "applied",
+        "rejected": "rejected",
+        "stale": "no longer matched the text",
+        "redo": "sent back to redo",
+    }
     parts = [
         f"{label} {', '.join(str(e.number) for e in edits if e.status == status)}"
         for status, label in groups.items()
@@ -515,23 +520,33 @@ async def _round_job(
 
 
 def apply_decisions(
-    repo: Repository, run_id: str, round_number: int, ticked: Collection[int]
+    repo: Repository,
+    run_id: str,
+    round_number: int,
+    ticked: Collection[int],
+    redo: Mapping[int, str] | None = None,
 ) -> dict[int, EditStatus]:
     """
     Apply a ready round's ticked edits and reject the rest; returns each edit's outcome.
 
     Ticked edits are checked against each chapter's current text first: one that no longer
-    matches it exactly once, or overlaps another ticked edit, is marked stale instead.
+    matches it exactly once, or overlaps another ticked edit, is marked stale instead. Edits
+    in `redo` (by number, with the author's comment, maybe empty) are marked to be proposed
+    again: `start_redo` then asks for them.
     """
     current = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
     if current is None or current.status != "ready":
         raise ValueError(f"Round {round_number} has no edits waiting for a decision")
+    redo = redo or {}
+    _check_exclusive(ticked, redo)
     outputs = {r.step.index: r.output or "" for r in repo.get_steps(run_id)}
     statuses: dict[int, EditStatus] = {}
     by_step: dict[int, list[RevisionEdit]] = {}
     for proposed in current.edits:
         if proposed.number in ticked:
             by_step.setdefault(proposed.step_index, []).append(proposed)
+        elif proposed.number in redo:
+            statuses[proposed.number] = "redo"
         else:
             statuses[proposed.number] = "rejected"
     updates: list[tuple[int, str, list[StepEdit]]] = []
@@ -551,27 +566,84 @@ def apply_decisions(
         model_id=current.model_id,
         statuses=statuses,
         updates=updates,
+        comments={n: c.strip() for n, c in redo.items() if c.strip()},
     )
     return statuses
 
 
+def _check_exclusive(ticked: Collection[int], redo: Mapping[int, str]) -> None:
+    if both := sorted(set(ticked) & set(redo)):
+        raise ValueError(f"Edits can't be both applied and redone: {', '.join(map(str, both))}")
+
+
+def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
+    """
+    Open a chat round asking again for a decided round's edits sent back to redo.
+
+    Returns its number (for `revise_story` to run), or None if none were sent back. It's
+    asked of the round's model; it may edit the parts the round could (a chat round with no
+    stored targets, every chapter), and those its redone edits change.
+    """
+    rounds = repo.get_rounds(run_id)
+    source = next((r for r in rounds if r.round == round_number), None)
+    if source is None:
+        raise KeyError(f"{run_id} round {round_number}")
+    redo = [e for e in source.edits if e.status == "redo"]
+    if not redo:
+        return None
+    steps = repo.get_steps(run_id)
+    allowed = {e.step_index for e in redo}
+    if source.kind == "chat":
+        allowed |= {r.step.index for r in round_targets(source, steps)}
+    targets = [r.step.index for r in steps if _editable(r) and r.step.index in allowed]
+    labels = {r.step.index: r.step.label for r in steps}
+    return repo.start_round(
+        run_id,
+        "chat",
+        source.model_id,
+        request=redo_request(redo, labels),
+        targets=targets,
+    )
+
+
+def redo_request(edits: Sequence[RevisionEdit], labels: Mapping[int, str]) -> str:
+    """The chat request asking for edits again: each as proposed, with the author's comment."""
+    items = [
+        f"{i}. {labels.get(e.step_index, '?')}: {e.edit.reason}\n"
+        f"Passage:\n{e.edit.find}\n"
+        f"Proposed:\n{e.edit.replace or '(cut)'}\n"
+        f"My comment: {e.comment or '(none: try another way)'}"
+        for i, e in enumerate(edits, 1)
+    ]
+    return (
+        "Please redo these proposed edits, following my comments. Propose a new edit in place "
+        "of each, against the text as it is now.\n\n" + "\n\n".join(items)
+    )
+
+
 def apply_to_copy(
-    repo: Repository, run_id: str, round_number: int, ticked: Collection[int], copy_id: str
+    repo: Repository,
+    run_id: str,
+    round_number: int,
+    ticked: Collection[int],
+    copy_id: str,
+    redo: Mapping[int, str] | None = None,
 ) -> dict[int, EditStatus]:
     """
     Save the story as a copy (`copy_id`) with a ready round's ticked edits applied to it.
 
     The original is left as it was, its round still waiting for a decision. Returns each
-    edit's outcome in the copy, as `apply_decisions` does.
+    edit's outcome in the copy, as `apply_decisions` does (`redo`'s are marked in the copy).
     """
     current = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
     if current is None or current.status != "ready":
         raise ValueError(f"Round {round_number} has no edits waiting for a decision")
-    if not ticked:
+    if not ticked and not redo:
         raise ValueError("Tick the edits to apply to the copy")
+    _check_exclusive(ticked, redo or {})  # before there's a copy to leave behind
     repo.copy_run(run_id, copy_id)
     _mark_copy_title(repo, copy_id)
-    return apply_decisions(repo, copy_id, round_number, ticked)
+    return apply_decisions(repo, copy_id, round_number, ticked, redo)
 
 
 def _mark_copy_title(repo: Repository, copy_id: str) -> None:
