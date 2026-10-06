@@ -176,21 +176,39 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         with gr.Tabs() as tabs:
             with gr.Tab("New story", id="new"), gr.Row():
                 with gr.Column(scale=3):
-                    with gr.Row():
-                        planner_model = gr.Dropdown(
-                            model_choices,
-                            value=config.planner_model,
-                            allow_custom_value=True,
-                            label="Planner model",
-                            info="Every step but the chapters (planning, Finalise)",
-                        )
-                        writer_model = gr.Dropdown(
-                            model_choices,
-                            value=config.writer_model,
-                            allow_custom_value=True,
-                            label="Writer model",
-                            info="The chapters",
-                        )
+                    with gr.Group():
+                        with gr.Row():
+                            planner_model = gr.Dropdown(
+                                model_choices,
+                                value=config.planner_model,
+                                allow_custom_value=True,
+                                label="Planner model",
+                                info="Every step but the chapters (planning, Finalise)",
+                            )
+                            writer_model = gr.Dropdown(
+                                model_choices,
+                                value=config.writer_model,
+                                allow_custom_value=True,
+                                label="Writer model",
+                                info="The chapters",
+                            )
+                        with gr.Row():
+                            words_per_chapter = gr.Number(
+                                gen.words_per_chapter,
+                                precision=0,
+                                minimum=50,
+                                label="Words per chapter",
+                                info="A target written into the prompts as a hint to the "
+                                "model, not enforced",
+                            )
+                            max_tokens = gr.Number(
+                                gen.max_tokens,
+                                precision=0,
+                                minimum=0,
+                                label="Max tokens per response",
+                                info="0: no limit but the model's. At least; chapters get "
+                                f"{TOKENS_PER_WORD} per word if that's more",
+                            )
                     genre = gr.Dropdown(genre_names, value=genre_names[0], label="Genre")
                     background = gr.Textbox(
                         workspace.genres[genre_names[0]].background or "",
@@ -247,24 +265,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             info=f"{DEFAULT_CHOICE} = the writer model",
                         )
                     with gr.Accordion("Advanced", open=False):
-                        words_per_chapter = gr.Number(
-                            gen.words_per_chapter,
-                            precision=0,
-                            minimum=50,
-                            label="Words per chapter",
-                        )
                         temperature = gr.Slider(
                             0, 2, value=gen.temperature, step=0.05, label="Temperature"
                         )
                         min_p = gr.Slider(0, 1, value=gen.min_p, step=0.01, label="min_p")
-                        max_tokens = gr.Number(
-                            gen.max_tokens,
-                            precision=0,
-                            minimum=256,
-                            label="Max tokens per response",
-                            info=f"At least; chapters get {TOKENS_PER_WORD} per word if that's "
-                            "more",
-                        )
                     mode = gr.Radio(
                         MODE_CHOICES,
                         value="one-shot",
@@ -342,7 +346,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             regenerate_note = gr.Markdown()
                             with gr.Row():
                                 regenerate_words = gr.Number(
-                                    None, precision=0, minimum=50, label="Words (chapters)"
+                                    None,
+                                    precision=0,
+                                    minimum=50,
+                                    label="Words (chapters)",
+                                    info="A target written into the chapter's prompt as a hint "
+                                    "to the model, not enforced",
                                 )
                                 regenerate_temperature = gr.Number(
                                     None, minimum=0, maximum=2, step=0.05, label="Temperature"
@@ -353,10 +362,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 regenerate_max_tokens = gr.Number(
                                     None,
                                     precision=0,
-                                    minimum=256,
+                                    minimum=0,
                                     label="Max tokens per response",
-                                    info=f"Empty with a new word count: {TOKENS_PER_WORD} per "
-                                    "word, at least the story's",
+                                    info="0: no limit. Empty with a new word count: "
+                                    f"{TOKENS_PER_WORD} per word, at least the story's",
                                 )
                         with (
                             gr.Accordion("Models for the steps ahead", open=False),
@@ -603,7 +612,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "words_per_chapter": int(words or gen.words_per_chapter),
                         "temperature": temp,
                         "min_p": minp,
-                        "max_tokens": int(tokens or gen.max_tokens),
+                        # the browser sends an empty box as 0
+                        "max_tokens": int(tokens) if tokens else None,
                     }
                 )
             except ValidationError as e:
@@ -1069,7 +1079,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     "max_tokens": None if max_tokens is None else int(max_tokens),
                     "words_per_chapter": None if words is None else int(words),
                 }
-                overrides = {k: v for k, v in overrides.items() if v is not None}
+                overrides: dict[str, float | None] = {
+                    k: v for k, v in overrides.items() if v is not None
+                }
+                if max_tokens == 0:  # no limit
+                    overrides["max_tokens"] = None
                 try:  # checked as a run's settings would be
                     GenerationSettings.model_validate({**run.settings.model_dump(), **overrides})
                 except ValidationError as e:
@@ -1913,9 +1927,13 @@ def _regenerate_note(run: RunRecord, record: StepRecord) -> str:
     )
     return (
         f"*{record.step.label}* now: {words}temperature {s.temperature} · min_p {s.min_p} · "
-        f"max_tokens {s.max_tokens}. Leave a box empty to keep its setting; what you set stays "
-        "with the step, for feedback after too."
+        f"max_tokens {_limit(s.max_tokens)}. Leave a box empty to keep its setting; what you "
+        "set stays with the step, for feedback after too."
     )
+
+
+def _limit(max_tokens: int | None) -> str:
+    return "unlimited" if max_tokens is None else str(max_tokens)
 
 
 def _write_again(model_id: str) -> str:
@@ -2132,7 +2150,8 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     copied = f" · copy of `{run.copied_from[:8]}`" if run.copied_from else ""
     lines.append(
         f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
-        f"temperature {s.temperature} · min_p {s.min_p} · max_tokens {s.max_tokens}{editor} · "
+        f"temperature {s.temperature} · min_p {s.min_p} · "
+        f"max_tokens {_limit(s.max_tokens)}{editor} · "
         f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`{copied}"
         "</small>"
     )

@@ -219,8 +219,9 @@ class TestChat:
         assert run is not None and run.status == "completed"  # the run itself is untouched
 
     async def test_reply_gets_a_larger_token_budget_and_says_when_reasoning_used_it(
-        self, repo: Repository, workspace: Workspace
+        self, repo: Repository, capped_workspace: Workspace
     ):
+        workspace = capped_workspace
         run_id = await finished(repo, workspace)
         budgets: list[int | None] = []
 
@@ -237,6 +238,26 @@ class TestChat:
             f"no text: max_tokens ({REVISE_MAX_TOKENS}) used up before any text was written "
             "(likely all reasoning). Reasoning tokens count towards max_tokens: lower the "
             "reasoning effort for rev/model in config.yaml"
+        )
+
+    async def test_reply_has_no_token_limit_when_the_run_has_none(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        settings: list[dict[str, object]] = []
+
+        def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            settings.append(dict(info.model_settings or {}))
+            return ModelResponse(parts=[ThinkingPart("Hmm...")], finish_reason="length")
+
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.")
+        await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(all_reasoning))
+        assert ["max_tokens" in s for s in settings] == [False]  # none sent
+        (current,) = repo.get_rounds(run_id)
+        assert current.error == (
+            "no text: the model's output limit used up before any text was written "
+            "(likely all reasoning). Reasoning tokens count towards the model's output limit: "
+            "lower the reasoning effort for rev/model in config.yaml"
         )
 
     async def test_cancelling_fails_the_round(self, repo: Repository, workspace: Workspace):

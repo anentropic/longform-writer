@@ -21,9 +21,10 @@ ui:
 # also be typed into the UI. Values are extra model settings sent with every request to
 # that model, e.g. openrouter_reasoning, openrouter_provider, or extra_body.
 #
-# Reasoning tokens count towards max_tokens, so a reasoning model left on its default
-# effort can use the whole budget thinking and return little or no text. The benchmark
-# wrote without reasoning: turn it off where the model allows, else use the lowest effort.
+# Reasoning tokens count towards max_tokens (or the model's own output limit), so a
+# reasoning model left on its default effort can use the whole budget thinking and return
+# little or no text. The benchmark wrote without reasoning: turn it off where the model
+# allows, else use the lowest effort.
 # Models with no entry here (e.g. typed into the UI) use OpenRouter's defaults.
 #
 # Every step replays the whole conversation so far, so prompt caching saves a lot of input
@@ -97,8 +98,9 @@ generation:
   words_per_chapter: 1000
   temperature: 0.7
   min_p: 0.1
-  max_tokens: 8000          # per response, including any reasoning tokens; chapters get at
-                            # least 3 per word of words_per_chapter
+  # max_tokens: 8000        # optional cap per response, including any reasoning tokens
+                            # (unset: no limit but the model's own); chapters get at least
+                            # 5 per word of words_per_chapter
   min_response_chars: 500   # shorter responses are retried, as are ones cut off at max_tokens
   content_retries: 5
   http_retries: 3

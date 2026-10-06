@@ -40,7 +40,7 @@ class StepSettings:
 
     temperature: float
     min_p: float
-    max_tokens: int
+    max_tokens: int | None  # None: no limit but the model's own
     min_response_chars: int
     extras: dict[str, Any] = field(default_factory=dict[str, Any])
     # a chapter's own word count, once regenerated with one (else the run's)
