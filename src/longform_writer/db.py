@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -61,7 +61,8 @@ CREATE TABLE IF NOT EXISTS runs (
     editor_json TEXT,
     planner_model TEXT NOT NULL DEFAULT '',
     previous_story_json TEXT,
-    copied_from TEXT
+    copied_from TEXT,
+    published_at TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -227,6 +228,18 @@ _MIGRATIONS = {
     9: ["ALTER TABLE runs ADD COLUMN previous_story_json TEXT"],
     10: ["ALTER TABLE runs ADD COLUMN copied_from TEXT"],
     11: ["ALTER TABLE revision_rounds ADD COLUMN targets TEXT"],
+    12: [
+        "ALTER TABLE runs ADD COLUMN published_at TEXT",
+        # sequels from before a previous story named its run: the latest earlier run with its
+        # title, if there is one
+        """UPDATE runs SET previous_story_json = json_set(previous_story_json, '$.run_id', (
+            SELECT p.id FROM runs p
+            WHERE p.title = json_extract(runs.previous_story_json, '$.title')
+                AND p.created_at < runs.created_at
+            ORDER BY p.created_at DESC LIMIT 1
+        )) WHERE previous_story_json IS NOT NULL
+            AND json_type(previous_story_json, '$.run_id') IS NULL""",
+    ],
 }
 
 _RUN_SELECT = """
@@ -424,6 +437,17 @@ class Repository:
         with self._connect() as conn:
             rows = conn.execute(f"{_RUN_SELECT} ORDER BY runs.created_at DESC").fetchall()
         return [_run_from_row(row) for row in rows]
+
+    def set_published(self, run_id: str, published: bool) -> None:
+        """Put the story in the Library, dated now (kept if it already is), or take it out."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE runs SET updated_at = ?,
+                    published_at = CASE WHEN ? THEN COALESCE(published_at, ?) END
+                WHERE id = ?""",
+                (now, published, now, run_id),
+            )
 
     def get_steps(self, run_id: str) -> list[StepRecord]:
         with self._connect() as conn:
@@ -898,7 +922,8 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
             (new_id, run_id),
         )
     conn.execute(
-        "UPDATE runs SET created_at = ?, updated_at = ?, copied_from = ? WHERE id = ?",
+        """UPDATE runs SET created_at = ?, updated_at = ?, copied_from = ?, published_at = NULL
+        WHERE id = ?""",
         (now, now, run_id, new_id),
     )
 
@@ -1003,6 +1028,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         editor=_editor_from_json(row["editor_json"]),
         previous_story=_previous_story_from_json(row["previous_story_json"]),
         copied_from=row["copied_from"],
+        published_at=_parse_ts(row["published_at"]),
     )
 
 
@@ -1049,6 +1075,7 @@ def _previous_story_from_json(value: str | None) -> PreviousStory | None:
         title=data["title"],
         chapters=tuple(data["chapters"]),
         writer_sees_all=data["writer_sees_all"],
+        run_id=data.get("run_id"),
     )
 
 

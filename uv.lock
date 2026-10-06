@@ -637,6 +637,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "gradio" },
+    { name = "markdown-it-py" },
     { name = "pydantic-ai-slim", extra = ["openrouter"] },
     { name = "python-dotenv" },
     { name = "pyyaml" },
@@ -657,6 +658,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "gradio", specifier = ">=6.29.1" },
+    { name = "markdown-it-py", specifier = ">=4.2.0" },
     { name = "pydantic-ai-slim", extras = ["openrouter"], specifier = ">=2.53.0" },
     { name = "python-dotenv", specifier = ">=1.2.4" },
     { name = "pyyaml", specifier = ">=6.0.3" },

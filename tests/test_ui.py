@@ -15,6 +15,7 @@ from longform_writer.config import load_workspace
 from longform_writer.domain import Finalise, NewRun, PreviousStory, StepEdit
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
+from longform_writer.reader import page_html
 from longform_writer.ui import (
     _fingerprint,
     _guidance_slots,
@@ -100,7 +101,7 @@ def test_render_skips_when_nothing_changed(
     assert all(update == gr.update() for update in second)
 
 
-def test_delete_removes_exports_and_forced_render_clears_library(
+def test_delete_removes_exports_and_forced_render_clears_workspace(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     create_run(repo, workspace)
@@ -113,7 +114,7 @@ def test_delete_removes_exports_and_forced_render_clears_library(
     assert repo.get_run("run1") is None
     assert not exports_dir.exists()
 
-    # the empty library's fingerprint is "", which must not suppress a forced render
+    # the empty workspace's fingerprint is "", which must not suppress a forced render
     fingerprint, table, ids, detail, *_ = handler(app, "force_render")(None)
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
 
@@ -185,7 +186,7 @@ def test_generate_uses_edited_guidance_and_background(
 ):
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
     gen = workspace.config.generation
-    _tabs, run_id, _ = start_run(
+    tabs, run_id, _ = start_run(
         "run/model",  # planner
         "run/model",  # writer
         "Noir",
@@ -210,6 +211,7 @@ def test_generate_uses_edited_guidance_and_background(
     )
     jobs.wait(run_id, timeout=10)
 
+    assert tabs.selected == "workspace"  # to watch it run
     run = repo.get_run(run_id)
     assert run is not None
     assert run.genre_guidance == {"brainstorm": "Fog, not rain.", "chapter_last": "End badly."}
@@ -225,7 +227,7 @@ def select(row: int, col: int) -> gr.SelectData:
 
 
 def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManager) -> gr.Blocks:
-    """An app whose library has one run, with a background and the title step's fields."""
+    """An app whose workspace has one run, with a background and the title step's fields."""
     settings = workspace.config.generation.model_copy(update={"n_chapters": 4, "temperature": 1.1})
     steps = plan_steps(
         workspace,
@@ -327,7 +329,7 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     select_in_table = handler(app_with_finished_run(repo, workspace, jobs), "select_in_table")
 
     form = unpack_form(select_in_table(["run1"], select(0, 0)))
-    assert form["selected"] == gr.update()  # reusing doesn't change the Library selection
+    assert form["selected"] == gr.update()  # reusing doesn't change the Workspace selection
     assert form["tabs"].selected == "new"
     assert (form["planner"], form["writer"]) == ("run/model", "run/model")
     assert form["genre"] == "Noir"
@@ -369,7 +371,7 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
     assert form["guidance"] == NOIR_GUIDANCE
     # with the story itself as the previous story, for the planning steps only by default
     previous = form["previous_story"]
-    assert previous == PreviousStory("The Last Witness", ("Text of chapter 1.",))
+    assert previous == PreviousStory("The Last Witness", ("Text of chapter 1.",), run_id="run1")
     assert form["writer_sees_all"] is False
     hash(previous)  # Gradio hashes it, held in a gr.State
     box, note = handler(app, "show_sequel")(previous)
@@ -438,7 +440,7 @@ def test_clicking_other_cells_selects_the_run(
     assert all(value == gr.update() for value in form)
 
 
-def test_library_shows_title_and_teaser(
+def test_workspace_shows_title_and_teaser(
     repo: Repository, title_workspace: Workspace, jobs: JobManager
 ):
     create_run(repo, title_workspace)
@@ -1570,11 +1572,61 @@ class TestEdit:
 def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
-    assert handler(app, "force_render")("run1")[37] == ""  # nothing written yet
+    assert handler(app, "force_render")("run1")[38] == ""  # nothing written yet
 
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
-    nav = handler(app, "force_render")("run1")[37]
+    nav = handler(app, "force_render")("run1")[38]
     assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
     assert nav.count("data-chapter=") == 4  # Top and 3 chapters
     assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav
+
+
+class TestPublished:
+    def test_publishing_marks_the_story_and_puts_it_in_the_library(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        app = build_app(workspace, repo, jobs)
+        render, set_published = handler(app, "force_render"), handler(app, "set_published")
+        box = render("run1")[37]
+        # nothing to read yet
+        assert (box.value, box.interactive) == (False, False)
+        with pytest.raises(gr.Error, match="once it has a chapter"):
+            set_published("run1", True)
+
+        finish_run(repo)
+        assert render("run1")[37].interactive
+        set_published("run1", True)
+        _fingerprint, table, *_rest = values = render("run1")
+        assert values[37].value is True
+        assert table["data"][0][5] == "📖 —"
+        assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
+
+        set_published("run1", False)
+        assert render("run1")[37].value is False
+        assert 'data-nav="story/run1"' not in handler(app, "refresh_library")("")
+
+    def test_the_library_refreshes_where_it_is(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        finish_run(repo)
+        repo.set_published("run1", True)
+        app = build_app(workspace, repo, jobs)
+        refresh = handler(app, "refresh_library")
+        chapter = refresh(page_html(repo, "story/run1/2"))
+        assert '<h1 class="reader-title">Chapter 2</h1>' in chapter
+        # taken out of the Library meanwhile: says so, with the way back
+        repo.set_published("run1", False)
+        assert "isn't in the Library" in refresh(chapter)
+
+
+def test_tabs(repo: Repository, workspace: Workspace, jobs: JobManager):
+    app = build_app(workspace, repo, jobs)
+    tabs = {b.label: b.id for b in app.blocks.values() if isinstance(b, gr.Tab)}
+    assert {name: tabs[name] for name in ("New story", "Workspace", "Library")} == {
+        "New story": "new",
+        "Workspace": "workspace",
+        "Library": "library",
+    }
