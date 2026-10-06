@@ -621,6 +621,21 @@ class TestPublished:
         unpublished = repo.get_run("run1")
         assert unpublished is not None and unpublished.published_at is None
 
+    def test_edited_at_is_the_latest_version_with_text(
+        self, repo: Repository, workspace: Workspace
+    ):
+        create_run(repo, workspace)
+        run = repo.get_run("run1")
+        assert run is not None and run.edited_at is None
+
+        repo.add_version("run1", 1, source="writer", model_id="m", output="Plan.")
+        written = repo.get_run("run1")
+        assert written is not None and written.edited_at is not None
+        repo.add_feedback("run1", 1, model_id="m", feedback="More.", prompt="More.")
+        repo.set_published("run1", True)
+        later = repo.get_run("run1")
+        assert later is not None and later.edited_at == written.edited_at  # no new text
+
     def test_copies_and_forks_start_unpublished(self, repo: Repository, workspace: Workspace):
         create_run(repo, workspace)
         finish_run(repo)

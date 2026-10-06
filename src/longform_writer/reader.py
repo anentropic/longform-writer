@@ -38,10 +38,10 @@ _REWORKED = {
 def page_html(repo: Repository, location: str | None) -> str:
     """The page at `location`; the index for anything that isn't a published story's."""
     kind, _, rest = (location or "").partition("/")
-    if kind != "story" or not rest:
-        return _index(published(repo.list_runs()))
-    run_id, _, chapter = rest.partition("/")
     runs = repo.list_runs()
+    if kind != "story" or not rest:
+        return _index(runs)
+    run_id, _, chapter = rest.partition("/")
     run = next((r for r in runs if r.id == run_id and r.published_at), None)
     if run is None:
         return _missing(location or "", "This story isn't in the Library any more.")
@@ -89,6 +89,17 @@ def prequel(run: RunRecord, runs: Sequence[RunRecord]) -> RunRecord | None:
     return next((r for r in published(runs) if previous in _lineage(r, by_id)), None)
 
 
+def written(run: RunRecord, runs: Sequence[RunRecord]) -> datetime:
+    """When the story was first started: by the earliest run it was copied from that's kept."""
+    by_id = {r.id: r for r in runs}
+    return min(by_id[i].created_at if i in by_id else run.created_at for i in _lineage(run, by_id))
+
+
+def updated(run: RunRecord) -> datetime:
+    """When the story's text last changed."""
+    return run.edited_at or run.finished_at or run.created_at
+
+
 def _lineage(run: RunRecord, by_id: Mapping[str, RunRecord]) -> set[str]:
     """The run's id and those of the runs it was copied from, back to the first."""
     ids = {run.id}
@@ -100,7 +111,9 @@ def _lineage(run: RunRecord, by_id: Mapping[str, RunRecord]) -> set[str]:
     return ids
 
 
-def _index(shelf: Sequence[RunRecord]) -> str:
+def _index(runs: Sequence[RunRecord]) -> str:
+    """The published stories, the latest written first."""
+    shelf = sorted(published(runs), key=lambda r: written(r, runs), reverse=True)
     count = f"{len(shelf)} {'story' if len(shelf) == 1 else 'stories'}"
     head = f'<header class="reader-masthead"><h1>Library</h1><p>{count}</p></header>'
     if not shelf:
@@ -109,16 +122,20 @@ def _index(shelf: Sequence[RunRecord]) -> str:
             head + '<p class="reader-empty">No stories are published yet. Tick '
             "<strong>Published</strong> on a story in the Workspace tab to add it here.</p>",
         )
-    cards = "".join(f"<li>{_link(f'story/{r.id}', _card(r), 'reader-card')}</li>" for r in shelf)
+    cards = "".join(
+        f"<li>{_link(f'story/{r.id}', _card(r, runs), 'reader-card')}</li>" for r in shelf
+    )
     return _page(LIBRARY, f'{head}<ul class="reader-shelf">{cards}</ul>')
 
 
-def _card(run: RunRecord) -> str:
-    date = run.published_at or run.created_at
+def _card(run: RunRecord, runs: Sequence[RunRecord]) -> str:
+    started, changed = written(run, runs), updated(run)
+    dates = f"Written {_time(started)}"
+    if _date(changed) != _date(started):
+        dates += f" · updated {_time(changed)}"
     teaser = f'<span class="reader-card-teaser">{_e(run.teaser)}</span>' if run.teaser else ""
     return (
-        f'<span class="reader-card-meta"><time datetime="{date.date().isoformat()}">'
-        f"{_date(date)}</time> · {_e(run.genre_name)}</span>"
+        f'<span class="reader-card-meta">{dates} · {_e(run.genre_name)}</span>'
         f'<span class="reader-card-title">{_e(story_title(run))}</span>{teaser}'
     )
 
@@ -142,7 +159,7 @@ def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord
             else f"<em>{_e(run.previous_story.title)}</em>"
         )
         parts.append(f'<p class="reader-series">A sequel to {title}</p>')
-    parts.append(_params(_story_params(run, steps)))
+    parts.append(_params(_story_params(run, steps, runs)))
     parts.append(
         '<details class="reader-prompt"><summary>Story prompt</summary>'
         f"{_markdown(run.story_prompt)}</details>"
@@ -196,8 +213,8 @@ def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
     body = (
         _nav(_link(LIBRARY, "← Library"), _link(cover, title))
         + '<article class="reader-chapter">'
-        + f'<p class="reader-kicker">{_link(cover, title)}</p>'
-        + f'<h1 class="reader-title">{_e(record.step.label)}</h1>'
+        + f'<h1 class="reader-title">{_link(cover, title)}</h1>'
+        + f'<h2 class="reader-chapter-title">{_e(record.step.label)}</h2>'
         + _params(_chapter_params(run, record))
         + f'<div class="reader-prose">{_markdown(record.output or "")}</div>'
         + "</article>"
@@ -206,7 +223,9 @@ def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
     return _page(location, body)
 
 
-def _story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
+def _story_params(
+    run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord]
+) -> list[tuple[str, str]]:
     s = run.settings
     chapters = _chapters(steps)
     words = sum(_words(r.output) for r in chapters)
@@ -226,7 +245,8 @@ def _story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str
         ),
         ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
         ("Mode", run.mode),
-        ("Written", _date(run.created_at)),
+        ("Written", _date(written(run, runs))),
+        ("Updated", _date(updated(run))),
     ]
     if run.published_at:
         params.append(("Published", _date(run.published_at)))
@@ -319,6 +339,10 @@ def _words(text: str | None) -> int:
 def _date(value: datetime) -> str:
     local = value.astimezone()
     return f"{local.day} {local:%B %Y}"
+
+
+def _time(value: datetime) -> str:
+    return f'<time datetime="{value.astimezone().date().isoformat()}">{_date(value)}</time>'
 
 
 def _e(text: str) -> str:

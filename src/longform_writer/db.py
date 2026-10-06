@@ -246,7 +246,9 @@ _RUN_SELECT = """
 SELECT runs.*,
     (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id AND steps.status = 'done')
         AS steps_done,
-    (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total
+    (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total,
+    (SELECT MAX(v.created_at) FROM step_versions v
+        WHERE v.run_id = runs.id AND v.output IS NOT NULL) AS edited_at
 FROM runs
 """
 
@@ -1029,6 +1031,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         previous_story=_previous_story_from_json(row["previous_story_json"]),
         copied_from=row["copied_from"],
         published_at=_parse_ts(row["published_at"]),
+        edited_at=_parse_ts(row["edited_at"]),
     )
 
 
