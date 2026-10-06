@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     created_at TEXT NOT NULL,
     applied_at TEXT,
     reopened_from INTEGER,
+    targets TEXT,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -225,6 +226,7 @@ _MIGRATIONS = {
     ],
     9: ["ALTER TABLE runs ADD COLUMN previous_story_json TEXT"],
     10: ["ALTER TABLE runs ADD COLUMN copied_from TEXT"],
+    11: ["ALTER TABLE revision_rounds ADD COLUMN targets TEXT"],
 }
 
 _RUN_SELECT = """
@@ -653,8 +655,13 @@ class Repository:
         *,
         request: str | None = None,
         reopened_from: int | None = None,
+        targets: Sequence[int] | None = None,
     ) -> int:
-        """Open a `working` revision round on a finished story; returns its number."""
+        """
+        Open a `working` revision round; returns its number.
+
+        `targets`: the steps a chat round may edit, by index (None: every chapter).
+        """
         now = _ts(_now())
         with self._connect() as conn:
             (number,) = conn.execute(
@@ -663,9 +670,18 @@ class Repository:
             ).fetchone()
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
-                    created_at, reopened_from)
-                VALUES (?, ?, ?, ?, ?, 'working', ?, ?)""",
-                (run_id, number, kind, model_id, request, now, reopened_from),
+                    created_at, reopened_from, targets)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?)""",
+                (
+                    run_id,
+                    number,
+                    kind,
+                    model_id,
+                    request,
+                    now,
+                    reopened_from,
+                    None if targets is None else json.dumps(list(targets)),
+                ),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
         return cast("int", number)
@@ -673,7 +689,7 @@ class Repository:
     def add_round_edits(
         self, run_id: str, round_number: int, edits: Sequence[tuple[int, StepEdit]]
     ) -> None:
-        """Add proposed edits, as (chapter step index, edit), numbered after any already there."""
+        """Add proposed edits, as (step index, edit), numbered after any already there."""
         now = _ts(_now())
         with self._connect() as conn:
             (count,) = conn.execute(
@@ -744,7 +760,7 @@ class Repository:
         """
         Record the decision on a round's edits and apply the accepted ones, all at once.
 
-        `statuses` maps edit numbers to their outcome; `updates` gives each changed chapter as
+        `statuses` maps edit numbers to their outcome; `updates` gives each changed step as
         (step index, new text, edits applied), saved as a version that becomes its output.
         """
         now = _ts(_now())
@@ -772,10 +788,10 @@ class Repository:
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
-    def restore_chapters(
+    def restore_steps(
         self, run_id: str, round_number: int, updates: Sequence[tuple[int, str]]
     ) -> None:
-        """Put chapters back to earlier text, as (step index, text): new `restore` versions."""
+        """Put steps back to earlier text, as (step index, text): new `restore` versions."""
         now = _ts(_now())
         with self._connect() as conn:
             for step_index, output in updates:
@@ -1008,6 +1024,7 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         edits=edits,
         applied_at=_parse_ts(row["applied_at"]),
         reopened_from=row["reopened_from"],
+        targets=None if row["targets"] is None else json.loads(row["targets"]),
     )
 
 

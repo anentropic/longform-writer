@@ -580,6 +580,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     first_applied_at = repo.get_rounds("run1")[0].applied_at
     # back to how a version 6 database stored them
     with sqlite3.connect(repo.path) as conn:
+        conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
         # and the runs table as it was before version 8

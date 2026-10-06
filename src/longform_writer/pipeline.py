@@ -602,6 +602,22 @@ def _needs_editor(record: StepRecord) -> bool:
     return not any(v.source == "editor" for v in versions[drafted + 1 :])
 
 
+def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list[str]:
+    """
+    The earlier steps (their labels) changed since `record` was last drafted by its writer.
+
+    The draft didn't see their new text, as its feedback revisions and a rewrite will.
+    """
+    drafted = max((v.created_at for v in record.versions if v.source == "writer"), default=None)
+    if drafted is None:
+        return []
+    return [
+        r.step.label
+        for r in steps
+        if r.step.index < record.step.index and any(v.created_at > drafted for v in r.versions)
+    ]
+
+
 def promote(repo: Repository, run_id: str, record: StepRecord) -> None:
     """Make the step's latest version its output (and the run's finalise, for a title step)."""
     output = record.versions[-1].output if record.versions else None
