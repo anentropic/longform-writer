@@ -32,7 +32,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
   - Set the number of **Chapters**.
-  - Under *Advanced*, you can adjust the words per chapter, temperature, min_p and max tokens.
+  - Under *Advanced*, you can adjust the words per chapter, temperature, min_p and max tokens. Leave max tokens empty for no limit but the model's own.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
 - **Library** tab: browse runs and watch progress live. Read the planning and the story (with chapter links beside it that stay in view as you scroll), and download them as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in. See [Sequels](#sequels).
 
@@ -71,7 +71,7 @@ When a run is created, its prompts, models and settings are rendered and stored 
 Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retried (up to `content_retries` times) when the response:
 
 - is shorter than `min_response_chars`,
-- was cut off by `max_tokens`, or
+- was cut off by `max_tokens` (or the model's own output limit), or
 - contains no text at all because the model used the whole budget on reasoning.
 
 Each failed attempt's reason and token usage are recorded and shown in the Library's steps table, along with how many input tokens the provider served from its prompt cache.
@@ -85,7 +85,7 @@ Every output a step goes through is kept as a version: the writer's, the editor'
 An interactive run pauses after every step, including each chapter, and the Library shows a review panel with the step's output. You can:
 
 - **Send feedback**: the step's model replies with a complete revision. Send more feedback to keep refining it.
-- **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own. **Regenerate settings** can also change, for this step, the word count (chapters only), temperature, min_p and max tokens: a box left empty keeps the step's setting, shown above them. Like the model, they stay with the step for any feedback after. With a new word count and max tokens left empty, max tokens becomes 3 per word, at least the story's max tokens. A new word count rewrites the chapter's prompt from its prompt file, so it's refused if that file has changed since the story was planned (the edit would come with it).
+- **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own. **Regenerate settings** can also change, for this step, the word count (chapters only), temperature, min_p and max tokens: a box left empty keeps the step's setting, shown above them. Like the model, they stay with the step for any feedback after. Max tokens 0 means no limit but the model's own. With a new word count and max tokens left empty, max tokens becomes 3 per word, at least the story's max tokens (if the story has one). A new word count rewrites the chapter's prompt from its prompt file, so it's refused if that file has changed since the story was planned (the edit would come with it).
 - **Accept & continue**: the latest version becomes the step's output, and the run goes on to the next step.
 - **Accept & finish one-shot**: accept, then run the rest of the steps without pausing.
 
@@ -129,7 +129,7 @@ Once edits have changed the chapters of a finished story, **Redo Finalise** rege
 
 To compare editor models, run an editor pass with each and **Reject all** every time, so each model edits the same text. Then compare them in Past rounds and reopen the one you like best. Or apply one, read the story, restore, and try the next.
 
-Each chat message sends the context steps (and any other steps it may edit) and the whole story written so far: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation. A reply may think over the whole story and edit many chapters, so it gets at least 32,000 output tokens, whatever the run's `max_tokens`; you pay only for what it uses.
+Each chat message sends the context steps (and any other steps it may edit) and the whole story written so far: roughly 35k input tokens for 16 chapters of 1,000 words. That prefix stays the same between messages until you apply edits, so prompt caching cuts the cost of a conversation. A reply may think over the whole story and edit many chapters, so if the run has a `max_tokens`, a reply gets at least 32,000 output tokens, whatever that is; you pay only for what it uses.
 
 ### Editing by hand
 
@@ -143,12 +143,12 @@ You can edit whenever nothing is running for the run: a finished story, one paus
 
 - `models`: the model presets shown in the UI, keyed by OpenRouter model code. Each value holds extra model settings sent with every request to that model, for example `openrouter_reasoning: {enabled: false}` or `openrouter_provider: {...}`. You can also type any model code into the UI.
 
-  Reasoning tokens count towards `max_tokens`. A reasoning model left on its default effort can spend the whole budget thinking and return little or no text, so the presets turn reasoning off where the model allows it, and otherwise use `effort: low`. A model code you type in yourself gets OpenRouter's defaults, so add an entry for it here if it reasons.
+  Reasoning tokens count towards `max_tokens` (or the model's own output limit). A reasoning model left on its default effort can spend the whole budget thinking and return little or no text, so the presets turn reasoning off where the model allows it, and otherwise use `effort: low`. A model code you type in yourself gets OpenRouter's defaults, so add an entry for it here if it reasons.
 
   Every step replays the whole conversation so far, so prompt caching saves a lot of input cost. Anthropic models need it switched on with `openrouter_cache_messages: true` (a 5 minute cache) or `'1h'` (which outlasts pauses for review, but costs more to write). The Anthropic presets enable it. Other providers cache automatically.
 - `planner_model`, `writer_model`: the default models for new runs, shown in the New story form. The planner writes every step except the chapters (the planning steps and Finalise); the writer writes the chapters. A step's own `model` (below) takes precedence over both.
 - `ui.theme`: the Gradio theme. Use a built-in name (`base`, `citrus`, `cyberpunk`, `default`, `ember`, `glass`, `mario`, `monochrome`, `neon`, `ocean`, `origin`, `soft`), a Hugging Face Hub theme as `owner/name`, or `null` for Gradio's default. An unknown name stops the app at startup.
-- `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, retries). A chapter's max tokens is at least `max_tokens`, raised to 3 tokens per word of `words_per_chapter` if that's more (real chapters use about 1.3 to 2, reasoning included), so long chapters aren't cut off.
+- `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, retries). `max_tokens` is optional: unset (the default), no limit is sent and each response may run to the model's own output limit. If set, a chapter's max tokens is at least `max_tokens`, raised to 3 tokens per word of `words_per_chapter` if that's more (real chapters use about 1.3 to 2, reasoning included), so long chapters aren't cut off.
 - `pipeline`: the ordered steps, keyed by step name. An empty value uses defaults. Each step can optionally set:
   - `prompt`: which prompt file to use (default: the step name)
   - `label`
