@@ -584,6 +584,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     first_applied_at = repo.get_rounds("run1")[0].applied_at
     # back to how a version 6 database stored them
     with sqlite3.connect(repo.path) as conn:
+        conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
@@ -686,6 +687,7 @@ class TestPublished:
             conn.execute(
                 "UPDATE runs SET previous_story_json = json_remove(previous_story_json, '$.run_id')"
             )
+            conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -712,6 +714,7 @@ class TestPublished:
         with sqlite3.connect(repo.path) as conn:
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
+            conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 

@@ -55,6 +55,8 @@ Private Python application (not a published library). Docs live in README.md onl
   while a round is open, and `changed_since_draft` flags a step in review drafted before an
   earlier step changed. Rounds run via `JobManager.submit_revision`, which leaves the run's
   status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator.
+  Edits sent back to redo (status `redo`, with the author's `comment`) are asked for again by
+  `start_redo`: a chat round whose request (`redo_request`) quotes them, limited to their parts.
   `reopen_round` offers a decided round's unapplied edits as a new round; `restore_before_round`
   puts steps finished by a round's `applied_at` back to their text from before it (as `restore`
   versions), or refuses if `text_as_of` finds any step's text from then lost. `applied_at` is set only

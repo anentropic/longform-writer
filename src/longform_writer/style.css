@@ -13,6 +13,11 @@
 #story-view .prose h2 { font-size: calc(1.5 * var(--text-xl)); }
 #story-view .prose h3 { font-size: calc(1.5 * var(--text-lg)); }
 #story-view .prose code { font-size: calc(1.5 * var(--text-xs)); }
+/* an edit card's Apply box (its reason) takes the row, beside a Regenerate box as wide as its
+   label: not each the full width of the form Gradio puts them in, one above the other */
+.form:has(> .edit-regenerate) { flex-wrap: nowrap !important; }
+.edit-apply { flex: 1 1 0 !important; width: auto !important; min-width: 0 !important; }
+.edit-regenerate { flex: 0 0 auto !important; width: auto !important; min-width: 9rem !important; }
 /* proposed edits: before and after passages, side by side when there's room */
 .diff-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-md); }
 @media (max-width: 900px) { .diff-pair { grid-template-columns: 1fr; } }
