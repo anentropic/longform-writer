@@ -245,7 +245,12 @@ def metadata(
                 "applied_at": r.applied_at.isoformat() if r.applied_at else None,
                 "reopened_from": r.reopened_from,
                 "edits": [
-                    {"number": e.number, "step_index": e.step_index, "status": e.status}
+                    {
+                        "number": e.number,
+                        "step_index": e.step_index,
+                        "status": e.status,
+                        "comment": e.comment,
+                    }
                     | asdict(e.edit)
                     for e in r.edits
                 ],

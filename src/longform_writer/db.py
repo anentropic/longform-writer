@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -133,6 +133,7 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     replace TEXT NOT NULL,
     reason TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'proposed',
+    comment TEXT,
     PRIMARY KEY (run_id, round, number),
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
 );
@@ -260,6 +261,8 @@ _MIGRATIONS = {
         "ALTER TABLE step_versions ADD COLUMN text_at TEXT",
         "UPDATE step_versions SET text_at = created_at WHERE output IS NOT NULL",
     ],
+    # the author's comment on an edit sent back to be redone
+    14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
 }
 
 _RUN_SELECT = """
@@ -788,6 +791,7 @@ class Repository:
                     step_index=row["step_index"],
                     edit=StepEdit(find=row["find"], replace=row["replace"], reason=row["reason"]),
                     status=cast("EditStatus", row["status"]),
+                    comment=row["comment"],
                 )
             )
         return [_round_from_row(row, edits.get(row["round"], [])) for row in rows]
@@ -801,19 +805,22 @@ class Repository:
         model_id: str,
         statuses: Mapping[int, EditStatus],
         updates: Sequence[tuple[int, str, Sequence[StepEdit]]],
+        comments: Mapping[int, str] | None = None,
     ) -> None:
         """
         Record the decision on a round's edits and apply the accepted ones, all at once.
 
         `statuses` maps edit numbers to their outcome; `updates` gives each changed step as
         (step index, new text, edits applied), saved as a version that becomes its output.
+        `comments` are the author's, on edits sent back to be redone, by number.
         """
         now = _ts(_now())
+        notes = comments or {}
         with self._connect() as conn:
             conn.executemany(
-                """UPDATE revision_edits SET status = ?
+                """UPDATE revision_edits SET status = ?, comment = ?
                 WHERE run_id = ? AND round = ? AND number = ?""",
-                [(status, run_id, round_number, n) for n, status in statuses.items()],
+                [(status, notes.get(n), run_id, round_number, n) for n, status in statuses.items()],
             )
             for step_index, output, edits in updates:
                 _keep_baseline(conn, run_id, step_index)
