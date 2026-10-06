@@ -81,9 +81,9 @@ class TestPlanSteps:
         assert steps[4].prompt == "Write chapter 3."
 
     def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace):
-        def max_tokens(words: int) -> list[int]:
+        def max_tokens(words: int, limit: int | None = 8000) -> list[int | None]:
             settings = workspace.config.generation.model_copy(
-                update={"words_per_chapter": words, "max_tokens": 8000}
+                update={"words_per_chapter": words, "max_tokens": limit}
             )
             steps = plan_steps(
                 workspace,
@@ -97,7 +97,9 @@ class TestPlanSteps:
 
         # the configured max_tokens is the least; the planning steps keep it
         assert max_tokens(1000) == [8000] * 5
-        assert max_tokens(4000) == [8000, 8000, 12000, 12000, 12000]
+        assert max_tokens(4000) == [8000, 8000, 20000, 20000, 20000]
+        # no limit stays no limit
+        assert max_tokens(4000, None) == [None] * 5
 
     def test_two_chapters_use_first_and_last(self, workspace: Workspace):
         steps = make_steps(workspace, n_chapters=2)
@@ -170,7 +172,7 @@ class TestPlanSteps:
         brainstorm, plan, *_ = make_steps(workspace)
         assert brainstorm.settings.temperature == 0.7
         assert plan.settings.temperature == 0.3
-        assert plan.settings.max_tokens == 8000
+        assert plan.settings.max_tokens is None  # unset: no limit
         assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
         assert brainstorm.settings.extras == {}
 
@@ -285,7 +287,14 @@ class TestGenerateRun:
             "attempt 2: response too short (4 chars, need at least 5)",
         ]
 
-    async def test_truncated_responses_are_retried(self, repo: Repository, workspace: Workspace):
+    @pytest.mark.parametrize(
+        ("workspace_name", "limit"),
+        [("capped_workspace", "max_tokens (8000)"), ("workspace", "the model's output limit")],
+    )
+    async def test_truncated_responses_are_retried(
+        self, repo: Repository, request: pytest.FixtureRequest, workspace_name: str, limit: str
+    ):
+        workspace: Workspace = request.getfixturevalue(workspace_name)
         truncate = [True]
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -307,15 +316,35 @@ class TestGenerateRun:
         brainstorm = repo.get_steps(run_id)[0]
         assert brainstorm.output is not None and brainstorm.output.startswith("Genre")
         assert brainstorm.attempts == 2
-        assert brainstorm.notes == [
-            "attempt 1: cut off at max_tokens (8000 tokens) after 26 chars of text"
-        ]
+        assert brainstorm.notes == [f"attempt 1: cut off at {limit} after 26 chars of text"]
         # the failed attempt's tokens are counted, not just the successful one's
         assert (brainstorm.input_tokens, brainstorm.output_tokens) == (200, 4050)
 
+    @pytest.mark.parametrize(
+        ("workspace_name", "limit", "hint"),
+        [
+            (
+                "capped_workspace",
+                "max_tokens (8000)",
+                "Reasoning tokens count towards max_tokens: raise max_tokens, or lower",
+            ),
+            (
+                "workspace",
+                "the model's output limit",
+                "Reasoning tokens count towards the model's output limit: lower",
+            ),
+        ],
+    )
     async def test_reasoning_only_responses_fail_with_hint(
-        self, repo: Repository, workspace: Workspace
+        self,
+        repo: Repository,
+        request: pytest.FixtureRequest,
+        workspace_name: str,
+        limit: str,
+        hint: str,
     ):
+        workspace: Workspace = request.getfixturevalue(workspace_name)
+
         def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             return ModelResponse(
                 parts=[ThinkingPart("Let me think about this at great length...")],
@@ -329,7 +358,8 @@ class TestGenerateRun:
         run = repo.get_run(run_id)
         assert run is not None and run.status == "failed"
         assert run.error is not None
-        assert "no text: max_tokens (8000) used up before any text" in run.error
+        assert f"no text: {limit} used up before any text" in run.error
+        assert hint in run.error
         assert "lower the reasoning effort for run/model in config.yaml" in run.error
         brainstorm = repo.get_steps(run_id)[0]
         assert (brainstorm.attempts, brainstorm.output_tokens) == (3, 12000)

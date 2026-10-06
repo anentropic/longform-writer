@@ -75,8 +75,8 @@ FEEDBACK_ACK = "Understood. I'll keep that feedback in mind."
 
 TEASER_MAX_CHARS = 280  # tweet length
 # a chapter's max_tokens allows this many per word asked for, if that's more than the
-# configured max_tokens: real chapters use 1.3-2, reasoning included
-TOKENS_PER_WORD = 3
+# configured max_tokens (if any): real chapters use 1.3-2, reasoning included
+TOKENS_PER_WORD = 5
 
 # section key -> its label in the reply
 _FINALISE_LABELS = {
@@ -224,16 +224,38 @@ def plan_steps(
     return planned
 
 
-def _max_tokens(max_tokens: int, words_per_chapter: int | None) -> int:
-    """A step's max_tokens: at least the configured one, more if a chapter's length needs it."""
-    if words_per_chapter is None:
+def _max_tokens(max_tokens: int | None, words_per_chapter: int | None) -> int | None:
+    """
+    A step's max_tokens: at least the configured one, more if a chapter's length needs it.
+
+    None (no limit) stays None.
+    """
+    if max_tokens is None or words_per_chapter is None:
         return max_tokens
     return max(max_tokens, words_per_chapter * TOKENS_PER_WORD)
 
 
-def chapter_max_tokens(run: RunRecord, words_per_chapter: int) -> int:
+def chapter_max_tokens(run: RunRecord, words_per_chapter: int) -> int | None:
     """A chapter's max_tokens for another word count, the run's max_tokens at least."""
     return _max_tokens(run.settings.max_tokens, words_per_chapter)
+
+
+def token_limit(max_tokens: int | None) -> str:
+    """The limit a reply ran into, for messages."""
+    return "the model's output limit" if max_tokens is None else f"max_tokens ({max_tokens})"
+
+
+def reasoning_hint(max_tokens: int | None, model_id: str) -> str:
+    """What to change when reasoning used up a reply's tokens."""
+    if max_tokens is None:
+        return (
+            "Reasoning tokens count towards the model's output limit: lower the reasoning "
+            f"effort for {model_id} in config.yaml"
+        )
+    return (
+        "Reasoning tokens count towards max_tokens: raise max_tokens, or lower the "
+        f"reasoning effort for {model_id} in config.yaml"
+    )
 
 
 def _step_values(
@@ -699,7 +721,7 @@ async def _edit(
             model_settings=model_settings,
         ),
         check=lambda result: (
-            f"cut off at max_tokens ({editor.settings.max_tokens} tokens)"
+            f"cut off at {token_limit(editor.settings.max_tokens)}"
             if result.response.finish_reason == "length"
             else None
         ),
@@ -754,8 +776,7 @@ def _text_problem(step: PlannedStep, result: AgentRunResult[str]) -> str | None:
     output = clean_output(result.output)
     if result.response.finish_reason == "length":
         return (
-            f"cut off at max_tokens ({step.settings.max_tokens} tokens) "
-            f"after {len(output)} chars of text"
+            f"cut off at {token_limit(step.settings.max_tokens)} after {len(output)} chars of text"
         )
     if step.kind == "title":
         # judged on its format rather than its length
@@ -777,7 +798,7 @@ async def _attempts[T](
     *,
     label: str,
     model_id: str,
-    max_tokens: int,
+    max_tokens: int | None,
     call: Callable[[], Awaitable[AgentRunResult[T]]],
     check: Callable[[AgentRunResult[T]], str | None],
     first: int = 1,
@@ -825,23 +846,20 @@ async def _attempts[T](
             count_attempt=label == "attempt",
         )
 
-    hint = (
-        f". Reasoning tokens count towards max_tokens: raise max_tokens, or lower the "
-        f"reasoning effort for {model_id} in config.yaml"
-        if hit_token_limit
-        else ""
-    )
+    hint = f". {reasoning_hint(max_tokens, model_id)}" if hit_token_limit else ""
     raise StepFailedError(
         f"Step {step.index} ({step.label}) failed after {settings.content_retries} {label}s: "
         f"{problem}{hint}"
     )
 
 
-def describe_model_failure(error: UnexpectedModelBehavior, max_tokens: int) -> tuple[str, bool]:
+def describe_model_failure(
+    error: UnexpectedModelBehavior, max_tokens: int | None
+) -> tuple[str, bool]:
     """Summarise a failed model call; the flag says whether it ran out of tokens."""
     if "token limit" in error.message.lower():
         return (
-            f"no text: max_tokens ({max_tokens}) used up before any text "
+            f"no text: {token_limit(max_tokens)} used up before any text "
             "was written (likely all reasoning)",
             True,
         )
