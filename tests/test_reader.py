@@ -90,11 +90,13 @@ class TestIndex:
         self, repo: Repository, workspace: Workspace
     ):
         write_story(repo, workspace, "run1", "The Last Witness", publish=False)
-        repo.copy_run("run1", "copy")
-        repo.set_published("copy", True)
         with sqlite3.connect(repo.path) as conn:
             conn.execute("UPDATE runs SET created_at = ? WHERE id = 'run1'", (_noon(1, 2),))
-            conn.execute("UPDATE step_versions SET created_at = ?", (_noon(3, 4),))
+        repo.copy_run("run1", "copy")
+        repo.delete_run("run1")  # the copy keeps its date
+        repo.set_published("copy", True)
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("UPDATE step_versions SET text_at = ?", (_noon(3, 4),))
 
         page = page_html(repo, LIBRARY)
         assert '<time datetime="2026-01-02">2 January 2026</time>' in page  # the original's
