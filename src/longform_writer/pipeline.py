@@ -76,7 +76,7 @@ FEEDBACK_ACK = "Understood. I'll keep that feedback in mind."
 TEASER_MAX_CHARS = 280  # tweet length
 # a chapter's max_tokens allows this many per word asked for, if that's more than the
 # configured max_tokens (if any): real chapters use 1.3-2, reasoning included
-TOKENS_PER_WORD = 3
+TOKENS_PER_WORD = 5
 
 # section key -> its label in the reply
 _FINALISE_LABELS = {

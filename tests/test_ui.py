@@ -196,7 +196,7 @@ def test_generate_uses_edited_guidance_and_background(
         gen.words_per_chapter,
         gen.temperature,
         gen.min_p,
-        gen.max_tokens,
+        0,  # max_tokens: an empty box, as the browser sends it
         "one-shot",
         False,  # no editor
         "(default)",
@@ -215,7 +215,7 @@ def test_generate_uses_edited_guidance_and_background(
     assert run is not None
     assert run.genre_guidance == {"brainstorm": "Fog, not rain.", "chapter_last": "End badly."}
     assert run.background == "Part one ended in fire."
-    assert run.settings.max_tokens is None  # left empty: no limit
+    assert run.settings.max_tokens is None  # 0: no limit
     brainstorm = repo.get_steps(run_id)[0].step.prompt
     assert "Genre guidance (Noir):\nFog, not rain." in brainstorm
     assert "Rain and regret." not in brainstorm
@@ -788,7 +788,7 @@ class TestReview:
             assert chapter1.step.settings.max_tokens == 8000
             regenerate("run1", None, 4000, None, None, None)
             jobs.wait("run1", timeout=10)
-            assert repo.get_steps("run1")[2].step.settings.max_tokens == 12000
+            assert repo.get_steps("run1")[2].step.settings.max_tokens == 20000
             regenerate("run1", None, None, None, None, 0)  # 0: no limit
             jobs.wait("run1", timeout=10)
             assert repo.get_steps("run1")[2].step.settings.max_tokens is None
