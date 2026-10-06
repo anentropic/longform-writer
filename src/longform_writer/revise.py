@@ -538,8 +538,7 @@ def apply_decisions(
     if current is None or current.status != "ready":
         raise ValueError(f"Round {round_number} has no edits waiting for a decision")
     redo = redo or {}
-    if both := sorted(set(ticked) & set(redo)):
-        raise ValueError(f"Edits can't be both applied and redone: {', '.join(map(str, both))}")
+    _check_exclusive(ticked, redo)
     outputs = {r.step.index: r.output or "" for r in repo.get_steps(run_id)}
     statuses: dict[int, EditStatus] = {}
     by_step: dict[int, list[RevisionEdit]] = {}
@@ -572,13 +571,18 @@ def apply_decisions(
     return statuses
 
 
+def _check_exclusive(ticked: Collection[int], redo: Mapping[int, str]) -> None:
+    if both := sorted(set(ticked) & set(redo)):
+        raise ValueError(f"Edits can't be both applied and redone: {', '.join(map(str, both))}")
+
+
 def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
     """
     Open a chat round asking again for a decided round's edits sent back to redo.
 
     Returns its number (for `revise_story` to run), or None if none were sent back. It's
-    asked of the round's model; it may edit the parts the round could, and those its
-    redone edits change.
+    asked of the round's model; it may edit the parts the round could (a chat round with no
+    stored targets, every chapter), and those its redone edits change.
     """
     rounds = repo.get_rounds(run_id)
     source = next((r for r in rounds if r.round == round_number), None)
@@ -589,8 +593,8 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
         return None
     steps = repo.get_steps(run_id)
     allowed = {e.step_index for e in redo}
-    if source.kind == "chat" and source.targets is not None:
-        allowed |= set(source.targets)
+    if source.kind == "chat":
+        allowed |= {r.step.index for r in round_targets(source, steps)}
     targets = [r.step.index for r in steps if _editable(r) and r.step.index in allowed]
     labels = {r.step.index: r.step.label for r in steps}
     return repo.start_round(
@@ -636,6 +640,7 @@ def apply_to_copy(
         raise ValueError(f"Round {round_number} has no edits waiting for a decision")
     if not ticked and not redo:
         raise ValueError("Tick the edits to apply to the copy")
+    _check_exclusive(ticked, redo or {})  # before there's a copy to leave behind
     repo.copy_run(run_id, copy_id)
     _mark_copy_title(repo, copy_id)
     return apply_decisions(repo, copy_id, round_number, ticked, redo)

@@ -1738,7 +1738,7 @@ _EDIT_STATUS_LABELS = {
     "applied": "✅ applied",
     "rejected": "✖️ rejected",
     "stale": "⚠️ stale",
-    "redo": "🔁 regenerated",
+    "redo": "🔁 sent back to regenerate",
 }
 
 
