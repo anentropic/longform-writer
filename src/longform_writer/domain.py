@@ -21,7 +21,8 @@ type VersionSource = Literal["writer", "editor", "feedback", "revision", "restor
 type RoundKind = Literal["chat", "editor"]
 # working: model calls running; ready: edits await a decision; done: decided (or none proposed)
 type RoundStatus = Literal["working", "ready", "done", "failed"]
-type EditStatus = Literal["proposed", "applied", "rejected", "stale"]
+# redo: sent back to the Revise chat to be proposed again (with the author's comment)
+type EditStatus = Literal["proposed", "applied", "rejected", "stale", "redo"]
 
 ACTIVE_STATUSES: frozenset[RunStatus] = frozenset({"pending", "running"})
 
@@ -135,6 +136,7 @@ class RevisionEdit:
     step_index: int  # the step it edits
     edit: StepEdit
     status: EditStatus = "proposed"
+    comment: str | None = None  # the author's, on an edit sent back to be redone
 
 
 @dataclass(frozen=True)

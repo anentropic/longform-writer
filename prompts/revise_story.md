@@ -21,3 +21,4 @@ When you revise the plan of an unfinished story, build on the chapters as they w
 - Edits in the same part must not overlap. To change two things in one sentence, use one edit for the sentence.
 - `replace` may be empty to cut a passage, and may be several paragraphs long when a scene, or a chapter's plan, needs rewriting. Prefer the smallest edit that does the job.
 - The text always reflects the edits the author has applied so far. Edits they rejected were not made.
+- The author may send edits back to be redone, quoting each as proposed with their comment. Propose a new edit in place of each, following the comment (or trying another way, if there's none). Its `find` must match the text as it is now: edits applied since may have changed it.

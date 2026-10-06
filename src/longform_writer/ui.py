@@ -55,6 +55,7 @@ from longform_writer.revise import (
     reopen_round,
     restore_before_round,
     revise_story,
+    start_redo,
     target_choices,
     text_as_of,
 )
@@ -428,11 +429,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # cards below are rebuilt only when it changes, keeping ticks
                             proposal_key = gr.State(None)
                             ticked = gr.State([])
+                            # edits to regenerate, by number, with the author's comment
+                            to_regenerate = gr.State({})
 
                             @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
                             def proposed_edits(key: str | None) -> None:
                                 if key:
-                                    _edit_cards(repo, key, ticked)
+                                    _edit_cards(repo, key, ticked, to_regenerate)
 
                             with gr.Row():
                                 apply_btn = gr.Button("Apply ticked", variant="primary")
@@ -799,6 +802,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             revise_chat,
             proposal_key,
             ticked,
+            to_regenerate,
             apply_btn,
             copy_btn,
             reject_btn,
@@ -834,10 +838,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             key = f"{run.id}:{ready.round}" if ready and revisable else None
             stale = revisable and run.status == "completed" and finalise_is_stale(steps)
             if key == current_key:
-                key_outputs: list[Any] = [gr.update(), gr.update()]
+                key_outputs: list[Any] = [gr.update()] * 3
             else:
                 fit = edit_fit(ready, steps) if key and ready else {}
-                key_outputs = [key, [n for n, problem in fit.items() if problem is None]]
+                key_outputs = [key, [n for n, problem in fit.items() if problem is None], {}]
             can_start = revisable and open_round is None
             return [
                 _revise_note(run, open_round, stale=stale),
@@ -1227,33 +1231,62 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error("These edits are out of date: refresh to see the current ones")
             return run, ready.round
 
-        def decide(run_id: str | None, key: str | None, numbers: list[int] | None) -> None:
+        def redo_edits(run_id: str, number: int) -> None:
+            """Ask the chat again for round `number`'s edits sent back to redo, if any."""
+            if (again := start_redo(repo, run_id, number)) is not None:
+                submit_round(
+                    run_id, again, lambda f: revise_story(repo, workspace, run_id, again, f)
+                )
+
+        def decide(
+            run_id: str | None,
+            key: str | None,
+            numbers: list[int] | None,
+            regenerate: dict[int, str] | None = None,
+        ) -> None:
             """Decide on the edits of round `key` (the one whose cards are showing)."""
             with review_lock:
                 run, number = round_to_decide(run_id, key)
-                outcome = apply_decisions(repo, run.id, number, set(numbers or []))
+                try:
+                    outcome = apply_decisions(
+                        repo, run.id, number, set(numbers or []), regenerate or {}
+                    )
+                except ValueError as e:
+                    raise gr.Error(str(e)) from e
+                redo_edits(run.id, number)
             gr.Info(_outcome_summary(outcome))
 
         def apply_ticked_to_copy(
-            run_id: str | None, key: str | None, numbers: list[int] | None
+            run_id: str | None,
+            key: str | None,
+            numbers: list[int] | None,
+            regenerate: dict[int, str] | None = None,
         ) -> str:
             """Save the story as a new run with the ticked edits; selects the copy."""
             with review_lock:
                 run, number = round_to_decide(run_id, key)
                 copy_id = uuid.uuid4().hex
                 try:
-                    outcome = apply_to_copy(repo, run.id, number, set(numbers or []), copy_id)
+                    outcome = apply_to_copy(
+                        repo, run.id, number, set(numbers or []), copy_id, regenerate or {}
+                    )
                 except ValueError as e:
                     raise gr.Error(str(e)) from e
+                redo_edits(copy_id, number)
             gr.Info(
                 f"Saved as a copy: {_outcome_summary(outcome)}. The original is unchanged, "
                 "its edits still waiting for a decision"
             )
             return copy_id
 
-        def apply_ticked(run_id: str | None, key: str | None, numbers: list[int] | None) -> None:
-            """Apply the ticked proposed edits and reject the rest."""
-            decide(run_id, key, numbers)
+        def apply_ticked(
+            run_id: str | None,
+            key: str | None,
+            numbers: list[int] | None,
+            regenerate: dict[int, str] | None = None,
+        ) -> None:
+            """Apply the ticked edits, send those to regenerate back, and reject the rest."""
+            decide(run_id, key, numbers, regenerate)
 
         def reject_all(run_id: str | None, key: str | None) -> None:
             decide(run_id, key, [])
@@ -1490,12 +1523,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        apply_btn.click(apply_ticked, inputs=[selected_run, proposal_key, ticked]).success(
-            force_render, inputs=render_inputs, outputs=view_outputs
-        )
+        apply_btn.click(
+            apply_ticked, inputs=[selected_run, proposal_key, ticked, to_regenerate]
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         copy_btn.click(
             apply_ticked_to_copy,
-            inputs=[selected_run, proposal_key, ticked],
+            inputs=[selected_run, proposal_key, ticked, to_regenerate],
             outputs=selected_run,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         reject_btn.click(reject_all, inputs=[selected_run, proposal_key]).success(
@@ -1627,7 +1660,13 @@ def _editor_pass_model(run: RunRecord, config_default: str | None) -> str:
     return config_default or run.writer_model
 
 
-_EDIT_ICONS = {"proposed": "•", "applied": "✅", "rejected": "✖️", "stale": "⚠️ stale"}
+_EDIT_ICONS = {
+    "proposed": "•",
+    "applied": "✅",
+    "rejected": "✖️",
+    "stale": "⚠️ stale",
+    "redo": "🔁",
+}
 
 
 def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: bool) -> str:
@@ -1652,6 +1691,7 @@ def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: boo
     elif open_round is not None:
         lines.append(
             f"**{len(open_round.edits)} proposed edits** below: untick any you don't want, "
+            "or tick **Regenerate** (with a comment, if you like) to have one proposed again, "
             "then **Apply ticked**."
         )
     if stale:
@@ -1698,6 +1738,7 @@ _EDIT_STATUS_LABELS = {
     "applied": "✅ applied",
     "rejected": "✖️ rejected",
     "stale": "⚠️ stale",
+    "redo": "🔁 sent back to regenerate",
 }
 
 
@@ -1714,8 +1755,8 @@ def _round_choices(rounds: Sequence[RevisionRound]) -> list[tuple[str, int]]:
         if r.status not in ("done", "failed") or not r.edits:
             continue
         counts = [
-            f"{n} {status}"
-            for status in ("applied", "rejected", "stale")
+            f"{n} {_OUTCOMES[status]}"
+            for status in ("applied", "rejected", "stale", "redo")
             if (n := sum(e.status == status for e in r.edits))
         ]
         label = f"#{r.round} · {_round_title(r)} · {r.model_id} · {len(r.edits)} edits"
@@ -1739,9 +1780,10 @@ def _round_html(r: RevisionRound, steps: Sequence[StepRecord]) -> str:
             parts.append(f"<h4>{html.escape(label)}</h4>")
         # no context if the chapter's text from then wasn't kept
         text = (text_as_of(record, r.created_at) if record else None) or ""
+        comment = f" · “{html.escape(e.comment)}”" if e.comment else ""
         parts.append(
             f"<p>#{e.number} {html.escape(e.edit.reason)} · "
-            f"{_EDIT_STATUS_LABELS[e.status]}</p>{edit_diff_html(text, e.edit)}"
+            f"{_EDIT_STATUS_LABELS[e.status]}{comment}</p>{edit_diff_html(text, e.edit)}"
         )
     return "".join(parts)
 
@@ -1799,8 +1841,13 @@ def _context_html(text: str) -> str:
     return f'<span class="diff-context">{html.escape(text)}</span>' if text else ""
 
 
-def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
-    """The proposed edits of round `key` ("run_id:round"), one ticked card each by chapter."""
+def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) -> None:
+    """
+    The proposed edits of round `key` ("run_id:round"), one card each by chapter.
+
+    Each card's Apply and Regenerate boxes are exclusive (neither: rejected); ticking
+    Regenerate shows a box for a comment on what to change.
+    """
     run_id, _, number = key.rpartition(":")
     current = next((r for r in repo.get_rounds(run_id) if r.round == int(number)), None)
     if current is None:
@@ -1819,22 +1866,80 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
             problem = fit.get(proposed.number)
             with gr.Group():
                 # explicit: Gradio doesn't infer interactivity for components made in a render
-                box = gr.Checkbox(
-                    value=problem is None,
-                    label=f"#{proposed.number} {proposed.edit.reason}"
-                    + (f" ⚠️ no longer fits: edit {problem}" if problem else ""),
+                with gr.Row(equal_height=True):
+                    box = gr.Checkbox(
+                        value=problem is None,
+                        label=f"#{proposed.number} {proposed.edit.reason}"
+                        + (f" ⚠️ no longer fits: edit {problem}" if problem else ""),
+                        interactive=True,
+                        elem_classes="edit-apply",
+                    )
+                    again = gr.Checkbox(
+                        value=False,
+                        label="Regenerate",
+                        interactive=True,
+                        elem_classes="edit-regenerate",
+                    )
+                comment = gr.Textbox(
+                    label="Comment (optional)",
+                    placeholder="What to change about it",
+                    visible=False,
                     interactive=True,
                 )
                 gr.HTML(edit_diff_html(record.output or "" if record else "", proposed.edit))
-            box.change(_toggle(proposed.number), inputs=[box, ticked], outputs=ticked, queue=False)
+            # .input, not .change: one box unticking the other mustn't count as a choice
+            n = proposed.number
+            box.input(
+                _apply_box(n),
+                inputs=[box, ticked, redo],
+                outputs=[ticked, redo, again, comment],
+                queue=False,
+            )
+            again.input(
+                _regenerate_box(n),
+                inputs=[again, ticked, redo, comment],
+                outputs=[ticked, redo, box, comment],
+                queue=False,
+            )
+            comment.input(_comment_box(n), inputs=[comment, redo], outputs=redo, queue=False)
 
 
-def _toggle(number: int) -> Any:
-    def toggle(checked: bool, current: list[int] | None) -> list[int]:
-        rest = [n for n in current or [] if n != number]
-        return sorted([*rest, number]) if checked else rest
+def _apply_box(number: int) -> Any:
+    """Ticking an edit's Apply untick its Regenerate (and hides its comment)."""
+
+    def toggle(
+        checked: bool, ticked: list[int] | None, redo: dict[int, str] | None
+    ) -> tuple[list[int], dict[int, str], Any, Any]:
+        rest = [n for n in ticked or [] if n != number]
+        if not checked:
+            return rest, redo or {}, gr.update(), gr.update()
+        again = {n: c for n, c in (redo or {}).items() if n != number}
+        return sorted([*rest, number]), again, False, gr.Textbox(visible=False)
 
     return toggle
+
+
+def _regenerate_box(number: int) -> Any:
+    """Ticking an edit's Regenerate unticks its Apply and shows its comment."""
+
+    def toggle(
+        checked: bool, ticked: list[int] | None, redo: dict[int, str] | None, comment: str | None
+    ) -> tuple[list[int], dict[int, str], Any, Any]:
+        rest = {n: c for n, c in (redo or {}).items() if n != number}
+        if not checked:
+            return ticked or [], rest, gr.update(), gr.Textbox(visible=False)
+        unticked = [n for n in ticked or [] if n != number]
+        return unticked, {**rest, number: comment or ""}, False, gr.Textbox(visible=True)
+
+    return toggle
+
+
+def _comment_box(number: int) -> Any:
+    def edit(comment: str | None, redo: dict[int, str] | None) -> dict[int, str]:
+        current = redo or {}
+        return {**current, number: comment or ""} if number in current else current
+
+    return edit
 
 
 def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
@@ -1911,10 +2016,20 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
     return messages
 
 
+# an edit status, after a count of edits
+_OUTCOMES: dict[EditStatus, str] = {
+    "proposed": "proposed",
+    "applied": "applied",
+    "rejected": "rejected",
+    "stale": "stale",
+    "redo": "to regenerate",
+}
+
+
 def _outcome_summary(outcome: dict[int, EditStatus]) -> str:
-    """E.g. '2 applied, 1 rejected'."""
-    counts = {s: sum(1 for v in outcome.values() if v == s) for s in set(outcome.values())}
-    return ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
+    """E.g. '2 applied, 1 rejected, 1 to regenerate'."""
+    counts = [(sum(v == s for v in outcome.values()), label) for s, label in _OUTCOMES.items()]
+    return ", ".join(f"{n} {label}" for n, label in counts if n)
 
 
 def _regenerate_note(run: RunRecord, record: StepRecord) -> str:

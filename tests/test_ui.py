@@ -17,8 +17,11 @@ from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
 from longform_writer.reader import page_html
 from longform_writer.ui import (
+    _apply_box,
+    _comment_box,
     _fingerprint,
     _guidance_slots,
+    _regenerate_box,
     build_app,
     edit_diff_html,
     resolve_theme,
@@ -963,12 +966,13 @@ def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
 
 def revise_tab(values: list[Any]) -> dict[str, Any]:
     """The Revise tab's parts of a render, in `view_outputs` order."""
-    note, chat, key, ticks, apply, copy, reject, send, editor_pass, redo = values[22:32]
+    note, chat, key, ticks, regenerate, apply, copy, reject, send, editor_pass, redo = values[22:33]
     return {
         "note": note,
         "chat": chat,
         "key": key,
         "ticks": ticks,
+        "regenerate": regenerate,
         "apply": apply,
         "copy": copy,
         "reject": reject,
@@ -977,6 +981,22 @@ def revise_tab(values: list[Any]) -> dict[str, Any]:
         "redo": redo,
         "story": values[-4],
     }
+
+
+def test_an_edits_apply_and_regenerate_boxes_are_exclusive():
+    # ticking Regenerate unticks Apply and shows the comment, kept with it
+    ticked, redo, apply, comment = _regenerate_box(2)(True, [1, 2], {}, "Darker.")
+    assert (ticked, redo, apply, comment.visible) == ([1], {2: "Darker."}, False, True)
+    assert _comment_box(2)("Darker still.", redo) == {2: "Darker still."}
+    assert _comment_box(3)("Not this one.", redo) == redo  # not being regenerated
+    # ticking Apply again unticks Regenerate and hides the comment
+    ticked, redo, regenerate, comment = _apply_box(2)(True, ticked, redo)
+    assert (ticked, redo, regenerate, comment.visible) == ([1, 2], {}, False, False)
+    # unticking either leaves the other alone: the edit is rejected
+    ticked, redo, regenerate, _comment = _apply_box(2)(False, ticked, redo)
+    assert (ticked, redo, regenerate) == ([1], {}, gr.update())
+    ticked, redo, apply, comment = _regenerate_box(3)(False, ticked, {3: ""}, "")
+    assert (ticked, redo, apply, comment.visible) == ([1], {}, gr.update(), False)
 
 
 # the minimal pipeline's chapter steps, which the Revise chat edits in a finished story
@@ -1040,6 +1060,36 @@ class TestRevise:
             assert "[run/model] Write chapter 1." in view["story"]
             assert view["chat"][1]["content"].endswith("Livelier. ✅")
             assert view["send"].interactive
+        finally:
+            jobs.shutdown()
+
+    def test_regenerate_sends_edits_back_to_the_chat(self, repo: Repository, workspace: Workspace):
+        redone: Reply = {
+            "message": "Scrawled it.",
+            "edits": [
+                {"part": "Chapter 2", "find": "Write", "replace": "Scrawled", "reason": "Rough."}
+            ],
+        }
+        answers = iter([VERB_EDITS, redone])
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: next(answers)))
+        try:
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS)
+            jobs.wait("run1", timeout=10)
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert view["regenerate"] == {}
+            assert "tick **Regenerate**" in view["note"]
+
+            handler(app, "apply_ticked")("run1", "run1:1", [1], {2: "Rougher."})
+            jobs.wait("run1", timeout=10)
+            view = revise_tab(handler(app, "force_render")("run1", "run1:1"))
+            assert (view["key"], view["ticks"], view["regenerate"]) == ("run1:2", [1], {})
+            assert "[run/model] Wrote chapter 1." in view["story"]
+            # the request asking again is the chat's next message
+            assert [m["role"] for m in view["chat"]] == ["user", "assistant"] * 2
+            assert view["chat"][1]["content"].endswith("Livelier. 🔁")
+            assert "My comment: Rougher." in view["chat"][2]["content"]
+            (_first, again) = repo.get_rounds("run1")
+            assert [e.edit.replace for e in again.edits] == ["Scrawled"]
         finally:
             jobs.shutdown()
 
@@ -1339,7 +1389,7 @@ class TestPastRounds:
             handler(app, "reject_all")("run1", "run1:1")
             handler(app, "apply_ticked")("run1", "run1:2", [1])
 
-            choices = handler(app, "force_render")("run1")[32]["choices"]
+            choices = handler(app, "force_render")("run1")[33]["choices"]
             assert choices == [
                 ("#2 · Editor pass · b/model · 1 edits: 1 applied", 2),
                 ("#1 · Editor pass · a/model · 1 edits: 1 rejected", 1),
@@ -1380,7 +1430,7 @@ CHAPTER_1 = "[run/model] Write chapter 1."
 
 def edit_tab(values: list[Any]) -> dict[str, Any]:
     """The Edit tab's parts of a render, in `view_outputs` order."""
-    note, step, save = values[34:37]
+    note, step, save = values[35:38]
     return {
         "note": note,
         "choices": step["choices"],
@@ -1579,11 +1629,11 @@ class TestEdit:
 def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
-    assert handler(app, "force_render")("run1")[38] == ""  # nothing written yet
+    assert handler(app, "force_render")("run1")[39] == ""  # nothing written yet
 
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
-    nav = handler(app, "force_render")("run1")[38]
+    nav = handler(app, "force_render")("run1")[39]
     assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
     assert nav.count("data-chapter=") == 4  # Top and 3 chapters
     assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav
@@ -1596,22 +1646,22 @@ class TestPublished:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         render, set_published = handler(app, "force_render"), handler(app, "set_published")
-        box = render("run1")[37]
+        box = render("run1")[38]
         # nothing to read yet
         assert (box.value, box.interactive) == (False, False)
         with pytest.raises(gr.Error, match="once it has a chapter"):
             set_published("run1", True)
 
         finish_run(repo)
-        assert render("run1")[37].interactive
+        assert render("run1")[38].interactive
         set_published("run1", True)
         _fingerprint, table, *_rest = values = render("run1")
-        assert values[37].value is True
+        assert values[38].value is True
         assert table["data"][0][5] == "📖 —"
         assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
 
         set_published("run1", False)
-        assert render("run1")[37].value is False
+        assert render("run1")[38].value is False
         assert 'data-nav="story/run1"' not in handler(app, "refresh_library")("")
 
     def test_the_library_refreshes_where_it_is(
