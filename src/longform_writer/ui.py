@@ -243,6 +243,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             precision=0,
                             minimum=50,
                             label="Words per chapter",
+                            info="A target written into the prompts as a hint to the model, "
+                            "not enforced",
                         )
                         temperature = gr.Slider(
                             0, 2, value=gen.temperature, step=0.05, label="Temperature"
@@ -328,7 +330,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             regenerate_note = gr.Markdown()
                             with gr.Row():
                                 regenerate_words = gr.Number(
-                                    None, precision=0, minimum=50, label="Words (chapters)"
+                                    None,
+                                    precision=0,
+                                    minimum=50,
+                                    label="Words (chapters)",
+                                    info="A target written into the chapter's prompt as a hint "
+                                    "to the model, not enforced",
                                 )
                                 regenerate_temperature = gr.Number(
                                     None, minimum=0, maximum=2, step=0.05, label="Temperature"
