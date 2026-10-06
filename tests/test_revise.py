@@ -312,7 +312,7 @@ class TestRedo:
         assert (redo.kind, redo.model_id, redo.targets, redo.status) == (
             "chat",
             "rev/model",
-            [4],  # the part the edit changed
+            [3, 4, 5],  # every chapter, as the round asked with no targets could
             "ready",
         )
         assert redo.request == (
@@ -323,7 +323,7 @@ class TestRedo:
         _, messages = llm.revise_calls[-1]
         assert user_prompts(messages)[-1] == (
             "(Of your last edits: applied 1; sent back to redo 2.)\n\n"
-            "(You may edit: Chapter 2.)\n\n" + redo.request
+            "(You may edit: Chapters 1–3.)\n\n" + redo.request
         )
         assert [(e.step_index, e.edit.replace) for e in redo.edits] == [(4, "Scrawled")]
 
@@ -352,6 +352,29 @@ class TestRedo:
         apply_decisions(repo, run_id, number, {1})
         assert start_redo(repo, run_id, number) is None
         assert len(repo.get_rounds(run_id)) == 1
+
+    async def test_a_reopened_chat_round_redoes_with_every_chapter_still_editable(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        first = repo.start_round(run_id, "chat", "rev/model", request="Past tense.", targets=[3, 4])
+        await revise_story(repo, workspace, run_id, first, FakeLLM(revise=lambda _m: TWO_EDITS))
+        apply_decisions(repo, run_id, first, set())
+        reopened = reopen_round(repo, run_id, first)  # stores no targets: every chapter
+        apply_decisions(repo, run_id, reopened, set(), {2: ""})
+
+        start_redo(repo, run_id, reopened)
+        assert repo.get_rounds(run_id)[-1].targets == [3, 4, 5]
+
+    async def test_a_copy_isnt_made_when_an_edit_is_both_applied_and_redone(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
+        with pytest.raises(ValueError, match="both applied and redone: 2"):
+            apply_to_copy(repo, run_id, number, {2}, "copy", {2: ""})
+        assert [r.id for r in repo.list_runs()] == [run_id]
 
     async def test_a_copy_can_take_only_edits_to_redo(self, repo: Repository, workspace: Workspace):
         run_id = await finished(repo, workspace)
