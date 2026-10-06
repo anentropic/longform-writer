@@ -170,6 +170,7 @@ def metadata(
         "created_at": run.created_at.isoformat(),
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        "published_at": run.published_at.isoformat() if run.published_at else None,
         "planner_model": run.planner_model,
         "writer_model": run.writer_model,
         "genre": run.genre_name,
@@ -177,6 +178,7 @@ def metadata(
         "background": run.background,
         "previous_story": {
             "title": run.previous_story.title,
+            "run_id": run.previous_story.run_id,
             "chapters": len(run.previous_story.chapters),
             "writer_sees_all": run.previous_story.writer_sees_all,
         }

@@ -115,10 +115,11 @@ def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Wo
     run = repo.get_run("run1")
     assert run is not None
     sequel = dataclasses.replace(
-        run, previous_story=PreviousStory("The Last Witness", ("One.", "Two."))
+        run, previous_story=PreviousStory("The Last Witness", ("One.", "Two."), run_id="run0")
     )
     assert metadata(sequel, repo.get_steps("run1"))["previous_story"] == {
         "title": "The Last Witness",
+        "run_id": "run0",
         "chapters": 2,
         "writer_sees_all": False,
     }
