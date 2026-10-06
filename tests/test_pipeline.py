@@ -97,7 +97,7 @@ class TestPlanSteps:
 
         # the configured max_tokens is the least; the planning steps keep it
         assert max_tokens(1000) == [8000] * 5
-        assert max_tokens(4000) == [8000, 8000, 12000, 12000, 12000]
+        assert max_tokens(4000) == [8000, 8000, 20000, 20000, 20000]
         # no limit stays no limit
         assert max_tokens(4000, None) == [None] * 5
 

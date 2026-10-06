@@ -167,21 +167,39 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         with gr.Tabs() as tabs:
             with gr.Tab("New story", id="new"), gr.Row():
                 with gr.Column(scale=3):
-                    with gr.Row():
-                        planner_model = gr.Dropdown(
-                            model_choices,
-                            value=config.planner_model,
-                            allow_custom_value=True,
-                            label="Planner model",
-                            info="Every step but the chapters (planning, Finalise)",
-                        )
-                        writer_model = gr.Dropdown(
-                            model_choices,
-                            value=config.writer_model,
-                            allow_custom_value=True,
-                            label="Writer model",
-                            info="The chapters",
-                        )
+                    with gr.Group():
+                        with gr.Row():
+                            planner_model = gr.Dropdown(
+                                model_choices,
+                                value=config.planner_model,
+                                allow_custom_value=True,
+                                label="Planner model",
+                                info="Every step but the chapters (planning, Finalise)",
+                            )
+                            writer_model = gr.Dropdown(
+                                model_choices,
+                                value=config.writer_model,
+                                allow_custom_value=True,
+                                label="Writer model",
+                                info="The chapters",
+                            )
+                        with gr.Row():
+                            words_per_chapter = gr.Number(
+                                gen.words_per_chapter,
+                                precision=0,
+                                minimum=50,
+                                label="Words per chapter",
+                                info="A target written into the prompts as a hint to the "
+                                "model, not enforced",
+                            )
+                            max_tokens = gr.Number(
+                                gen.max_tokens,
+                                precision=0,
+                                minimum=0,
+                                label="Max tokens per response",
+                                info="0: no limit but the model's. At least; chapters get "
+                                f"{TOKENS_PER_WORD} per word if that's more",
+                            )
                     genre = gr.Dropdown(genre_names, value=genre_names[0], label="Genre")
                     background = gr.Textbox(
                         workspace.genres[genre_names[0]].background or "",
@@ -238,26 +256,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             info=f"{DEFAULT_CHOICE} = the writer model",
                         )
                     with gr.Accordion("Advanced", open=False):
-                        words_per_chapter = gr.Number(
-                            gen.words_per_chapter,
-                            precision=0,
-                            minimum=50,
-                            label="Words per chapter",
-                            info="A target written into the prompts as a hint to the model, "
-                            "not enforced",
-                        )
                         temperature = gr.Slider(
                             0, 2, value=gen.temperature, step=0.05, label="Temperature"
                         )
                         min_p = gr.Slider(0, 1, value=gen.min_p, step=0.01, label="min_p")
-                        max_tokens = gr.Number(
-                            gen.max_tokens,
-                            precision=0,
-                            minimum=256,
-                            label="Max tokens per response",
-                            info="Empty: no limit but the model's. At least; chapters get "
-                            f"{TOKENS_PER_WORD} per word if that's more",
-                        )
                     mode = gr.Radio(
                         MODE_CHOICES,
                         value="one-shot",
@@ -586,7 +588,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "words_per_chapter": int(words or gen.words_per_chapter),
                         "temperature": temp,
                         "min_p": minp,
-                        "max_tokens": None if tokens is None else int(tokens),
+                        # the browser sends an empty box as 0
+                        "max_tokens": int(tokens) if tokens else None,
                     }
                 )
             except ValidationError as e:
