@@ -2,6 +2,7 @@
 
 import dataclasses
 import sqlite3
+from datetime import datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -377,7 +378,8 @@ def test_copy_run_copies_everything_and_stands_alone(repo: Repository, workspace
     assert copy is not None
     assert (copy.copied_from, original.copied_from) == ("run1", None)
     assert copy.created_at > original.created_at
-    unchanged = {"id", "created_at", "updated_at", "copied_from"}
+    assert copy.written_at == original.created_at  # the story's, from when it was first started
+    unchanged = {"id", "created_at", "updated_at", "copied_from", "written_at"}
     fields = [f.name for f in dataclasses.fields(copy) if f.name not in unchanged]
     assert [getattr(copy, f) for f in fields] == [getattr(original, f) for f in fields]
     assert repo.get_steps("run2") == repo.get_steps("run1")
@@ -585,7 +587,9 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
         # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN written_at")
         conn.execute("ALTER TABLE runs DROP COLUMN published_at")
         conn.execute("ALTER TABLE runs DROP COLUMN copied_from")
         conn.execute("ALTER TABLE runs DROP COLUMN previous_story_json")
@@ -636,6 +640,11 @@ class TestPublished:
         later = repo.get_run("run1")
         assert later is not None and later.edited_at == written.edited_at  # no new text
 
+        repo.fill_version("run1", 1, 2, output="More plan.")  # when the revision came
+        revised = repo.get_run("run1")
+        assert revised is not None and revised.edited_at is not None
+        assert revised.edited_at > written.edited_at
+
     def test_copies_and_forks_start_unpublished(self, repo: Repository, workspace: Workspace):
         create_run(repo, workspace)
         finish_run(repo)
@@ -671,6 +680,8 @@ class TestPublished:
             )
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE runs DROP COLUMN published_at")
             conn.execute(
                 "UPDATE runs SET previous_story_json = json_remove(previous_story_json, '$.run_id')"
@@ -685,3 +696,33 @@ class TestPublished:
         assert sequel.previous_story.run_id == "first"
         assert orphan.previous_story.run_id is None
         assert sequel.published_at is None
+
+    def test_migration_dates_copies_by_their_original_and_versions_by_their_text(
+        self, repo: Repository, workspace: Workspace
+    ):
+        create_run(repo, workspace)
+        repo.add_version("run1", 1, source="writer", model_id="m", output="Plan.")
+        repo.add_feedback("run1", 1, model_id="m", feedback="More.", prompt="More.")
+        repo.copy_run("run1", "copy")
+        repo.copy_run("copy", "copy2")
+        repo.copy_run("run1", "orphan")
+        repo.delete_run("run1")
+        repo.copy_run("copy2", "copy3")  # its original kept: the earliest still here
+        # back to how a version 12 database stored them
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
+            conn.execute("PRAGMA user_version = 12")
+            created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
+
+        migrated = Repository(repo.path)
+        written = {r.id: r.written_at for r in migrated.list_runs()}
+        assert written["copy"] is None and written["orphan"] is None  # their original's gone
+        assert written["copy2"] == written["copy3"] == datetime.fromisoformat(created["copy"])
+        copy = migrated.get_run("copy")
+        assert copy is not None and copy.edited_at is not None  # its writer's version
+        with sqlite3.connect(repo.path) as conn:
+            pending = conn.execute(
+                "SELECT text_at FROM step_versions WHERE run_id = 'copy' AND source = 'feedback'"
+            ).fetchone()
+        assert pending == (None,)
