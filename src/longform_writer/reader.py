@@ -38,10 +38,10 @@ _REWORKED = {
 def page_html(repo: Repository, location: str | None) -> str:
     """The page at `location`; the index for anything that isn't a published story's."""
     kind, _, rest = (location or "").partition("/")
-    if kind != "story" or not rest:
-        return _index(published(repo.list_runs()))
-    run_id, _, chapter = rest.partition("/")
     runs = repo.list_runs()
+    if kind != "story" or not rest:
+        return _index(runs)
+    run_id, _, chapter = rest.partition("/")
     run = next((r for r in runs if r.id == run_id and r.published_at), None)
     if run is None:
         return _missing(location or "", "This story isn't in the Library any more.")
@@ -89,6 +89,16 @@ def prequel(run: RunRecord, runs: Sequence[RunRecord]) -> RunRecord | None:
     return next((r for r in published(runs) if previous in _lineage(r, by_id)), None)
 
 
+def written(run: RunRecord) -> datetime:
+    """When the story was first started (a copy's, when its original was)."""
+    return run.written_at or run.created_at
+
+
+def updated(run: RunRecord) -> datetime:
+    """When the story's text last changed."""
+    return run.edited_at or run.finished_at or run.created_at
+
+
 def _lineage(run: RunRecord, by_id: Mapping[str, RunRecord]) -> set[str]:
     """The run's id and those of the runs it was copied from, back to the first."""
     ids = {run.id}
@@ -100,7 +110,9 @@ def _lineage(run: RunRecord, by_id: Mapping[str, RunRecord]) -> set[str]:
     return ids
 
 
-def _index(shelf: Sequence[RunRecord]) -> str:
+def _index(runs: Sequence[RunRecord]) -> str:
+    """The published stories, the latest written first."""
+    shelf = sorted(published(runs), key=written, reverse=True)
     count = f"{len(shelf)} {'story' if len(shelf) == 1 else 'stories'}"
     head = f'<header class="reader-masthead"><h1>Library</h1><p>{count}</p></header>'
     if not shelf:
@@ -114,11 +126,13 @@ def _index(shelf: Sequence[RunRecord]) -> str:
 
 
 def _card(run: RunRecord) -> str:
-    date = run.published_at or run.created_at
+    started, changed = written(run), updated(run)
+    dates = f"Written {_time(started)}"
+    if _date(changed) != _date(started):
+        dates += f" · updated {_time(changed)}"
     teaser = f'<span class="reader-card-teaser">{_e(run.teaser)}</span>' if run.teaser else ""
     return (
-        f'<span class="reader-card-meta"><time datetime="{date.date().isoformat()}">'
-        f"{_date(date)}</time> · {_e(run.genre_name)}</span>"
+        f'<span class="reader-card-meta">{dates} · {_e(run.genre_name)}</span>'
         f'<span class="reader-card-title">{_e(story_title(run))}</span>{teaser}'
     )
 
@@ -196,8 +210,8 @@ def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
     body = (
         _nav(_link(LIBRARY, "← Library"), _link(cover, title))
         + '<article class="reader-chapter">'
-        + f'<p class="reader-kicker">{_link(cover, title)}</p>'
-        + f'<h1 class="reader-title">{_e(record.step.label)}</h1>'
+        + f'<h1 class="reader-title">{_link(cover, title)}</h1>'
+        + f'<h2 class="reader-chapter-title">{_e(record.step.label)}</h2>'
         + _params(_chapter_params(run, record))
         + f'<div class="reader-prose">{_markdown(record.output or "")}</div>'
         + "</article>"
@@ -226,7 +240,8 @@ def _story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str
         ),
         ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
         ("Mode", run.mode),
-        ("Written", _date(run.created_at)),
+        ("Written", _date(written(run))),
+        ("Updated", _date(updated(run))),
     ]
     if run.published_at:
         params.append(("Published", _date(run.published_at)))
@@ -319,6 +334,10 @@ def _words(text: str | None) -> int:
 def _date(value: datetime) -> str:
     local = value.astimezone()
     return f"{local.day} {local:%B %Y}"
+
+
+def _time(value: datetime) -> str:
+    return f'<time datetime="{value.astimezone().date().isoformat()}">{_date(value)}</time>'
 
 
 def _e(text: str) -> str:

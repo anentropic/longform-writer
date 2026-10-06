@@ -92,6 +92,9 @@
 .reader-card-title { display: block; margin: 0.25rem 0; font-family: var(--reader-serif); font-size: var(--text-xl); font-weight: 700; line-height: 1.2; }
 .reader-card-teaser { display: block; color: var(--reader-subdued); }
 .reader-title { margin: 0.5rem 0 1rem; font-family: var(--reader-serif); font-size: var(--text-xxl); line-height: 1.15; }
+.reader-title a { text-decoration: none; }
+.reader-chapter .reader-title { margin-bottom: 0.25rem; }
+.reader-chapter-title { margin: 0 0 1rem; font-family: var(--reader-serif); font-size: var(--text-xl); line-height: 1.2; }
 .reader-teaser { margin: 0 0 1rem; font-family: var(--reader-serif); font-size: var(--text-lg); font-style: italic; line-height: 1.45; color: var(--reader-subdued); }
 .reader-series { margin: 0 0 1rem; }
 .reader-series a { text-decoration: underline; text-underline-offset: 0.2em; }
@@ -126,6 +129,7 @@
 .reader-sequels li, .reader-sequels .reader-toc-note { display: block; }
 .reader-prose { margin-top: 2rem; font-family: var(--reader-serif); font-size: calc(1.25 * var(--text-md)); line-height: 1.7; }
 .reader-prose p { margin: 0 0 1em; }
+.reader-prose hr { margin: 2em 0; opacity: 0.2; }
 .reader-pager {
   display: grid;
   grid-template-columns: 1fr auto 1fr;

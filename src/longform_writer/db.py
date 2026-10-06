@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS runs (
     planner_model TEXT NOT NULL DEFAULT '',
     previous_story_json TEXT,
     copied_from TEXT,
-    published_at TEXT
+    published_at TEXT,
+    written_at TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -101,6 +102,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     output_tokens INTEGER,
     cache_read_tokens INTEGER,
     created_at TEXT NOT NULL,
+    text_at TEXT,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -240,13 +242,32 @@ _MIGRATIONS = {
         )) WHERE previous_story_json IS NOT NULL
             AND json_type(previous_story_json, '$.run_id') IS NULL""",
     ],
+    13: [
+        # when a story was first started, for a copy: the earliest run it was copied from
+        # that's still kept
+        "ALTER TABLE runs ADD COLUMN written_at TEXT",
+        """WITH RECURSIVE chain(id, source) AS (
+            SELECT id, copied_from FROM runs WHERE copied_from IS NOT NULL
+            UNION
+            SELECT chain.id, r.copied_from FROM chain JOIN runs r ON r.id = chain.source
+                WHERE r.copied_from IS NOT NULL
+        )
+        UPDATE runs SET written_at = (
+            SELECT MIN(r.created_at) FROM chain JOIN runs r ON r.id = chain.source
+            WHERE chain.id = runs.id
+        ) WHERE copied_from IS NOT NULL""",
+        # when a version got its text: a revision's comes after its feedback was saved
+        "ALTER TABLE step_versions ADD COLUMN text_at TEXT",
+        "UPDATE step_versions SET text_at = created_at WHERE output IS NOT NULL",
+    ],
 }
 
 _RUN_SELECT = """
 SELECT runs.*,
     (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id AND steps.status = 'done')
         AS steps_done,
-    (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total
+    (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total,
+    (SELECT MAX(v.text_at) FROM step_versions v WHERE v.run_id = runs.id) AS edited_at
 FROM runs
 """
 
@@ -558,9 +579,9 @@ class Repository:
         with self._connect() as conn:
             conn.execute(
                 """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?
+                    cache_read_tokens = ?, text_at = ?
                 WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (output, *usage, run_id, step_index, version),
+                (output, *usage, now, run_id, step_index, version),
             )
             _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -892,9 +913,9 @@ def _insert_version(
 ) -> None:
     conn.execute(
         """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at)
+            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at, text_at)
         VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?)""",
+            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             run_id,
             step_index,
@@ -905,6 +926,7 @@ def _insert_version(
             output,
             json.dumps([asdict(edit) for edit in edits]),
             *usage,
+            now,
             now,
         ),
     )
@@ -922,7 +944,9 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
             (new_id, run_id),
         )
     conn.execute(
-        """UPDATE runs SET created_at = ?, updated_at = ?, copied_from = ?, published_at = NULL
+        # a copy is the same story: it keeps the date the story was first started
+        """UPDATE runs SET written_at = COALESCE(written_at, created_at), created_at = ?,
+            updated_at = ?, copied_from = ?, published_at = NULL
         WHERE id = ?""",
         (now, now, run_id, new_id),
     )
@@ -1029,6 +1053,8 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         previous_story=_previous_story_from_json(row["previous_story_json"]),
         copied_from=row["copied_from"],
         published_at=_parse_ts(row["published_at"]),
+        edited_at=_parse_ts(row["edited_at"]),
+        written_at=_parse_ts(row["written_at"]),
     )
 
 

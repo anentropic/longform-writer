@@ -1623,7 +1623,7 @@ class TestPublished:
         app = build_app(workspace, repo, jobs)
         refresh = handler(app, "refresh_library")
         chapter = refresh(page_html(repo, "story/run1/2"))
-        assert '<h1 class="reader-title">Chapter 2</h1>' in chapter
+        assert '<h2 class="reader-chapter-title">Chapter 2</h2>' in chapter
         # taken out of the Library meanwhile: says so, with the way back
         repo.set_published("run1", False)
         assert "isn't in the Library" in refresh(chapter)
