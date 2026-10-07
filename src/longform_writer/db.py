@@ -427,11 +427,7 @@ class Repository:
                 (new_id, step_index),
             )
             _keep_baseline(conn, new_id, step_index)
-            conn.execute(
-                """UPDATE steps SET status = 'review', rewrite = 0
-                WHERE run_id = ? AND step_index = ?""",
-                (new_id, step_index),
-            )
+            _review(conn, new_id, step_index, rewrite=False)
             # a Finalise still to be written again takes its title and summary with it
             redone = conn.execute(
                 "SELECT 1 FROM steps WHERE run_id = ? AND step_index > ? AND kind = 'title'",
@@ -439,9 +435,7 @@ class Repository:
             ).fetchone()
             conn.execute(
                 # started again: its first job sets started_at, as a new run's does
-                """UPDATE runs SET status = 'awaiting_review', mode = 'interactive',
-                    error = NULL, started_at = NULL, finished_at = NULL
-                WHERE id = ?""",
+                "UPDATE runs SET mode = 'interactive', started_at = NULL WHERE id = ?",
                 (new_id,),
             )
             if redone:
@@ -589,19 +583,17 @@ class Repository:
             _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
-    def reopen_step(self, run_id: str, step_index: int) -> None:
+    def review_step(self, run_id: str, step_index: int, *, rewrite: bool = False) -> None:
         """
-        Have a done step written again (with the history as it is now), keeping its versions.
+        Put a done step back in review, its text as it is, keeping the steps after it.
 
-        Its output stays until the new version is promoted.
+        The run waits for review (whatever its mode) until it's accepted, then carries on
+        from where it was. `rewrite` has it written again first (Redo Finalise). Its output
+        stays until a version is accepted.
         """
         with self._connect() as conn:
-            conn.execute(
-                """UPDATE steps SET status = 'pending', rewrite = 1
-                WHERE run_id = ? AND step_index = ?""",
-                (run_id, step_index),
-            )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
+            _keep_baseline(conn, run_id, step_index)
+            _review(conn, run_id, step_index, rewrite=rewrite)
 
     def regenerate_step(
         self,
@@ -995,6 +987,20 @@ def _set_step_model(
             AND version = (SELECT MAX(version) FROM step_versions
                 WHERE run_id = ? AND step_index = ?)""",
         (model_id, run_id, step_index, run_id, step_index),
+    )
+
+
+def _review(conn: sqlite3.Connection, run_id: str, step_index: int, *, rewrite: bool) -> None:
+    """Put a step in review, and its run waiting for it."""
+    conn.execute(
+        "UPDATE steps SET status = 'review', rewrite = ? WHERE run_id = ? AND step_index = ?",
+        (int(rewrite), run_id, step_index),
+    )
+    conn.execute(
+        """UPDATE runs SET status = 'awaiting_review', error = NULL, finished_at = NULL,
+            updated_at = ?
+        WHERE id = ?""",
+        (_ts(_now()), run_id),
     )
 
 
