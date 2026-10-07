@@ -41,7 +41,7 @@ class UISettings(_Strict):
 
 
 # OpenRouter's reasoning effort levels; none switches reasoning off where the model allows it
-type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
     "none",
     "minimal",
@@ -49,6 +49,7 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
     "medium",
     "high",
     "xhigh",
+    "max",
 )
 
 
