@@ -898,6 +898,22 @@ class TestInteractive:
         ]
         assert replies(messages) == ["[run/model] Revise it: Shorter.", FEEDBACK_ACK]
 
+    async def test_a_revision_not_yet_written_follows_a_new_model_for_its_step(
+        self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
+    ):
+        run_id = create_run(repo, workspace, mode="interactive")
+        await generate_run(run_id, repo, fake_llm)
+        feedback(repo, workspace, run_id, 1, "Darker.")  # e.g. its revision failed
+        brainstorm = repo.get_steps(run_id)[0]
+        settings = replace(brainstorm.step.settings, temperature=0.2)
+        repo.set_step_settings(run_id, [(1, "test/other", settings)])
+        await generate_run(run_id, repo, fake_llm)
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert [v.model_id for v in brainstorm.versions] == ["run/model", "test/other"]
+        assert brainstorm.versions[-1].output == "[test/other] Revise it: Darker."
+        assert fake_llm.calls[-1][0] == "test/other"
+
     async def test_feedback_after_your_own_edit_revises_your_text(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
     ):

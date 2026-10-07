@@ -981,10 +981,20 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
 def _set_step_model(
     conn: sqlite3.Connection, run_id: str, step_index: int, model_id: str, settings: StepSettings
 ) -> None:
+    """Give a step a model and settings, and any feedback still waiting for its revision."""
     conn.execute(
         """UPDATE steps SET model_id = ?, settings_json = ?
         WHERE run_id = ? AND step_index = ?""",
         (model_id, json.dumps(asdict(settings)), run_id, step_index),
+    )
+    # a revision is written on its feedback version's model (with the step's settings): one
+    # that failed is retried on the new one
+    conn.execute(
+        """UPDATE step_versions SET model_id = ?
+        WHERE run_id = ? AND step_index = ? AND output IS NULL
+            AND version = (SELECT MAX(version) FROM step_versions
+                WHERE run_id = ? AND step_index = ?)""",
+        (model_id, run_id, step_index, run_id, step_index),
     )
 
 
