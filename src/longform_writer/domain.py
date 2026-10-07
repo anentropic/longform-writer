@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 if TYPE_CHECKING:
     from datetime import datetime
 
-    from longform_writer.config import GenerationSettings
+    from longform_writer.config import GenerationSettings, ReasoningEffort
 
 type RunStatus = Literal[
     "pending", "running", "awaiting_review", "completed", "failed", "cancelled", "interrupted"
@@ -46,6 +46,8 @@ class StepSettings:
     extras: dict[str, Any] = field(default_factory=dict[str, Any])
     # a chapter's own word count, once regenerated with one (else the run's)
     words_per_chapter: int | None = None
+    # replaces the model's own reasoning setting (from `extras`), and stays on another model
+    reasoning: ReasoningEffort | None = None
 
 
 @dataclass(frozen=True)

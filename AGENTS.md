@@ -15,6 +15,10 @@ Private Python application (not a published library). Docs live in README.md onl
   `prompts/<name>.md` as the next user turn after all earlier turns. Steps and their rendered
   prompts are snapshotted per run at creation (`pipeline.plan_steps`), so config edits don't
   change existing runs; `pipeline.plan_completion` can only append trailing steps
+- Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
+  `StepSettings.reasoning` effort (from the run's `planner_reasoning`/`writer_reasoning`, the
+  editor's, or Step settings) replaces its level in `llm.make_model_settings` and survives a
+  model switch (`with_model`). Revise rounds use each model's own
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`

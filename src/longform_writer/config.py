@@ -40,6 +40,18 @@ class UISettings(_Strict):
     """A Gradio theme: a built-in name like `soft` or `ocean`, or a Hub theme `owner/name`."""
 
 
+# OpenRouter's reasoning effort levels; none switches reasoning off where the model allows it
+type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
+    "none",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
+
 class GenerationSettings(_Strict):
     """Run-wide generation defaults; the effective values are snapshotted on each run."""
 
@@ -49,6 +61,10 @@ class GenerationSettings(_Strict):
     min_p: float = Field(default=0.1, ge=0, le=1)
     max_tokens: int | None = Field(default=None, gt=0)
     """Per response, reasoning included; None leaves it to the model's own output limit."""
+    planner_reasoning: ReasoningEffort | None = None
+    """Reasoning effort for every step but the chapters; None: each model's own (`models`)."""
+    writer_reasoning: ReasoningEffort | None = None
+    """Reasoning effort for the chapters; None: each model's own (`models`)."""
     min_response_chars: int = Field(default=500, ge=0)
     content_retries: int = Field(default=5, ge=1)
     http_retries: int = Field(default=3, ge=0)

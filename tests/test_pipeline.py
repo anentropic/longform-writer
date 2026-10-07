@@ -176,6 +176,25 @@ class TestPlanSteps:
         assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
         assert brainstorm.settings.extras == {}
 
+    def test_run_reasoning_efforts_by_role(self, workspace: Workspace):
+        settings = workspace.config.generation.model_copy(
+            update={"planner_reasoning": "high", "writer_reasoning": "none"}
+        )
+        steps = plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="A prompt.",
+            planner_model="run/model",
+            writer_model="run/model",
+            settings=settings,
+        )
+        assert {(s.kind, s.settings.reasoning) for s in steps} == {
+            ("prompt", "high"),
+            ("chapter", "none"),
+        }
+        plan = steps[1]  # its own model's setting is kept, for steps without an effort
+        assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
+
     def test_custom_step_after_chapters(self, tmp_path: Path):
         config = MINIMAL_CONFIG + "  titles:\n    min_response_chars: 1\n"
         prompts = {**MINIMAL_PROMPTS, "titles": "Title the {n_chapters} chapters."}
