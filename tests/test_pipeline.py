@@ -30,6 +30,7 @@ from longform_writer.pipeline import (
     FEEDBACK_NOTE,
     StepFailedError,
     build_history,
+    changed_since_draft,
     clean_output,
     generate_run,
     parse_finalise,
@@ -1068,6 +1069,26 @@ class TestInteractive:
         await accept_current(repo, run_id, llm)
         run = repo.get_run(run_id)
         assert run is not None and (run.status, run.title) == ("completed", "The Last Witness")
+
+
+def test_changed_since_draft_counts_accepted_text(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    finish_run(repo)  # done with no versions, as before versions were kept
+    repo.edit_step("run1", 3, output="Chapter ONE.")
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Chapter 1"]
+
+    # a step in review's new versions count once it's accepted
+    repo.review_step("run1", 2)
+    repo.add_feedback("run1", 2, model_id="run/model", feedback="Darker.", prompt="Darker.")
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Chapter 1"]
+    repo.fill_version("run1", 2, 2, output="A darker plan.")
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Chapter 1"]
+    promote(repo, "run1", steps[1])
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Plan", "Chapter 1"]
 
 
 @pytest.mark.anyio

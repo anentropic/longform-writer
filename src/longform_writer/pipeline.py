@@ -649,15 +649,22 @@ def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list
     """
     The earlier steps (their labels) changed since `record` was last drafted by its writer.
 
-    The draft didn't see their new text, as its feedback revisions and a rewrite will.
+    The draft didn't see their new text, as its feedback revisions and a rewrite will. A step
+    with no writer version (from before versions) was drafted when it was done. An earlier
+    step's new versions count once it's accepted, not while it's in review.
     """
-    drafted = max((v.created_at for v in record.versions if v.source == "writer"), default=None)
+    drafted = max(
+        (v.created_at for v in record.versions if v.source == "writer"),
+        default=record.finished_at,
+    )
     if drafted is None:
         return []
     return [
         r.step.label
         for r in steps
-        if r.step.index < record.step.index and any(v.created_at > drafted for v in r.versions)
+        if r.step.index < record.step.index
+        and r.status == "done"
+        and any(v.created_at > drafted for v in r.versions)
     ]
 
 
