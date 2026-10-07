@@ -13,7 +13,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
-from longform_writer.config import GenerationSettings
+from longform_writer.config import REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
 from longform_writer.export import (
     delete_exports,
@@ -27,6 +27,7 @@ from longform_writer.export import (
     write_exports,
 )
 from longform_writer.genres import Genre
+from longform_writer.llm import reasoning_label
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
@@ -63,7 +64,7 @@ from longform_writer.revise import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
-    from longform_writer.config import PipelineStep, Workspace
+    from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditStatus,
@@ -80,6 +81,12 @@ if TYPE_CHECKING:
 
 DEFAULT_CHOICE = "(default)"
 SAME_MODEL = "(same model)"
+# reasoning dropdowns: the effort levels, after DEFAULT_CHOICE (each model's own, config.yaml's)
+REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
+REASONING_INFO = (
+    f"{DEFAULT_CHOICE} = the model's own (config.yaml). none: off, where the model allows it. "
+    "Reasoning tokens count towards max tokens"
+)
 REFRESH_SECONDS = 3
 
 RUN_HEADERS = ["", "", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
@@ -194,6 +201,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 info="The chapters",
                             )
                         with gr.Row():
+                            planner_reasoning = gr.Dropdown(
+                                REASONING_CHOICES,
+                                value=gen.planner_reasoning or DEFAULT_CHOICE,
+                                label="Planner reasoning",
+                                info=REASONING_INFO,
+                            )
+                            writer_reasoning = gr.Dropdown(
+                                REASONING_CHOICES,
+                                value=gen.writer_reasoning or DEFAULT_CHOICE,
+                                label="Writer reasoning",
+                                info=REASONING_INFO,
+                            )
+                        with gr.Row():
                             words_per_chapter = gr.Number(
                                 gen.words_per_chapter,
                                 precision=0,
@@ -264,6 +284,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             allow_custom_value=True,
                             label="Editor model",
                             info=f"{DEFAULT_CHOICE} = the writer model",
+                        )
+                        editor_reasoning = gr.Dropdown(
+                            REASONING_CHOICES,
+                            value=DEFAULT_CHOICE,
+                            label="Editor reasoning",
+                            info=REASONING_INFO,
                         )
                     with gr.Accordion("Advanced", open=False):
                         temperature = gr.Slider(
@@ -385,6 +411,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 label="Max tokens per response",
                                 info="0: no limit. Empty with a new word count: "
                                 f"{TOKENS_PER_WORD} per word, at least the story's",
+                            )
+                            settings_reasoning = gr.Dropdown(
+                                REASONING_CHOICES,
+                                value=None,
+                                label="Reasoning",
+                                info=f"Empty: each step keeps its own. {REASONING_INFO}",
                             )
                         settings_btn = gr.Button("Save settings")
                     with gr.Accordion("Fork", open=False), gr.Row(equal_height=True):
@@ -596,6 +628,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_choice: str | None,
             previous: PreviousStory | None,
             writer_sees_all_value: bool,
+            planner_effort: str | None,
+            writer_effort: str | None,
+            editor_effort: str | None,
             *per_step: str | None,
         ) -> tuple[Any, str | None, str]:
             step_model_values = per_step[: len(step_models)]
@@ -617,6 +652,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "min_p": minp,
                         # the browser sends an empty box as 0
                         "max_tokens": int(tokens) if tokens else None,
+                        "planner_reasoning": _effort(planner_effort),
+                        "writer_reasoning": _effort(writer_effort),
                     }
                 )
             except ValidationError as e:
@@ -657,6 +694,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     settings=settings,
                     genre_guidance=guidance,
                     background=context or "",
+                    reasoning=_effort(editor_effort),
                 )
             run = repo.create_run(
                 NewRun(
@@ -894,6 +932,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_model,
             sequel_source,
             writer_sees_all,
+            planner_reasoning,
+            writer_reasoning,
+            editor_reasoning,
             *step_models,
             *guidance_boxes,
         ]
@@ -945,6 +986,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _editor_model_value(run, config.editor.model),
                 previous,
                 previous.writer_sees_all if previous else False,
+                s.planner_reasoning or DEFAULT_CHOICE,
+                s.writer_reasoning or DEFAULT_CHOICE,
+                (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
                 *_step_model_overrides(pipeline, run, steps),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
@@ -1087,19 +1131,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             temperature: float | None,
             min_p: float | None,
             max_tokens: float | None,
-        ) -> tuple[None, None, None, None, None, str]:
+            reasoning: str | None = None,
+        ) -> tuple[None, None, None, None, None, None, str]:
             """
             Save a model and settings for the chosen steps, for when they're next written.
 
-            Empty choices keep each step's own. Every step not written yet (`ALL_AHEAD`) also
-            sets the story's defaults, but for the word count, which is each chapter's own.
+            Empty choices keep each step's own; reasoning's DEFAULT_CHOICE goes back to each
+            model's own. Every step not written yet (`ALL_AHEAD`) also sets the story's
+            defaults, but for the word count, which is each chapter's own, and reasoning.
             Resets the choices.
             """
             chosen = (model_id or "").strip()
             values = (words, temperature, min_p, max_tokens)
             if not target:
                 raise gr.Error("Choose the steps")
-            if not chosen and all(v is None for v in values):
+            if not chosen and not reasoning and all(v is None for v in values):
                 raise gr.Error("Choose a model or a setting to change")
             with review_lock:
                 run = paused_run(run_id, "Changing settings")
@@ -1140,6 +1186,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             raise gr.Error(str(e)) from e
                     model = chosen or step.model_id
                     settings = with_model(step.settings, model) if chosen else step.settings
+                    if reasoning:
+                        settings = replace(settings, reasoning=_effort(reasoning))
                     models.append((step.index, model, replace(settings, **own)))
                 defaults = (
                     run.settings.model_copy(update={k: getattr(story, k) for k in common})
@@ -1149,7 +1197,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.set_step_settings(run.id, models, prompts=prompts, run_settings=defaults)
                 saved = describe_settings(run.id, target)
             gr.Info(f"Saved for {_settings_label(records)}")
-            return None, None, None, None, None, saved
+            return None, None, None, None, None, None, saved
 
         def describe_settings(run_id: str | None, target: str | None) -> str:
             """The chosen steps' models and settings now."""
@@ -1173,9 +1221,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
-        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, str]:
+        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, None, str]:
             """Forget the steps chosen, Regenerate's model and the settings for another run."""
-            return None, None, SAME_MODEL, None, None, None, None, None, ""
+            return None, None, SAME_MODEL, None, None, None, None, None, None, ""
 
         # --- Revise (finished stories, or paused for review) ---
 
@@ -1526,6 +1574,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             settings_temperature,
             settings_min_p,
             settings_max_tokens,
+            settings_reasoning,
         ]
         settings_btn.click(
             save_settings,
@@ -1969,6 +2018,15 @@ def _comment_box(number: int) -> Any:
     return edit
 
 
+def _effort(value: str | None) -> ReasoningEffort | None:
+    """A reasoning dropdown's effort; None for DEFAULT_CHOICE (each model's own) or empty."""
+    if value in (None, "", DEFAULT_CHOICE):
+        return None
+    if value not in REASONING_EFFORTS:
+        raise gr.Error(f"Unknown reasoning effort {value!r}")
+    return value  # narrowed by the check
+
+
 def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
     """The editor model dropdown value that reproduces a run's editor (or the default)."""
     if run.editor is None:
@@ -2146,7 +2204,8 @@ def _settings_note(run: RunRecord, records: Sequence[StepRecord], *, story: bool
         f"*{_settings_label(records)}* now: {values(lambda r: r.step.model_id)} · {words}"
         f"temperature {values(lambda r: r.step.settings.temperature)} · "
         f"min_p {values(lambda r: r.step.settings.min_p)} · "
-        f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))}"
+        f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))} · "
+        f"reasoning {values(lambda r: reasoning_label(r.step.settings))}"
     ) + (
         f". The story's: temperature {run.settings.temperature} · min_p {run.settings.min_p} · "
         f"max_tokens {_limit(run.settings.max_tokens)}"
@@ -2336,11 +2395,15 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         lines.append(f"**Error:** `{run.error}`")
     s = run.settings
     editor = f" · editor {run.editor.model_id}" if run.editor else ""
+    efforts = (s.planner_reasoning, s.writer_reasoning)
+    reasoning = (
+        " · reasoning " + " / ".join(e or DEFAULT_CHOICE for e in efforts) if any(efforts) else ""
+    )
     copied = f" · copy of `{run.copied_from[:8]}`" if run.copied_from else ""
     lines.append(
         f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
         f"temperature {s.temperature} · min_p {s.min_p} · "
-        f"max_tokens {_limit(s.max_tokens)}{editor} · "
+        f"max_tokens {_limit(s.max_tokens)}{reasoning}{editor} · "
         f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`{copied}"
         "</small>"
     )
