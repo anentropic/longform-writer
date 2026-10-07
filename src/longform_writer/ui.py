@@ -332,62 +332,61 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             send_btn = gr.Button("Send feedback", variant="primary")
                             accept_btn = gr.Button("Accept & continue")
                             accept_finish_btn = gr.Button("Accept & finish one-shot")
-                        with gr.Group():
-                            with gr.Row(equal_height=True):
-                                regenerate_model = gr.Dropdown(
-                                    [SAME_MODEL, *model_choices],
-                                    value=SAME_MODEL,
-                                    allow_custom_value=True,
-                                    label="Regenerate with",
-                                    info="Writes the step again from scratch; a model chosen here "
-                                    "also takes any feedback after",
-                                    scale=3,
-                                )
-                                regenerate_btn = gr.Button("Regenerate", scale=1)
-                            with gr.Accordion("Regenerate settings", open=False):
-                                regenerate_note = gr.Markdown()
-                                with gr.Row():
-                                    regenerate_words = gr.Number(
-                                        None,
-                                        precision=0,
-                                        minimum=50,
-                                        label="Words (chapters)",
-                                        info="A target written into the chapter's prompt as a hint "
-                                        "to the model, not enforced",
-                                    )
-                                    regenerate_temperature = gr.Number(
-                                        None, minimum=0, maximum=2, step=0.05, label="Temperature"
-                                    )
-                                    regenerate_min_p = gr.Number(
-                                        None, minimum=0, maximum=1, step=0.01, label="min_p"
-                                    )
-                                    regenerate_max_tokens = gr.Number(
-                                        None,
-                                        precision=0,
-                                        minimum=0,
-                                        label="Max tokens per response",
-                                        info="0: no limit. Empty with a new word count: "
-                                        f"{TOKENS_PER_WORD} per word, at least the story's",
-                                    )
-                        with (
-                            gr.Accordion("Models for the steps ahead", open=False),
-                            gr.Row(equal_height=True),
-                        ):
-                            ahead_step = gr.Dropdown(
+                        with gr.Row(equal_height=True):
+                            regenerate_model = gr.Dropdown(
+                                [SAME_MODEL, *model_choices],
+                                value=SAME_MODEL,
+                                allow_custom_value=True,
+                                label="Regenerate with",
+                                info="Writes the step again from scratch, with its settings (see "
+                                "Step settings); a model chosen here also takes any feedback after",
+                                scale=3,
+                            )
+                            regenerate_btn = gr.Button("Regenerate", scale=1)
+                    # settings saved for when steps are next written: nothing is written now
+                    with gr.Accordion("Step settings", open=False, visible=False) as settings_panel:
+                        with gr.Row(equal_height=True):
+                            settings_steps = gr.Dropdown(
                                 [],
                                 value=None,
                                 label="Steps",
-                                info="Every step of this kind not written yet",
+                                info="Saved for when they're written; the step in review's are "
+                                "for its feedback and Regenerate",
                                 scale=2,
                             )
-                            ahead_model = gr.Dropdown(
+                            settings_model = gr.Dropdown(
                                 model_choices,
                                 value=None,
                                 allow_custom_value=True,
                                 label="Model",
+                                info="Empty: each step keeps its own",
                                 scale=2,
                             )
-                            ahead_btn = gr.Button("Set model", scale=1)
+                        settings_note = gr.Markdown()
+                        with gr.Row():
+                            settings_words = gr.Number(
+                                None,
+                                precision=0,
+                                minimum=50,
+                                label="Words (chapters)",
+                                info="A target written into each chapter's prompt as a hint to "
+                                "the model, not enforced",
+                            )
+                            settings_temperature = gr.Number(
+                                None, minimum=0, maximum=2, step=0.05, label="Temperature"
+                            )
+                            settings_min_p = gr.Number(
+                                None, minimum=0, maximum=1, step=0.01, label="min_p"
+                            )
+                            settings_max_tokens = gr.Number(
+                                None,
+                                precision=0,
+                                minimum=0,
+                                label="Max tokens per response",
+                                info="0: no limit. Empty with a new word count: "
+                                f"{TOKENS_PER_WORD} per word, at least the story's",
+                            )
+                        settings_btn = gr.Button("Save settings")
                     with gr.Accordion("Fork", open=False), gr.Row(equal_height=True):
                         fork_step = gr.Dropdown(
                             [],
@@ -728,6 +727,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             review = next((r for r in steps if r.status == "review"), None)
             # not while Revise chat edits (which may change the plan) are being made or decided
             round_open = any(r.status in ("working", "ready") for r in rounds)
+            settings_choices = _settings_choices(steps)
             can_review = (
                 waiting
                 and review is not None
@@ -754,9 +754,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
-                _regenerate_note(run, review) if review else "",
-                gr.update(choices=_ahead_choices(steps)),
-                gr.Button(interactive=can_review),
+                gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
+                gr.update(choices=settings_choices),
+                gr.Button(interactive=not active),
                 gr.update(choices=_fork_choices(steps)),
                 gr.Button(interactive=not active),
                 revisions_markdown(steps),
@@ -793,9 +793,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept_btn,
             accept_finish_btn,
             regenerate_btn,
-            regenerate_note,
-            ahead_step,
-            ahead_btn,
+            settings_panel,
+            settings_steps,
+            settings_btn,
             fork_step,
             fork_btn,
             revisions_view,
@@ -1055,56 +1055,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
 
-        def regenerate(
-            run_id: str | None,
-            model_id: str | None,
-            words: float | None,
-            temperature: float | None,
-            min_p: float | None,
-            max_tokens: float | None,
-        ) -> tuple[str, None, None, None, None]:
-            """
-            Write the step in review again, on the chosen model and settings.
-
-            An empty setting keeps the step's own. Resets the choices.
-            """
+        def regenerate(run_id: str | None, model_id: str | None) -> str:
+            """Write the step in review again, on the chosen model; resets the choice."""
             with review_lock:
                 run, record = step_in_review(run_id)
                 step = record.step
                 chosen = (model_id or "").strip()
                 chosen = step.model_id if chosen in ("", SAME_MODEL) else chosen
-                if words is not None and step.kind != "chapter":
-                    raise gr.Error("The word count is for chapters")
-                if max_tokens is None and words is not None:
-                    # enough for the new length, unless set
-                    max_tokens = chapter_max_tokens(run, int(words))
-                overrides = {
-                    "temperature": temperature,
-                    "min_p": min_p,
-                    "max_tokens": None if max_tokens is None else int(max_tokens),
-                    "words_per_chapter": None if words is None else int(words),
-                }
-                overrides: dict[str, float | None] = {
-                    k: v for k, v in overrides.items() if v is not None
-                }
-                if max_tokens == 0:  # no limit
-                    overrides["max_tokens"] = None
-                try:  # checked as a run's settings would be
-                    GenerationSettings.model_validate({**run.settings.model_dump(), **overrides})
-                except ValidationError as e:
-                    raise gr.Error(f"Invalid settings: {e}") from e
-                settings = replace(with_model(step.settings, chosen), **overrides)
-                prompt = None
-                if words is not None:
-                    try:
-                        prompt = reword_prompt(workspace, run, step, int(words))
-                    except StepFailedError as e:
-                        raise gr.Error(str(e)) from e
                 repo.regenerate_step(
-                    run.id, step.index, model_id=chosen, settings=settings, prompt=prompt
+                    run.id, step.index, model_id=chosen, settings=with_model(step.settings, chosen)
                 )
                 jobs.submit(run.id)
-            return SAME_MODEL, None, None, None, None
+            return SAME_MODEL
 
         def with_model(settings: StepSettings, model_id: str) -> StepSettings:
             """A step's settings on another model: its own (e.g. reasoning) come with it."""
@@ -1117,25 +1079,85 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error(f"{action} is available once nothing is running for this run")
             return run
 
-        def set_ahead_model(run_id: str | None, name: str | None, model_id: str | None) -> None:
-            """Have the chosen kind of step use the chosen model, wherever not written yet."""
+        def save_settings(
+            run_id: str | None,
+            target: str | None,
+            model_id: str | None,
+            words: float | None,
+            temperature: float | None,
+            min_p: float | None,
+            max_tokens: float | None,
+        ) -> tuple[None, None, None, None, None, str]:
+            """
+            Save a model and settings for the chosen steps, for when they're next written.
+
+            Empty choices keep each step's own. Every step not written yet (`ALL_AHEAD`) also
+            sets the story's defaults, but for the word count, which is each chapter's own.
+            Resets the choices.
+            """
             chosen = (model_id or "").strip()
-            if not name or not chosen:
-                raise gr.Error("Choose the steps and a model")
+            values = (words, temperature, min_p, max_tokens)
+            if not target:
+                raise gr.Error("Choose the steps")
+            if not chosen and all(v is None for v in values):
+                raise gr.Error("Choose a model or a setting to change")
             with review_lock:
-                run = paused_run(run_id, "Changing models")
-                ahead = [
-                    r
-                    for r in repo.get_steps(run.id)
-                    if r.status == "pending" and r.step.name == name
-                ]
-                if not ahead:
+                run = paused_run(run_id, "Changing settings")
+                records = _settings_targets(repo.get_steps(run.id), target)
+                if not records:
                     raise gr.Error("Those steps have all been written")
-                repo.set_step_models(
-                    run.id,
-                    [(r.step.index, chosen, with_model(r.step.settings, chosen)) for r in ahead],
+                if words is not None and not any(r.step.kind == "chapter" for r in records):
+                    raise gr.Error("The word count is for chapters")
+                common: dict[str, float | int | None] = {
+                    k: v
+                    for k, v in (("temperature", temperature), ("min_p", min_p))
+                    if v is not None
+                }
+                if max_tokens is not None:
+                    common["max_tokens"] = int(max_tokens) or None  # 0: no limit
+                try:  # checked as a run's settings would be
+                    story = GenerationSettings.model_validate(
+                        {
+                            **run.settings.model_dump(),
+                            **common,
+                            **({} if words is None else {"words_per_chapter": int(words)}),
+                        }
+                    )
+                except ValidationError as e:
+                    raise gr.Error(f"Invalid settings: {e}") from e
+                models: list[tuple[int, str, StepSettings]] = []
+                prompts: dict[int, str] = {}
+                for record in records:
+                    step = record.step
+                    own = dict(common)
+                    if words is not None and step.kind == "chapter":
+                        own["words_per_chapter"] = int(words)
+                        if max_tokens is None:  # enough for the new length
+                            own["max_tokens"] = chapter_max_tokens(run, int(words))
+                        try:
+                            prompts[step.index] = reword_prompt(workspace, run, step, int(words))
+                        except StepFailedError as e:
+                            raise gr.Error(str(e)) from e
+                    model = chosen or step.model_id
+                    settings = with_model(step.settings, model) if chosen else step.settings
+                    models.append((step.index, model, replace(settings, **own)))
+                defaults = (
+                    run.settings.model_copy(update={k: getattr(story, k) for k in common})
+                    if target == ALL_AHEAD
+                    else None
                 )
-            gr.Info(f"{_ahead_label(ahead)} will be written by {chosen}")
+                repo.set_step_settings(run.id, models, prompts=prompts, run_settings=defaults)
+                saved = describe_settings(run.id, target)
+            gr.Info(f"Saved for {_settings_label(records)}")
+            return None, None, None, None, None, saved
+
+        def describe_settings(run_id: str | None, target: str | None) -> str:
+            """The chosen steps' models and settings now."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None or not target:
+                return ""
+            steps = _settings_targets(repo.get_steps(run.id), target)
+            return _settings_note(run, steps, story=target == ALL_AHEAD)
 
         def fork(run_id: str | None, index: int | None) -> str:
             """Copy the run to continue interactively from the chosen step; selects the copy."""
@@ -1151,9 +1173,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
-        def clear_choices() -> tuple[None, None, str, None, None, None, None]:
-            """Forget the chosen steps and Regenerate's choices when another run is selected."""
-            return None, None, SAME_MODEL, None, None, None, None
+        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, str]:
+            """Forget the steps chosen, Regenerate's model and the settings for another run."""
+            return None, None, SAME_MODEL, None, None, None, None, None, ""
 
         # --- Revise (finished stories, or paused for review) ---
 
@@ -1495,26 +1517,30 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             button.click(accept_fn, inputs=selected_run).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             )
-        regenerate_overrides: list[Any] = [
-            regenerate_words,
-            regenerate_temperature,
-            regenerate_min_p,
-            regenerate_max_tokens,
-        ]
         regenerate_btn.click(
-            regenerate,
-            inputs=[selected_run, regenerate_model, *regenerate_overrides],
-            outputs=[regenerate_model, *regenerate_overrides],
+            regenerate, inputs=[selected_run, regenerate_model], outputs=regenerate_model
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
-        ahead_btn.click(set_ahead_model, inputs=[selected_run, ahead_step, ahead_model]).success(
-            force_render, inputs=render_inputs, outputs=view_outputs
+        settings_values: list[Any] = [
+            settings_model,
+            settings_words,
+            settings_temperature,
+            settings_min_p,
+            settings_max_tokens,
+        ]
+        settings_btn.click(
+            save_settings,
+            inputs=[selected_run, settings_steps, *settings_values],
+            outputs=[*settings_values, settings_note],
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        settings_steps.change(
+            describe_settings, inputs=[selected_run, settings_steps], outputs=settings_note
         )
         fork_btn.click(fork, inputs=[selected_run, fork_step], outputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         selected_run.change(
             clear_choices,
-            outputs=[ahead_step, fork_step, regenerate_model, *regenerate_overrides],
+            outputs=[settings_steps, fork_step, regenerate_model, *settings_values, settings_note],
         )
         revise_send.click(
             send_revision,
@@ -2033,21 +2059,6 @@ def _outcome_summary(outcome: dict[int, EditStatus]) -> str:
     return ", ".join(f"{n} {label}" for n, label in counts if n)
 
 
-def _regenerate_note(run: RunRecord, record: StepRecord) -> str:
-    """The step's settings now, which the Regenerate settings left empty keep."""
-    s = record.step.settings
-    words = (
-        f"~{s.words_per_chapter or run.settings.words_per_chapter} words · "
-        if record.step.kind == "chapter"
-        else ""
-    )
-    return (
-        f"*{record.step.label}* now: {words}temperature {s.temperature} · min_p {s.min_p} · "
-        f"max_tokens {_limit(s.max_tokens)}. Leave a box empty to keep its setting; what you "
-        "set stays with the step, for feedback after too."
-    )
-
-
 def _limit(max_tokens: int | None) -> str:
     return "unlimited" if max_tokens is None else str(max_tokens)
 
@@ -2079,27 +2090,89 @@ def _editable_text(record: StepRecord) -> str | None:
     return record.output if record.status == "done" else None
 
 
-def _ahead_choices(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
-    """
-    Kinds of step (by pipeline step name) not all written yet, e.g. 'Chapters 4–8 · model'.
+# Step settings' choice of every step not written yet; others are a step name, or REVIEWING
+ALL_AHEAD = "*ahead"
+REVIEWING = "*review"
 
-    Each lists the steps of that kind still to be written, and their model(s).
+
+def _settings_choices(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
     """
+    What Step settings can change, e.g. 'Chapters 4–8 · model'.
+
+    Every step not written yet (and the story's defaults), the step in review, then each
+    kind of step (by pipeline step name) not all written yet, with their model(s).
+    """
+    choices: list[tuple[str, str]] = []
+    if any(r.status == "pending" for r in steps):
+        choices.append(("Every step not written yet, and the story's defaults", ALL_AHEAD))
+    if review := next((r for r in steps if r.status == "review"), None):
+        choices.append((f"{review.step.label} (in review) · {review.step.model_id}", REVIEWING))
     ahead: dict[str, list[StepRecord]] = {}
     for record in steps:
         if record.status == "pending":
             ahead.setdefault(record.step.name, []).append(record)
-    return [
-        (f"{_ahead_label(records)} · {', '.join(models_used(records))}", name)
+    choices.extend(
+        (f"{_settings_label(records)} · {', '.join(models_used(records))}", name)
         for name, records in ahead.items()
-    ]
+    )
+    return choices
 
 
-def _ahead_label(records: Sequence[StepRecord]) -> str:
-    first, last = records[0].step, records[-1].step
-    if first.kind == "chapter" and len(records) > 1:
-        return f"Chapters {first.chapter_number}–{last.chapter_number}"
-    return first.label
+def _settings_targets(steps: Sequence[StepRecord], target: str) -> list[StepRecord]:
+    """The steps a Step settings choice (from `_settings_choices`) changes."""
+    if target == REVIEWING:
+        return [r for r in steps if r.status == "review"]
+    ahead = [r for r in steps if r.status == "pending"]
+    return ahead if target == ALL_AHEAD else [r for r in ahead if r.step.name == target]
+
+
+def _settings_note(run: RunRecord, records: Sequence[StepRecord], *, story: bool = False) -> str:
+    """The steps' models and settings now (several where they differ), and the story's."""
+    if not records:
+        return "*Those steps have all been written.*"
+
+    def values(get: Callable[[StepRecord], object]) -> str:
+        found = list(dict.fromkeys(str(get(r)) for r in records))
+        return found[0] if len(found) == 1 else " / ".join(found)
+
+    chapters = [r for r in records if r.step.kind == "chapter"]
+    words = (
+        f"~{values(lambda r: r.step.settings.words_per_chapter or run.settings.words_per_chapter)}"
+        " words · "
+        if chapters and len(chapters) == len(records)
+        else ""
+    )
+    return (
+        f"*{_settings_label(records)}* now: {values(lambda r: r.step.model_id)} · {words}"
+        f"temperature {values(lambda r: r.step.settings.temperature)} · "
+        f"min_p {values(lambda r: r.step.settings.min_p)} · "
+        f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))}"
+    ) + (
+        f". The story's: temperature {run.settings.temperature} · min_p {run.settings.min_p} · "
+        f"max_tokens {_limit(run.settings.max_tokens)}"
+        if story
+        else ""
+    )
+
+
+def _settings_label(records: Sequence[StepRecord]) -> str:
+    """E.g. 'Chapters 4–8', or 'Plan, Chapters 1–8, Finalise': in the story's order."""
+    parts: list[str | list[int]] = []  # labels, and runs of chapter numbers
+    for record in records:
+        number = record.step.chapter_number
+        if record.step.kind != "chapter" or number is None:
+            parts.append(record.step.label)
+        elif parts and isinstance(last := parts[-1], list) and last[-1] + 1 == number:
+            last.append(number)
+        else:
+            parts.append([number])
+    return ", ".join(p if isinstance(p, str) else _chapters_label(p) for p in parts)
+
+
+def _chapters_label(numbers: Sequence[int]) -> str:
+    if len(numbers) == 1:
+        return f"Chapter {numbers[0]}"
+    return f"Chapters {numbers[0]}–{numbers[-1]}"
 
 
 def _fork_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
