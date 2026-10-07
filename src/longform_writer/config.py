@@ -146,6 +146,9 @@ class AppConfig(_Strict):
     server: ServerSettings = ServerSettings()
     ui: UISettings = UISettings()
     models: dict[str, dict[str, Any]] = Field(min_length=1)
+    """Each model's settings, sent with its requests (but its `efforts`: `model_efforts`)."""
+    model_efforts: dict[str, tuple[ReasoningEffort, ...]] = {}
+    """The reasoning efforts a model takes, from its `efforts` in `models`; unlisted: any."""
     planner_model: str
     """Default model for every step except the chapters (planning, Finalise)."""
     writer_model: str
@@ -163,6 +166,29 @@ class AppConfig(_Strict):
                 "chapters) and `writer_model` (the chapters); replace it with both"
             )
         return cast("object", data)  # (isinstance narrowed it to a partly unknown dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _efforts_from_models(cls, data: object) -> object:
+        # a model's `efforts` are the app's, not a setting to send to OpenRouter
+        if not isinstance(data, dict):
+            return data
+        raw = cast("dict[str, object]", data)
+        if "model_efforts" in raw:
+            raise ValueError("list the reasoning efforts a model takes under it in `models`")
+        models = raw.get("models")
+        if not isinstance(models, dict):
+            return raw
+        settings: dict[str, object] = {}
+        efforts: dict[str, object] = {}
+        for model_id, value in cast("dict[str, object]", models).items():
+            if isinstance(value, dict) and "efforts" in value:
+                own = dict(cast("dict[str, object]", value))
+                efforts[model_id] = own.pop("efforts")
+                settings[model_id] = own
+            else:
+                settings[model_id] = value
+        return {**raw, "models": settings, "model_efforts": efforts}
 
     @field_validator("models", "pipeline", mode="before")
     @classmethod
@@ -199,6 +225,13 @@ class AppConfig(_Strict):
     @property
     def steps(self) -> list[PipelineStep]:
         return [PipelineStep(name, step) for name, step in self.pipeline.items()]
+
+    def effort_problem(self, model_id: str, effort: ReasoningEffort | None) -> str | None:
+        """Why `model_id` can't be given reasoning `effort`, if its `efforts` don't list it."""
+        accepted = self.model_efforts.get(model_id)
+        if effort is None or accepted is None or effort in accepted:
+            return None
+        return f"{model_id} takes reasoning {', '.join(accepted)}, not {effort}"
 
     def resolve_paths(self, base: Path) -> AppConfig:
         """Return a copy with relative paths resolved against `base` (the config file's dir)."""

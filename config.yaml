@@ -28,6 +28,14 @@ ui:
 # Writer / Editor reasoning, or Step settings), which replaces the one here, for any model.
 # Models with no entry here (e.g. typed into the UI) use OpenRouter's defaults.
 #
+# `efforts` lists the reasoning efforts a model takes (OpenRouter's supported_efforts for it,
+# and none where reasoning can be switched off); the app refuses others rather than let
+# OpenRouter quietly use the nearest one. It isn't sent to OpenRouter. No `efforts`: any.
+#
+# A model served by many providers routes to any of them, and each provider ignores the
+# parameters it doesn't support (e.g. min_p, or switching reasoning off).
+# openrouter_provider: {require_parameters: true} only uses providers that take them all.
+#
 # Every step replays the whole conversation so far, so prompt caching saves a lot of input
 # cost. Anthropic models need it switched on (openrouter_cache_messages: true for a 5 minute
 # cache, or '1h', which outlasts pauses for review in interactive runs but costs more to
@@ -40,46 +48,71 @@ ui:
 # by their providers, and may log prompts: fine for test runs, not for private writing.
 models:
   anthropic/claude-sonnet-5.5:
+    efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # reasoning is mandatory
     openrouter_cache_messages: true
   anthropic/claude-opus-5.5:
+    efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
   anthropic/claude-fable-5.1:
+    efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
   anthropic/claude-haiku-4.5:
-    openrouter_reasoning: {effort: low}   # mandatory
+    # optional, and set as a token budget: OpenRouter would make an effort a share of
+    # max_tokens, which most steps leave unset. Only none (off) replaces it
+    efforts: [none]
+    openrouter_reasoning: {max_tokens: 2048}
     openrouter_cache_messages: true
   openai/gpt-6-luna:                      # no 6.1 release of luna yet
-    openrouter_reasoning: {effort: low}   # mandatory
+    efforts: [none, low, medium, high, xhigh]
+    openrouter_reasoning: {effort: low}   # optional, on by default at medium
   openai/gpt-6.1-sol:
+    efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
   openai/gpt-6-astra:                     # no 6.1 release of astra yet
+    efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
   google/gemini-3.8-flash:
+    efforts: [low, medium, high]
     openrouter_reasoning: {effort: low}   # mandatory
   x-ai/grok-4.7:
+    efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
   meta/muse-spark-1.3:
+    efforts: [minimal, low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
   moonshotai/kimi-k3:
-    openrouter_reasoning: {enabled: false} # on by default, at max effort
+    # Moonshot's own API always reasons and other providers may switch it off, so turning
+    # it off depends on the provider; low is honoured everywhere (default max)
+    efforts: [low, high]
+    openrouter_reasoning: {effort: low}
+    openrouter_provider: {require_parameters: true}
   z-ai/glm-5.3:
+    efforts: [low, high]
     openrouter_reasoning: {effort: low}   # mandatory, default max
+    openrouter_provider: {require_parameters: true}
   z-ai/glm-5.3-flash:                     # cheap
+    efforts: [low, high]
     openrouter_reasoning: {effort: low}   # mandatory, default max
+    openrouter_provider: {require_parameters: true}
   deepseek/deepseek-v4-pro:
+    efforts: [none, high, xhigh]          # no low: OpenRouter would make it high
     openrouter_reasoning: {enabled: false}
+    openrouter_provider: {require_parameters: true}
   deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
-    openrouter_reasoning: {enabled: false}
+    efforts: [none, low, high]
+    openrouter_reasoning: {enabled: false} # on by default, at high effort
+    openrouter_provider: {require_parameters: true}
   mistralai/mistral-large-4-0:
+    efforts: [none, high]
     openrouter_reasoning: {enabled: false} # on by default, at high effort
   nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
+    efforts: [none, medium, high]
     openrouter_reasoning: {enabled: false}
   nvidia/nemotron-3-super-120b-a12b:free: # free; faster, sticks to small edits
-    openrouter_reasoning: {enabled: false}
-  qwen/qwen3.8-27b:free:                  # free; fast, lighter edits
+    efforts: [none, low, medium]
     openrouter_reasoning: {enabled: false}
 
 # Default models for new runs (each can be changed in the UI): the planner writes every step
