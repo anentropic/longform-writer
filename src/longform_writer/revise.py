@@ -607,18 +607,33 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
 
 
 def redo_request(edits: Sequence[RevisionEdit], labels: Mapping[int, str]) -> str:
-    """The chat request asking for edits again: each as proposed, with the author's comment."""
-    items = [
-        f"{i}. {labels.get(e.step_index, '?')}: {e.edit.reason}\n"
-        f"Passage:\n{e.edit.find}\n"
-        f"Proposed:\n{e.edit.replace or '(cut)'}\n"
-        f"My comment: {e.comment or '(none: try another way)'}"
-        for i, e in enumerate(edits, 1)
-    ]
+    """
+    The chat request asking for edits again, sent as the author's message.
+
+    Each edit gets a heading, then the author's comment (only if they wrote one: nothing is
+    put in their words), then its passage and replacement quoted, so each is clearly bounded.
+    """
+    items: list[str] = []
+    for i, e in enumerate(edits, 1):
+        parts = [f"### {i}. {labels.get(e.step_index, '?')}: {e.edit.reason}"]
+        if e.comment:
+            parts.append(f"My comment: {e.comment}")
+        parts += [
+            f"Passage:\n{_quoted(e.edit.find)}",
+            f"Proposed:\n{_quoted(e.edit.replace) if e.edit.replace else '(cut)'}",
+        ]
+        items.append("\n\n".join(parts))
     return (
-        "Please redo these proposed edits, following my comments. Propose a new edit in place "
-        "of each, against the text as it is now.\n\n" + "\n\n".join(items)
+        "Please redo these proposed edits. Each quotes the passage it changed and the "
+        "replacement proposed, with my comment where I have one; where I don't, try another "
+        "way. Propose a new edit in place of each, against the text as it is now.\n\n"
+        + "\n\n".join(items)
     )
+
+
+def _quoted(text: str) -> str:
+    """Text as a markdown quote, blank lines included, so it reads as one block."""
+    return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
 
 
 def apply_to_copy(
