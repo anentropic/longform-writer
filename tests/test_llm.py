@@ -1,5 +1,6 @@
 """Tests for the model wiring: settings sent to OpenRouter, request logging, the factory."""
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
@@ -157,6 +158,30 @@ async def test_a_failed_request_is_logged_and_raised(caplog: pytest.LogCaptureFi
     _request, failed = log_lines(caplog)
     assert failed.startswith("No reply from test/model after ")
     assert "s: ModelHTTPError: status_code: 503" in failed
+
+
+@pytest.mark.anyio
+async def test_a_cancelled_request_is_logged_and_still_cancelled(
+    caplog: pytest.LogCaptureFixture,
+):
+    started = asyncio.Event()
+
+    async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        started.set()
+        await asyncio.Event().wait()
+        raise AssertionError("unreachable")
+
+    model = LoggedModel(FunctionModel(hang, model_name="test/model"))
+    with caplog.at_level(logging.INFO, logger="longform_writer.llm"):
+        task = asyncio.create_task(Agent(output_type=str).run("Hello.", model=model))
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    _request, cancelled = log_lines(caplog)
+    assert cancelled.startswith("No reply from test/model after ")
+    assert cancelled.endswith("s: cancelled")
 
 
 def test_the_factory_shares_one_logged_model_per_id():

@@ -1,5 +1,6 @@
 """Pydantic AI wiring: the writer agent, OpenRouter models and per-step model settings."""
 
+import asyncio
 import logging
 import time
 from collections.abc import Callable, Sequence
@@ -65,13 +66,14 @@ class LoggedModel(WrapperModel):
         start = time.monotonic()
         try:
             response = await super().request(messages, model_settings, model_request_parameters)
-        except Exception as e:
+        except BaseException as e:  # cancelled (by Cancel) too: it's re-raised either way
             logger.info(
-                "No reply from %s after %.1fs: %s: %s",
+                "No reply from %s after %.1fs: %s",
                 name,
                 time.monotonic() - start,
-                type(e).__name__,
-                e,
+                "cancelled"
+                if isinstance(e, asyncio.CancelledError)
+                else f"{type(e).__name__}: {e}",
             )
             raise
         logger.info(
