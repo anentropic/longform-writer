@@ -64,12 +64,14 @@ models:
     openrouter_reasoning: {enabled: false} # on by default, at max effort
   z-ai/glm-5.3:
     openrouter_reasoning: {effort: low}   # mandatory, default max
-  z-ai/glm-5.3-flash:                     # cheap
+  z-ai/glm-5.3-flash:                     # cheap
     openrouter_reasoning: {effort: low}   # mandatory, default max
   deepseek/deepseek-v4-pro:
     openrouter_reasoning: {enabled: false}
   deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
     openrouter_reasoning: {enabled: false}
+  mistralai/mistral-large-4-0:
+    openrouter_reasoning: {enabled: false} # on by default, at high effort
   nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
     openrouter_reasoning: {enabled: false}
   nvidia/nemotron-3-super-120b-a12b:free: # free; faster, sticks to small edits
