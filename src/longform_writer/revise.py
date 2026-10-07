@@ -381,6 +381,7 @@ async def revise_story(
         model = model_factory(current.model_id)
         step_settings = _settings(workspace, run, current.model_id)
         settings = make_model_settings(step_settings)
+        logger.info("Run %s round %d: Revise chat on %s", run_id, round_number, current.model_id)
         with capture_run_messages() as messages:
             try:
                 result = await call_with_http_retries(
@@ -455,6 +456,13 @@ async def editor_pass(
 
         async def edit(record: StepRecord, chapter: str) -> None:
             message = editor_message(steps, record, chapter, editor)
+            logger.info(
+                "Run %s round %d: editor pass, %s on %s",
+                run_id,
+                round_number,
+                record.step.label,
+                editor.model_id,
+            )
             with capture_run_messages() as messages:
                 try:
                     result = await call_with_http_retries(

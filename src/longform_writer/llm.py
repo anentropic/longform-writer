@@ -1,15 +1,25 @@
 """Pydantic AI wiring: the writer agent, OpenRouter models and per-step model settings."""
 
-from collections.abc import Callable
+import asyncio
+import logging
+import time
+from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRequest
 from pydantic_ai.models import Model
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
+from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
 if TYPE_CHECKING:
+    from pydantic_ai import ModelMessage, ModelResponse
+    from pydantic_ai.models import ModelRequestParameters
+    from pydantic_ai.settings import ModelSettings
+
     from longform_writer.domain import StepSettings
+
+logger = logging.getLogger(__name__)
 
 type ModelFactory = Callable[[str], Model]
 
@@ -26,8 +36,67 @@ class OpenRouterModels:
 
     def __call__(self, model_id: str) -> Model:
         if model_id not in self._models:
-            self._models[model_id] = OpenRouterModel(model_id, provider=self._provider)
+            model = OpenRouterModel(model_id, provider=self._provider)
+            self._models[model_id] = LoggedModel(model)
         return self._models[model_id]
+
+
+class LoggedModel(WrapperModel):
+    """
+    A model that logs each request as it's sent, and its reply (or failure) when it's done.
+
+    Every request: an agent's own retries (e.g. an output validator's) included.
+    """
+
+    async def request(
+        self,
+        messages: list[ModelMessage],
+        model_settings: ModelSettings | None,
+        model_request_parameters: ModelRequestParameters,
+    ) -> ModelResponse:
+        name = self.model_name
+        max_tokens = (model_settings or {}).get("max_tokens")
+        logger.info(
+            "Request to %s: %d messages, ~%s chars, max_tokens %s",
+            name,
+            len(messages),
+            f"{_chars(messages):,}",
+            "none" if max_tokens is None else max_tokens,
+        )
+        start = time.monotonic()
+        try:
+            response = await super().request(messages, model_settings, model_request_parameters)
+        except BaseException as e:  # cancelled (by Cancel) too: it's re-raised either way
+            logger.info(
+                "No reply from %s after %.1fs: %s",
+                name,
+                time.monotonic() - start,
+                "cancelled"
+                if isinstance(e, asyncio.CancelledError)
+                else f"{type(e).__name__}: {e}",
+            )
+            raise
+        logger.info(
+            "Reply from %s in %.1fs: %s tokens in, %s out, finish %s",
+            name,
+            time.monotonic() - start,
+            f"{response.usage.input_tokens:,}",
+            f"{response.usage.output_tokens:,}",
+            response.finish_reason or "unknown",
+        )
+        return response
+
+
+def _chars(messages: Sequence[ModelMessage]) -> int:
+    """About how much text the messages carry, instructions included."""
+    total = 0
+    for message in messages:
+        if isinstance(message, ModelRequest) and message.instructions:
+            total += len(message.instructions)
+        for part in message.parts:
+            content: object = getattr(part, "content", "")
+            total += len(content) if isinstance(content, str) else len(str(content))
+    return total
 
 
 def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
