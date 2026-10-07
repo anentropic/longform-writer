@@ -1083,6 +1083,9 @@ class TestRework:
             chapter2 = repo.get_steps("run1")[3]
             assert chapter2.versions[-1].output == "[run/model] Revise it: Darker."
             assert chapter2.output == original[3].output  # until it's accepted
+            # nor are the steps after it flagged until then
+            rows = review_view(app)["steps"]["data"]
+            assert [row[3] for row in rows] == ["done"] * 3 + ["review", "done", "done"]
 
             handler(app, "accept_review")("run1")
             jobs.wait("run1", timeout=10)
