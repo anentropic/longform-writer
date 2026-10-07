@@ -17,11 +17,14 @@ from longform_writer.jobs import JobManager
 from longform_writer.pipeline import plan_steps
 from longform_writer.reader import page_html
 from longform_writer.ui import (
+    ALL_AHEAD,
+    REVIEWING,
     _apply_box,
     _comment_box,
     _fingerprint,
     _guidance_slots,
     _regenerate_box,
+    _settings_label,
     build_app,
     edit_diff_html,
     resolve_theme,
@@ -591,24 +594,23 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     values = handler(app, "force_render")(run_id)
     header, complete, *_rest = values[4:]
     panel, review_header, chat, send, accept, accept_finish, regenerate = values[9:16]
-    regenerate_note, ahead, ahead_btn, fork_step, fork_btn, revisions = values[16:22]
+    settings_panel, settings_steps, settings_btn, fork_step, fork_btn, revisions = values[16:22]
     return {
         "header": header,
         "complete": complete,
         "panel": panel,
         "review_header": review_header,
         "chat": chat,
-        "buttons": (send, accept, accept_finish, regenerate, ahead_btn),
-        "regenerate_note": regenerate_note,
-        "ahead": ahead["choices"],
+        "buttons": (send, accept, accept_finish, regenerate),
+        "settings": (settings_panel, settings_steps["choices"], settings_btn),
         "fork": (fork_step["choices"], fork_btn),
         "revisions": revisions,
         "steps": values[-1],
     }
 
 
-# Regenerate settings left empty: the step keeps its own
-KEEP = (None, None, None, None)
+# Step settings' model and settings, empty: each step keeps its own
+KEEP = (None, None, None, None, None)
 
 
 class TestReview:
@@ -723,7 +725,7 @@ class TestReview:
         jobs.wait("run1", timeout=10)
 
         model = next(iter(workspace.config.models))
-        assert handler(app, "regenerate")("run1", f" {model} ", *KEEP) == ("(same model)", *KEEP)
+        assert handler(app, "regenerate")("run1", f" {model} ") == "(same model)"
         jobs.wait("run1", timeout=10)
         view = review_view(app)
         brainstorm = repo.get_steps("run1")[0]
@@ -738,7 +740,7 @@ class TestReview:
         assert view["steps"]["data"][0][2] == model
 
         # the same model again, by default
-        handler(app, "regenerate")("run1", "(same model)", *KEEP)
+        handler(app, "regenerate")("run1", "(same model)")
         jobs.wait("run1", timeout=10)
         brainstorm = repo.get_steps("run1")[0]
         assert [v.model_id for v in brainstorm.versions][-1] == model
@@ -747,9 +749,11 @@ class TestReview:
         handler(app, "accept_finish")("run1")
         jobs.wait("run1", timeout=10)
         with pytest.raises(gr.Error, match="isn't waiting for review"):
-            handler(app, "regenerate")("run1", None, *KEEP)
+            handler(app, "regenerate")("run1", None)
 
-    def test_regenerate_with_other_settings(self, repo: Repository, tmp_path: Path):
+    def test_settings_for_the_step_in_review_then_regenerate(
+        self, repo: Repository, tmp_path: Path
+    ):
         chapter_first = "Write chapter 1 in {words_per_chapter} words.\n\n{genre_guidance}"
         prompts = {**MINIMAL_PROMPTS, "chapter_first": chapter_first}
         config_path = write_workspace(tmp_path, config=CAPPED_CONFIG, prompts=prompts)
@@ -759,52 +763,55 @@ class TestReview:
         try:
             create_run(repo, workspace, mode="interactive")
             app = build_app(workspace, repo, jobs)
+            save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
             regenerate = handler(app, "regenerate")
             jobs.submit("run1")
             jobs.wait("run1", timeout=10)
             with pytest.raises(gr.Error, match="The word count is for chapters"):
-                regenerate("run1", None, 1500, None, None, None)
+                save("run1", REVIEWING, None, 1500, None, None, None)
+            with pytest.raises(gr.Error, match="Choose a model or a setting"):
+                save("run1", REVIEWING, " ", *KEEP[1:])
             for _ in range(2):  # brainstorm and plan
                 handler(app, "accept_review")("run1")
                 jobs.wait("run1", timeout=10)
-            note = review_view(app)["regenerate_note"]
-            assert note.startswith("*Chapter 1* now: ~1000 words · temperature 0.7 · min_p 0.1")
+            assert describe("run1", REVIEWING) == (
+                "*Chapter 1* now: run/model · ~1000 words · temperature 0.7 · min_p 0.1 · "
+                "max_tokens 8000"
+            )
             with pytest.raises(gr.Error, match="Invalid settings"):
-                regenerate("run1", None, None, None, 2, None)  # min_p above 1
+                save("run1", REVIEWING, None, None, None, 2, None)  # min_p above 1
 
-            assert regenerate("run1", None, 1500, 0.3, None, 3000) == ("(same model)", *KEEP)
-            jobs.wait("run1", timeout=10)
+            # saved without writing anything: Regenerate writes it with them
+            calls = len(llm.calls)
+            *cleared, note = save("run1", REVIEWING, None, 1500, 0.3, None, 3000)
+            assert (tuple(cleared), note) == (KEEP, describe("run1", REVIEWING))
+            assert "~1500 words · temperature 0.3" in note
             chapter1 = repo.get_steps("run1")[2]
+            assert (chapter1.status, len(llm.calls)) == ("review", calls)
             assert chapter1.step.prompt == "Write chapter 1 in 1500 words."
             settings = chapter1.step.settings
             assert (settings.words_per_chapter, settings.temperature, settings.max_tokens) == (
                 1500, 0.3, 3000
             )  # fmt: skip
             assert settings.min_p == 0.1  # left empty, so kept
+            regenerate("run1", None)
+            jobs.wait("run1", timeout=10)
             assert last_prompt(llm.calls[-1][1]) == "Write chapter 1 in 1500 words."
-            assert "~1500 words · temperature 0.3" in review_view(app)["regenerate_note"]
 
-            # again, from the new word count
-            regenerate("run1", None, 800, None, None, None)
-            jobs.wait("run1", timeout=10)
-            chapter1 = repo.get_steps("run1")[2]
-            assert chapter1.step.prompt == "Write chapter 1 in 800 words."
+            save("run1", REVIEWING, None, 800, None, None, None)
             # max_tokens left empty: from the word count, the story's 8000 at least
-            assert chapter1.step.settings.max_tokens == 8000
-            regenerate("run1", None, 4000, None, None, None)
-            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[2].step.settings.max_tokens == 8000
+            save("run1", REVIEWING, None, 4000, None, None, None)
             assert repo.get_steps("run1")[2].step.settings.max_tokens == 20000
-            regenerate("run1", None, None, None, None, 0)  # 0: no limit
-            jobs.wait("run1", timeout=10)
+            save("run1", REVIEWING, None, None, None, None, 0)  # 0: no limit
             assert repo.get_steps("run1")[2].step.settings.max_tokens is None
-            assert "max_tokens unlimited" in review_view(app)["regenerate_note"]
+            assert "max_tokens unlimited" in describe("run1", REVIEWING)
 
             # not from a prompt file edited since: the edit would come with it
             workspace.prompts["chapter_first"] = "Write chapter 1, {words_per_chapter} words."
             with pytest.raises(gr.Error, match=r"prompts/chapter_first.md has changed"):
-                regenerate("run1", None, 1200, None, None, None)
-            regenerate("run1", None, None, 0.5, None, None)  # other settings still change
-            jobs.wait("run1", timeout=10)
+                save("run1", REVIEWING, None, 1200, None, None, None)
+            save("run1", REVIEWING, None, None, 0.5, None, None)  # other settings still change
             chapter1 = repo.get_steps("run1")[2]
             assert (chapter1.step.prompt, chapter1.step.settings.temperature) == (
                 "Write chapter 1 in 4000 words.",
@@ -813,12 +820,53 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_settings_for_every_step_ahead_and_the_story(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        handler(app := build_app(workspace, repo, jobs), "accept_review")("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm done, plan in review
+        before = repo.get_steps("run1")
+
+        handler(app, "save_settings")("run1", ALL_AHEAD, "test/other", 1200, None, None, 0)
+        run = repo.get_run("run1")
+        assert run is not None and run.settings.max_tokens is None  # the story's default
+        assert run.settings.words_per_chapter == 1000  # each chapter's own
+        steps = repo.get_steps("run1")
+        assert steps[:2] == before[:2]  # written, or in review: unchanged
+        for record in steps[2:]:
+            assert (record.step.model_id, record.step.settings.max_tokens) == ("test/other", None)
+            assert record.step.settings.extras == workspace.config.models["test/other"]
+            assert record.step.settings.words_per_chapter == 1200
+        note = handler(app, "describe_settings")("run1", ALL_AHEAD)
+        assert note == (
+            "*Chapters 1–3* now: test/other · ~1200 words · temperature 0.7 · min_p 0.1 · "
+            "max_tokens unlimited. The story's: temperature 0.7 · min_p 0.1 · "
+            "max_tokens unlimited"
+        )
+
+    def test_settings_show_for_an_unfinished_run_with_steps_to_change(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        repo.promote_step("run1", 1, output="Ideas.")
+        repo.set_status("run1", "interrupted")
+        panel, choices, button = review_view(build_app(workspace, repo, jobs))["settings"]
+        assert panel.visible and button.interactive
+        assert [value for _label, value in choices] == [ALL_AHEAD, "plan", "chapters"]
+
+        finish_run(repo)
+        panel, choices, _button = review_view(build_app(workspace, repo, jobs))["settings"]
+        assert not panel.visible and choices == []
+
     def test_choosing_another_run_clears_the_choices(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
-        # the steps ahead and to fork from, then Regenerate's model and settings
-        assert clear() == (None, None, "(same model)", *KEEP)
+        # the steps for settings and to fork from, Regenerate's model, the settings and note
+        assert clear() == (None, None, "(same model)", *KEEP, "")
 
     def test_review_panel_while_regenerating(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -908,19 +956,22 @@ class TestFork:
             view = review_view(app, fork_id)
             assert view["review_header"].startswith("### Reviewing *Chapter 2*")
             assert all(button.interactive for button in view["buttons"])
-            assert view["ahead"] == [
+            assert view["settings"][1] == [
+                ("Every step not written yet, and the story's defaults", ALL_AHEAD),
+                ("Chapter 2 (in review) · run/model", REVIEWING),
                 ("Chapter 3 · run/model", "chapters"),
                 ("Title · run/model", "title"),
             ]
             assert view["fork"][0] == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
 
-            with pytest.raises(gr.Error, match="Choose the steps and a model"):
-                handler(app, "set_ahead_model")(fork_id, "chapters", " ")
-            handler(app, "set_ahead_model")(fork_id, "chapters", " test/other ")
+            with pytest.raises(gr.Error, match="Choose a model or a setting"):
+                handler(app, "save_settings")(fork_id, "chapters", " ", *KEEP[1:])
+            handler(app, "save_settings")(fork_id, "chapters", " test/other ", *KEEP[1:])
             chapter3 = repo.get_steps(fork_id)[4]
             assert chapter3.step.model_id == "test/other"
             assert chapter3.step.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
-            assert review_view(app, fork_id)["ahead"][0] == ("Chapter 3 · test/other", "chapters")
+            choices = review_view(app, fork_id)["settings"][1]
+            assert ("Chapter 3 · test/other", "chapters") in choices
 
             handler(app, "accept_finish")(fork_id)
             jobs.wait(fork_id, timeout=10)
@@ -945,14 +996,14 @@ class TestFork:
             repo.set_status("run1", "running")
             with pytest.raises(gr.Error, match="Forking is available once nothing is running"):
                 handler(app, "fork")("run1", 3)
-            with pytest.raises(gr.Error, match="Changing models is available once"):
-                handler(app, "set_ahead_model")("run1", "chapters", "test/other")
+            with pytest.raises(gr.Error, match="Changing settings is available once"):
+                handler(app, "save_settings")("run1", "chapters", "test/other", *KEEP[1:])
             repo.set_status("run1", "completed")
             repo.reopen_step("run1", 5)
             with pytest.raises(gr.Error, match="Fork from a step that's been written"):
                 handler(app, "fork")("run1", 5)
             with pytest.raises(gr.Error, match="all been written"):
-                handler(app, "set_ahead_model")("run1", "plan", "test/other")
+                handler(app, "save_settings")("run1", "plan", "test/other", *KEEP[1:])
             assert len(repo.list_runs()) == 1
         finally:
             jobs.shutdown()
@@ -981,6 +1032,14 @@ def revise_tab(values: list[Any]) -> dict[str, Any]:
         "redo": redo,
         "story": values[-4],
     }
+
+
+def test_settings_label_names_steps_in_the_story_order(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    steps = repo.get_steps("run1")  # brainstorm, plan, chapters 1–3
+    assert _settings_label(steps[2:5]) == "Chapters 1–3"
+    assert _settings_label([steps[2], steps[4], steps[1]]) == "Chapter 1, Chapter 3, Plan"
+    assert _settings_label(steps[1:]) == "Plan, Chapters 1–3"
 
 
 def test_an_edits_apply_and_regenerate_boxes_are_exclusive():
@@ -1322,7 +1381,7 @@ class TestReviseWhilePaused:
             assert "⚠️ Plan changed after this draft was written" in values[10]
             assert repo.get_steps("run1")[1].output == "[test/other] New."
 
-            handler(app, "regenerate")("run1", None, None, None, None, None)
+            handler(app, "regenerate")("run1", None)
             jobs.wait("run1", timeout=10)
             values = handler(app, "force_render")("run1")
             assert "changed after this draft" not in values[10]
