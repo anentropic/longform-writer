@@ -799,7 +799,7 @@ def _quote(text: str) -> str:
     if not flat:
         return ""
     if len(flat) > _SHORT_REPLY_QUOTE:
-        flat = flat[:_SHORT_REPLY_QUOTE].rsplit(" ", 1)[0] + "…"
+        flat = flat[: _SHORT_REPLY_QUOTE - 1].rsplit(" ", 1)[0] + "…"
     return f": “{flat}”"
 
 
