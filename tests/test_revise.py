@@ -10,7 +10,7 @@ from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import StepEdit
+from longform_writer.domain import RevisionEdit, StepEdit
 from longform_writer.pipeline import (
     changed_since_draft,
     generate_run,
@@ -29,6 +29,7 @@ from longform_writer.revise import (
     editor_pass,
     finalise_is_stale,
     parts_label,
+    redo_request,
     reopen_round,
     reply_problems,
     resolve_part,
@@ -316,9 +317,11 @@ class TestRedo:
             "ready",
         )
         assert redo.request == (
-            "Please redo these proposed edits, following my comments. Propose a new edit in "
-            "place of each, against the text as it is now.\n\n"
-            "1. Chapter 2: Livelier.\nPassage:\nWrite\nProposed:\nPenned\nMy comment: Rougher."
+            "Please redo these proposed edits. Each quotes the passage it changed and the "
+            "replacement proposed, with my comment where I have one; where I don't, try "
+            "another way. Propose a new edit in place of each, against the text as it is now."
+            "\n\n### 1. Chapter 2: Livelier.\n\nMy comment: Rougher."
+            "\n\nPassage:\n> Write\n\nProposed:\n> Penned"
         )
         _, messages = llm.revise_calls[-1]
         assert user_prompts(messages)[-1] == (
@@ -339,8 +342,20 @@ class TestRedo:
         assert again is not None
         redo = repo.get_rounds(run_id)[-1]
         assert (redo.kind, redo.model_id, redo.targets) == ("chat", "ed/model", [5])
-        assert redo.request is not None
-        assert redo.request.endswith("Proposed:\nCHAPTER\nMy comment: (none: try another way)")
+        # no comment: nothing put in the author's words, the intro covers it
+        assert redo.request is not None and "My comment" not in redo.request
+        assert redo.request.endswith(
+            "### 1. Chapter 3: Emphasis.\n\nPassage:\n> chapter\n\nProposed:\n> CHAPTER"
+        )
+
+    def test_redo_request_quotes_passages_as_blocks_and_marks_cuts(self):
+        edit = RevisionEdit(
+            1, 3, StepEdit("One.\n\nTwo.", "", "Cut it."), status="redo", comment="Keep Two."
+        )
+        assert redo_request([edit], {3: "Chapter 1"}).endswith(
+            "### 1. Chapter 1: Cut it.\n\nMy comment: Keep Two.\n\n"
+            "Passage:\n> One.\n>\n> Two.\n\nProposed:\n(cut)"
+        )
 
     async def test_nothing_to_redo_starts_no_round(self, repo: Repository, workspace: Workspace):
         run_id = await finished(repo, workspace)
