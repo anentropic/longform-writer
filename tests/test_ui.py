@@ -32,6 +32,7 @@ from longform_writer.ui import (
 
 from .conftest import (
     CAPPED_CONFIG,
+    MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
     TITLE_REPLY,
     FakeLLM,
@@ -124,6 +125,23 @@ def test_delete_removes_exports_and_forced_render_clears_workspace(
     # the empty workspace's fingerprint is "", which must not suppress a forced render
     fingerprint, table, ids, detail, *_ = handler(app, "force_render")(None)
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
+
+
+def test_an_untitled_story_is_listed_by_its_models_and_id(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    create_run(repo, workspace)
+
+    def listed_title() -> str:
+        _fingerprint, table, *_ = handler(app, "force_render")("run1")
+        return table["data"][0][5]
+
+    assert listed_title() == "run/model--run/model--run1"
+    finish_run(repo)  # finished with no Finalise to title it
+    assert listed_title() == "—"
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    assert listed_title() == "Title"
 
 
 def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
@@ -623,6 +641,43 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
             None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
             *NOIR_GUIDANCE,
         )  # fmt: skip
+
+
+def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Path):
+    config = MINIMAL_CONFIG.replace("  test/other:\n", "  test/other:\n    efforts: [none, low]\n")
+    workspace = load_workspace(write_workspace(tmp_path, config=config))
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    app = build_app(workspace, repo, jobs)
+    try:
+        gen = workspace.config.generation
+        # the plan is written by test/other
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            handler(app, "start_run")(
+                "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+                gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+                None, False, "high", "(default)", "(default)", *["(default)"] * 3,
+                *NOIR_GUIDANCE,
+            )  # fmt: skip
+        assert repo.list_runs() == []
+
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm, on run/model, in review
+        save = handler(app, "save_settings")
+        save("run1", REVIEWING, None, None, None, None, None, "high")
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            handler(app, "regenerate")("run1", "test/other")
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            save("run1", REVIEWING, "test/other", None, None, None, None, None)
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            save("run1", "plan", None, None, None, None, None, "high")
+        steps = repo.get_steps("run1")
+        assert [r.step.model_id for r in steps[:2]] == ["run/model", "test/other"]
+        assert steps[1].step.settings.reasoning is None
+        save("run1", "plan", None, None, None, None, None, "none")
+        assert repo.get_steps("run1")[1].step.settings.reasoning == "none"
+    finally:
+        jobs.shutdown()
 
 
 def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
