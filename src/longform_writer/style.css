@@ -13,6 +13,14 @@
 #story-view .prose h2 { font-size: calc(1.5 * var(--text-xl)); }
 #story-view .prose h3 { font-size: calc(1.5 * var(--text-lg)); }
 #story-view .prose code { font-size: calc(1.5 * var(--text-xs)); }
+/* the review's Send / Accept / Cancel buttons: apart, not joined as the rest of their group
+   (whose background, the border colour, would show between them) */
+.review-actions {
+  gap: 0.75rem !important;
+  padding: 0.75rem !important;
+  background: var(--block-background-fill) !important;
+}
+.review-actions button { border-radius: var(--button-large-radius) !important; }
 /* an edit card's Apply box (its reason) takes the row, beside an Ask again box as wide as its
    label: not each the full width of the form Gradio puts them in, one above the other */
 .form:has(> .edit-redo) { flex-wrap: nowrap !important; }
