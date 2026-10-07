@@ -92,7 +92,7 @@ def test_render_completed_run_shows_story_and_downloads(
     assert story.count("## Chapter") == 3
     assert "> A detective who is also the victim." not in story  # it's on the Summary tab
     assert "## Story prompt\n\n> A detective who is also the victim." in summary
-    assert "## Plan" in planning
+    assert planning.startswith("run1:")  # the Planning tab's key: its tabs are built from it
     assert len(steps["data"]) == 5
     for button in (story_dl, planning_dl, bundle_dl):
         assert button.visible
@@ -684,16 +684,16 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     """The review panel's parts of a forced render."""
     values = handler(app, "force_render")(run_id)
     header, complete, *_rest = values[4:]
-    panel, review_header, chat, send, accept, accept_finish, regenerate = values[9:16]
-    settings_panel, settings_steps, settings_btn = values[16:19]
-    rework_step, review_again, fork, revisions = values[19:23]
+    panel, review_header, chat, send, accept, accept_finish, cancel, regenerate = values[9:17]
+    settings_panel, settings_steps, settings_btn = values[17:20]
+    rework_step, review_again, fork, revisions = values[20:24]
     return {
         "header": header,
         "complete": complete,
         "panel": panel,
         "review_header": review_header,
         "chat": chat,
-        "buttons": (send, accept, accept_finish, regenerate),
+        "buttons": (send, accept, accept_finish, cancel, regenerate),
         "settings": (settings_panel, settings_steps["choices"], settings_btn),
         "rework": (rework_step["choices"], review_again, fork),
         "revisions": revisions,
@@ -988,6 +988,54 @@ class TestReview:
         # the steps for settings and to fork from, Regenerate's model, the settings and note
         assert clear() == (None, None, "(same model)", *KEEP, "")
 
+    def test_cancel_puts_a_new_step_back_to_be_written_afresh(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        handler(app, "send_feedback")("run1", "Darker.")
+        jobs.wait("run1", timeout=10)
+        assert review_view(app)["buttons"][3].interactive  # Cancel
+
+        handler(app, "cancel_review")("run1")
+        run, brainstorm = repo.get_run("run1"), repo.get_steps("run1")[0]
+        assert run is not None and run.status == "cancelled"
+        assert (brainstorm.status, brainstorm.output, brainstorm.rewrite) == ("pending", None, True)
+        assert len(brainstorm.versions) == 2  # its drafts, kept
+        view = review_view(app)
+        assert not view["panel"].visible and view["complete"].visible
+        with pytest.raises(gr.Error, match="isn't waiting for review"):
+            handler(app, "cancel_review")("run1")
+
+        # Complete writes it afresh, not from the draft or its feedback
+        handler(app, "complete_run")("run1")
+        jobs.wait("run1", timeout=10)
+        brainstorm = repo.get_steps("run1")[0]
+        assert brainstorm.status == "review"
+        assert [v.source for v in brainstorm.versions] == ["writer", "feedback", "writer"]
+
+    def test_cancel_keeps_a_reopened_steps_accepted_text(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        accepted = repo.get_steps("run1")[1].output
+        handler(app, "review_again")("run1", 2)  # Plan
+        handler(app, "send_feedback")("run1", "Darker.")
+        jobs.wait("run1", timeout=10)
+
+        handler(app, "cancel_review")("run1")
+        run, plan = repo.get_run("run1"), repo.get_steps("run1")[1]
+        assert run is not None and run.status == "completed"  # every step written
+        assert (plan.status, plan.output, plan.rewrite) == ("done", accepted, False)
+        # the accepted text again, so the cancelled draft and feedback aren't its latest
+        assert [v.source for v in plan.versions] == ["writer", "feedback", "restore"]
+        assert plan.versions[-1].output == accepted
+
     def test_review_panel_while_regenerating(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -1191,7 +1239,7 @@ def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
 
 def revise_tab(values: list[Any]) -> dict[str, Any]:
     """The Revise tab's parts of a render, in `view_outputs` order."""
-    note, chat, key, ticks, ask_again, apply, copy, reject, send, editor_pass, redo = values[23:34]
+    note, chat, key, ticks, ask_again, apply, copy, reject, send, editor_pass, redo = values[24:35]
     return {
         "note": note,
         "chat": chat,
@@ -1479,10 +1527,10 @@ class TestRevise:
             handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS)
             assert started.wait(timeout=10)
             values = handler(app, "force_render")("run1")
-            cancel, delete = values[6], values[7]
-            assert cancel.visible and not delete.visible
+            stop, delete = values[6], values[7]
+            assert stop.visible and not delete.visible
 
-            handler(app, "cancel")("run1")
+            handler(app, "stop")("run1")
             jobs.wait("run1", timeout=10)
             (current,) = repo.get_rounds("run1")
             assert (current.status, current.error) == ("failed", "cancelled")
@@ -1631,7 +1679,7 @@ class TestPastRounds:
             handler(app, "reject_all")("run1", "run1:1")
             handler(app, "apply_ticked")("run1", "run1:2", [1])
 
-            choices = handler(app, "force_render")("run1")[34]["choices"]
+            choices = handler(app, "force_render")("run1")[35]["choices"]
             assert choices == [
                 ("#2 · Editor pass · b/model · 1 edits: 1 applied", 2),
                 ("#1 · Editor pass · a/model · 1 edits: 1 rejected", 1),
@@ -1672,13 +1720,13 @@ CHAPTER_1 = "[run/model] Write chapter 1."
 
 def edit_tab(values: list[Any]) -> dict[str, Any]:
     """The Edit tab's parts of a render, in `view_outputs` order."""
-    note, step, save = values[36:39]
+    note, step, save = values[37:40]
     return {
         "note": note,
         "choices": step["choices"],
         "save": save,
         "header": values[4],
-        "revisions": values[22],
+        "revisions": values[23],
         "story": values[-4],
         "steps": values[-1],
     }
@@ -1868,14 +1916,30 @@ class TestEdit:
             jobs.shutdown()
 
 
+def test_planning_tabs_are_rebuilt_only_when_the_planning_changes(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    create_run(repo, workspace)
+    finish_run(repo)
+    render = handler(build_app(workspace, repo, jobs), "force_render")
+    planning = render("run1")[-3]
+    assert render("run1")[-3] == planning  # unchanged: the tabs (and the one chosen) stay
+
+    repo.edit_step("run1", 2, output="A better plan.")
+    replanned = render("run1")[-3]
+    assert replanned != planning
+    repo.edit_step("run1", 3, output="A better chapter.")  # not planning
+    assert render("run1")[-3] == replanned
+
+
 def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
-    assert handler(app, "force_render")("run1")[40] == ""  # nothing written yet
+    assert handler(app, "force_render")("run1")[41] == ""  # nothing written yet
 
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
-    nav = handler(app, "force_render")("run1")[40]
+    nav = handler(app, "force_render")("run1")[41]
     assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
     assert nav.count("data-chapter=") == 4  # Top and 3 chapters
     assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav
@@ -1888,22 +1952,22 @@ class TestPublished:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         render, set_published = handler(app, "force_render"), handler(app, "set_published")
-        box = render("run1")[39]
+        box = render("run1")[40]
         # nothing to read yet
         assert (box.value, box.interactive) == (False, False)
         with pytest.raises(gr.Error, match="once it has a chapter"):
             set_published("run1", True)
 
         finish_run(repo)
-        assert render("run1")[39].interactive
+        assert render("run1")[40].interactive
         set_published("run1", True)
         _fingerprint, table, *_rest = values = render("run1")
-        assert values[39].value is True
+        assert values[40].value is True
         assert table["data"][0][5] == "📖 —"
         assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
 
         set_published("run1", False)
-        assert render("run1")[39].value is False
+        assert render("run1")[40].value is False
         assert 'data-nav="story/run1"' not in handler(app, "refresh_library")("")
 
     def test_the_library_refreshes_where_it_is(

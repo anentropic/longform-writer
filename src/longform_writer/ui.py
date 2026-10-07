@@ -1,6 +1,7 @@
 """Gradio web UI: start new runs, browse, monitor and download past ones, and read the Library."""
 
 import difflib
+import hashlib
 import html
 import re
 import threading
@@ -20,6 +21,9 @@ from longform_writer.export import (
     edits_markdown,
     models_used,
     planning_markdown,
+    planning_overview_markdown,
+    planning_step_markdown,
+    planning_steps,
     revisions_markdown,
     story_markdown,
     story_title,
@@ -328,121 +332,148 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 with gr.Column(visible=False) as detail:
                     run_header = gr.Markdown()
-                    with gr.Row():
-                        complete_btn = gr.Button("Complete", variant="primary", visible=False)
-                        cancel_btn = gr.Button("Cancel", variant="stop", visible=False)
-                        delete_btn = gr.Button("Delete", visible=False)
-                        confirm_delete_btn = gr.Button(
-                            "Confirm delete", variant="stop", visible=False
-                        )
+                    # the whole story: its downloads, the Library, and deleting it
+                    with gr.Row(equal_height=True):
+                        story_dl = gr.DownloadButton("Story (.md)", visible=False)
+                        planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
+                        bundle_dl = gr.DownloadButton("Bundle (.zip)", visible=False)
                         published = gr.Checkbox(
                             value=False,
                             label="Published",
                             info=f"In the Library tab (marked {PUBLISHED_MARK} in the list)",
                         )
-                    with gr.Column(visible=False) as review_panel:
-                        review_header = gr.Markdown()
-                        review_chat = gr.Chatbot(
-                            label="Review",
-                            height=600,
-                            feedback_options=None,
-                            group_consecutive_messages=False,
+                        delete_btn = gr.Button("Delete", visible=False)
+                        confirm_delete_btn = gr.Button(
+                            "Confirm delete", variant="stop", visible=False
                         )
-                        feedback_box = gr.Textbox(
-                            lines=3,
-                            max_lines=12,
-                            label="Feedback",
-                            placeholder="What should change? The model replies with a full "
-                            "revision.",
-                        )
-                        with gr.Row():
-                            send_btn = gr.Button("Send feedback", variant="primary")
-                            accept_btn = gr.Button("Accept & continue")
-                            accept_finish_btn = gr.Button("Accept & finish one-shot")
-                        with gr.Row(equal_height=True):
-                            regenerate_model = gr.Dropdown(
-                                [SAME_MODEL, *model_choices],
-                                value=SAME_MODEL,
-                                allow_custom_value=True,
-                                label="Regenerate with",
-                                info="Writes the step again from scratch, with its settings (see "
-                                "Step settings); a model chosen here also takes any feedback after",
-                                scale=3,
-                            )
-                            regenerate_btn = gr.Button("Regenerate", scale=1)
-                    # settings saved for when steps are next written: nothing is written now
-                    with gr.Accordion("Step settings", open=False, visible=False) as settings_panel:
-                        with gr.Row(equal_height=True):
-                            settings_steps = gr.Dropdown(
-                                [],
-                                value=None,
-                                label="Steps",
-                                info="Saved for when they're written; the step in review's are "
-                                "for its feedback and Regenerate",
-                                scale=2,
-                            )
-                            settings_model = gr.Dropdown(
-                                model_choices,
-                                value=None,
-                                allow_custom_value=True,
-                                label="Model",
-                                info="Empty: each step keeps its own",
-                                scale=2,
-                            )
-                        settings_note = gr.Markdown()
-                        with gr.Row():
-                            settings_words = gr.Number(
-                                None,
-                                precision=0,
-                                minimum=50,
-                                label="Words (chapters)",
-                                info="A target written into each chapter's prompt as a hint to "
-                                "the model, not enforced",
-                            )
-                            settings_temperature = gr.Number(
-                                None, minimum=0, maximum=2, step=0.05, label="Temperature"
-                            )
-                            settings_min_p = gr.Number(
-                                None, minimum=0, maximum=1, step=0.01, label="min_p"
-                            )
-                            settings_max_tokens = gr.Number(
-                                None,
-                                precision=0,
-                                minimum=0,
-                                label="Max tokens per response",
-                                info="0: no limit. Empty with a new word count: "
-                                f"{TOKENS_PER_WORD} per word, at least the story's",
-                            )
-                            settings_reasoning = gr.Dropdown(
-                                REASONING_CHOICES,
-                                value=None,
-                                label="Reasoning",
-                                info=f"Empty: each step keeps its own. {REASONING_INFO}",
-                            )
-                        settings_btn = gr.Button("Save settings")
-                    with gr.Accordion("Rework a step", open=False), gr.Row(equal_height=True):
-                        rework_step = gr.Dropdown(
-                            [],
-                            value=None,
-                            label="Step",
-                            info="Review here puts it back in review (feedback, Regenerate, "
-                            "Accept), keeping the steps after it. Fork copies the story for you "
-                            "to review it there, then writes the steps after it again",
-                            scale=3,
-                        )
-                        review_again_btn = gr.Button("Review here", scale=1)
-                        fork_btn = gr.Button("Fork", scale=1)
-                    with gr.Row():
-                        story_dl = gr.DownloadButton("Story (.md)", visible=False)
-                        planning_dl = gr.DownloadButton("Planning (.md)", visible=False)
-                        bundle_dl = gr.DownloadButton("Bundle (.zip)", visible=False)
                     with gr.Tabs():
+                        # writing the story: carrying on, reviewing a step, and its settings
+                        with gr.Tab("Write"):
+                            with gr.Row():
+                                complete_btn = gr.Button(
+                                    "Complete", variant="primary", visible=False
+                                )
+                                stop_btn = gr.Button("Stop", variant="stop", visible=False)
+                            with gr.Column(visible=False) as review_panel:
+                                review_header = gr.Markdown()
+                                review_chat = gr.Chatbot(
+                                    label="Review",
+                                    height=600,
+                                    feedback_options=None,
+                                    group_consecutive_messages=False,
+                                )
+                                with gr.Group():
+                                    feedback_box = gr.Textbox(
+                                        lines=3,
+                                        max_lines=12,
+                                        label="Feedback",
+                                        placeholder="What should change? The model replies "
+                                        "with a full revision.",
+                                    )
+                                    with gr.Row(elem_classes="review-actions"):
+                                        send_btn = gr.Button("Send feedback", variant="primary")
+                                        accept_btn = gr.Button("Accept & continue")
+                                        accept_finish_btn = gr.Button("Accept & finish one-shot")
+                                        cancel_review_btn = gr.Button("Cancel")
+                                with gr.Group(), gr.Row(equal_height=True):
+                                    regenerate_model = gr.Dropdown(
+                                        [SAME_MODEL, *model_choices],
+                                        value=SAME_MODEL,
+                                        allow_custom_value=True,
+                                        label="Regenerate with",
+                                        info="Writes the step again from scratch, with its "
+                                        "settings (see Step settings); a model chosen here also "
+                                        "takes any feedback after",
+                                        scale=3,
+                                    )
+                                    regenerate_btn = gr.Button("Regenerate", scale=1)
+                            # settings saved for when steps are next written: nothing is written now
+                            with gr.Accordion(
+                                "Step settings", open=False, visible=False
+                            ) as settings_panel:
+                                with gr.Row(equal_height=True):
+                                    settings_steps = gr.Dropdown(
+                                        [],
+                                        value=None,
+                                        label="Steps",
+                                        info="Saved for when they're written; the step in "
+                                        "review's are for its feedback and Regenerate",
+                                        scale=2,
+                                    )
+                                    settings_model = gr.Dropdown(
+                                        model_choices,
+                                        value=None,
+                                        allow_custom_value=True,
+                                        label="Model",
+                                        info="Empty: each step keeps its own",
+                                        scale=2,
+                                    )
+                                settings_note = gr.Markdown()
+                                with gr.Row():
+                                    settings_words = gr.Number(
+                                        None,
+                                        precision=0,
+                                        minimum=50,
+                                        label="Words (chapters)",
+                                        info="A target written into each chapter's prompt as a "
+                                        "hint to the model, not enforced",
+                                    )
+                                    settings_temperature = gr.Number(
+                                        None, minimum=0, maximum=2, step=0.05, label="Temperature"
+                                    )
+                                    settings_min_p = gr.Number(
+                                        None, minimum=0, maximum=1, step=0.01, label="min_p"
+                                    )
+                                    settings_max_tokens = gr.Number(
+                                        None,
+                                        precision=0,
+                                        minimum=0,
+                                        label="Max tokens per response",
+                                        info="0: no limit. Empty with a new word count: "
+                                        f"{TOKENS_PER_WORD} per word, at least the story's",
+                                    )
+                                    settings_reasoning = gr.Dropdown(
+                                        REASONING_CHOICES,
+                                        value=None,
+                                        label="Reasoning",
+                                        info=f"Empty: each step keeps its own. {REASONING_INFO}",
+                                    )
+                                settings_btn = gr.Button("Save settings")
+                            with (
+                                gr.Accordion("Rework a step", open=False),
+                                gr.Row(equal_height=True),
+                            ):
+                                rework_step = gr.Dropdown(
+                                    [],
+                                    value=None,
+                                    label="Step",
+                                    info="Review here puts it back in review (feedback, "
+                                    "Regenerate, Accept), keeping the steps after it. Fork copies "
+                                    "the story for you to review it there, then writes the steps "
+                                    "after it again",
+                                    scale=3,
+                                )
+                                review_again_btn = gr.Button("Review here", scale=1)
+                                fork_btn = gr.Button("Fork", scale=1)
                         with gr.Tab("Story"), gr.Row(equal_height=False):
                             story_view = gr.Markdown(elem_id="story-view")
                             with gr.Column(scale=0, min_width=90, elem_id="chapter-nav-col"):
                                 chapter_nav = gr.HTML()
-                        with gr.Tab("Planning"):
-                            planning_view = gr.Markdown()
+                        with gr.Tab("Planning") as planning_view:
+                            # "run_id:digest" of the planning text: the tabs below are rebuilt
+                            # only when it changes, keeping the one being read selected, and on
+                            # opening this tab (tabs built while it's hidden don't get events)
+                            planning_key = gr.State(None)
+                            planning_tab = gr.State(PLANNING_OVERVIEW)
+
+                            @gr.render(
+                                inputs=[planning_key, planning_tab],
+                                triggers=[planning_key.change, planning_view.select],
+                            )
+                            def planning_tabs(key: str | None, selected: str | None) -> None:
+                                if key:
+                                    _planning_tabs(repo, key, selected, planning_tab)
+
                         with gr.Tab("Steps"):
                             steps_table = gr.Dataframe(
                                 headers=STEP_HEADERS, interactive=False, wrap=True
@@ -476,37 +507,42 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 apply_btn = gr.Button("Apply ticked", variant="primary")
                                 copy_btn = gr.Button("Apply ticked to a copy")
                                 reject_btn = gr.Button("Reject all")
-                            revise_box = gr.Textbox(
-                                lines=3,
-                                max_lines=12,
-                                label="Message",
-                                placeholder="Ask about the story, or ask for a change. "
-                                "Changes come back as edits for you to apply or reject.",
-                            )
-                            revise_targets = gr.CheckboxGroup(
-                                [],
-                                label="May edit",
-                                info="What the chat may propose edits to; it reads the plan "
-                                "and every chapter written either way",
-                            )
-                            with gr.Row():
-                                revise_model = gr.Dropdown(
-                                    model_choices,
-                                    allow_custom_value=True,
-                                    label="Model",
-                                    info="For the chat; defaults to the run's writer model, or "
-                                    "its planner's while it's being written",
+                            # the chat: a message, what it may edit and its model
+                            with gr.Group():
+                                revise_box = gr.Textbox(
+                                    lines=3,
+                                    max_lines=12,
+                                    label="Message",
+                                    placeholder="Ask about the story, or ask for a change. "
+                                    "Changes come back as edits for you to apply or reject.",
                                 )
-                                revise_send = gr.Button("Send", variant="primary")
-                            with gr.Row():
+                                revise_targets = gr.CheckboxGroup(
+                                    [],
+                                    label="May edit",
+                                    info="What the chat may propose edits to; it reads the "
+                                    "plan and every chapter written either way",
+                                )
+                                with gr.Row(equal_height=True):
+                                    revise_model = gr.Dropdown(
+                                        model_choices,
+                                        allow_custom_value=True,
+                                        label="Model",
+                                        info="For the chat; defaults to the run's writer model, "
+                                        "or its planner's while it's being written",
+                                        scale=3,
+                                    )
+                                    revise_send = gr.Button("Send", variant="primary", scale=1)
+                            # an editor pass over every chapter written
+                            with gr.Group(), gr.Row(equal_height=True):
                                 editor_pass_model = gr.Dropdown(
                                     model_choices,
                                     allow_custom_value=True,
                                     label="Editor model",
-                                    info="For Run editor",
+                                    info="Goes over every chapter written, proposing edits",
+                                    scale=3,
                                 )
-                                editor_pass_btn = gr.Button("Run editor")
-                                redo_finalise_btn = gr.Button("Redo Finalise", visible=False)
+                                editor_pass_btn = gr.Button("Run editor", scale=1)
+                            redo_finalise_btn = gr.Button("Redo Finalise", visible=False)
                             with gr.Accordion("Past rounds", open=False):
                                 past_round = gr.Dropdown(
                                     [],
@@ -801,6 +837,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
                 gr.Button(interactive=can_review),
+                gr.Button(interactive=can_review),
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
                 gr.Button(interactive=not active),
@@ -821,7 +858,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 story_markdown(run, steps, with_prompt=False)
                 if has_story
                 else "*No chapters written yet.*",
-                planning_markdown(run, steps),
+                f"{run.id}:{_digest(planning_markdown(run, steps))}",
                 summary_markdown(run),
                 {"headers": STEP_HEADERS, "data": [_step_row(r, steps) for r in steps]},
             ]
@@ -833,7 +870,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             detail,
             run_header,
             complete_btn,
-            cancel_btn,
+            stop_btn,
             delete_btn,
             confirm_delete_btn,
             review_panel,
@@ -842,6 +879,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             send_btn,
             accept_btn,
             accept_finish_btn,
+            cancel_review_btn,
             regenerate_btn,
             settings_panel,
             settings_steps,
@@ -872,7 +910,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             planning_dl,
             bundle_dl,
             story_view,
-            planning_view,
+            planning_key,
             summary_view,
             steps_table,
         ]
@@ -1111,6 +1149,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def accept_finish(run_id: str | None) -> None:
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
+
+        def cancel_review(run_id: str | None) -> None:
+            """Take the step out of review, keeping its drafts; the run pauses."""
+            with review_lock:
+                run, record = step_in_review(run_id)
+                repo.cancel_review(run.id, record.step.index)
+            gr.Info(
+                f"Stopped reviewing {record.step.label}: Complete carries on, writing it afresh"
+                if record.output is None
+                else f"Stopped reviewing {record.step.label}: it keeps the text it had"
+            )
 
         def regenerate(run_id: str | None, model_id: str | None) -> str:
             """Write the step in review again, on the chosen model; resets the choice."""
@@ -1554,7 +1603,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def clear_edit() -> None:
             """Forget the chosen step when another run is selected."""
 
-        def cancel(run_id: str | None) -> None:
+        def stop(run_id: str | None) -> None:
+            """Stop what's being written for the run (a step, or a Revise round)."""
             if run_id and not jobs.cancel(run_id):
                 gr.Warning("Run is not active")
 
@@ -1593,13 +1643,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         complete_btn.click(complete_run, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        cancel_btn.click(cancel, inputs=selected_run).then(
+        stop_btn.click(stop, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         send_btn.click(
             send_feedback, inputs=[selected_run, feedback_box], outputs=feedback_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
-        for button, accept_fn in ((accept_btn, accept_review), (accept_finish_btn, accept_finish)):
+        for button, accept_fn in (
+            (accept_btn, accept_review),
+            (accept_finish_btn, accept_finish),
+            (cancel_review_btn, cancel_review),
+        ):
             button.click(accept_fn, inputs=selected_run).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             )
@@ -1962,6 +2016,44 @@ def edit_diff_html(text: str, edit: StepEdit) -> str:
 
 def _context_html(text: str) -> str:
     return f'<span class="diff-context">{html.escape(text)}</span>' if text else ""
+
+
+# the Planning tab's first tab, the story's inputs; the others are named by step
+PLANNING_OVERVIEW = "*overview"
+
+
+def _planning_tabs(repo: Repository, key: str, selected: str | None, chosen: gr.State) -> None:
+    """
+    The Planning tab of run `key` ("run_id:digest"): its inputs, then a tab per planning step.
+
+    The tab `selected` (a step name) stays selected, if the run has it; choosing a tab saves
+    its name in `chosen`.
+    """
+    run_id = key.rpartition(":")[0]
+    run = repo.get_run(run_id)
+    if run is None:
+        return
+    records = planning_steps(repo.get_steps(run_id))
+    names = {PLANNING_OVERVIEW, *(r.step.name for r in records)}
+    with gr.Tabs(selected=selected if selected in names else PLANNING_OVERVIEW):
+        with gr.Tab("Overview", id=PLANNING_OVERVIEW) as tab:
+            gr.Markdown(planning_overview_markdown(run))
+        tab.select(_choose(PLANNING_OVERVIEW), outputs=chosen, queue=False)
+        for record in records:
+            with gr.Tab(record.step.label, id=record.step.name) as tab:
+                gr.Markdown(planning_step_markdown(record))
+            tab.select(_choose(record.step.name), outputs=chosen, queue=False)
+
+
+def _choose(name: str) -> Any:
+    def choose() -> str:
+        return name
+
+    return choose
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha1(text.encode(), usedforsecurity=False).hexdigest()[:12]
 
 
 def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) -> None:

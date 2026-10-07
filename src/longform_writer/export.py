@@ -87,8 +87,15 @@ def summary_markdown(run: RunRecord) -> str:
 
 
 def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
+    """The story's inputs, then each planning step's text (every step but the chapters)."""
+    parts = [f"# Planning: {story_title(run)}", planning_overview_markdown(run)]
+    parts.extend(f"## {r.step.label}\n\n{planning_step_markdown(r)}" for r in planning_steps(steps))
+    return "\n\n".join(parts) + "\n"
+
+
+def planning_overview_markdown(run: RunRecord) -> str:
+    """What the story was planned from: genre, background, prompt and genre guidance."""
     parts = [
-        f"# Planning: {story_title(run)}",
         f"**Genre:** {run.genre_name}",
         *([f"**Background context:**\n\n{_quote(run.background)}"] if run.background else []),
         f"**Story prompt:**\n\n{_quote(run.story_prompt)}",
@@ -98,12 +105,18 @@ def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
             f"**{name}:**\n\n{_quote(text)}" for name, text in run.genre_guidance.items()
         )
         parts.append(f"## Genre guidance\n\n{guidance}")
-    for record in steps:
-        if record.step.kind == "chapter":
-            continue
-        output = record.output if record.output is not None else "*(not generated yet)*"
-        parts.append(f"## {record.step.label}\n\n*Model: {record.step.model_id}*\n\n{output}")
-    return "\n\n".join(parts) + "\n"
+    return "\n\n".join(parts)
+
+
+def planning_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
+    """The planning steps: every step but the chapters, in order."""
+    return [r for r in steps if r.step.kind != "chapter"]
+
+
+def planning_step_markdown(record: StepRecord) -> str:
+    """A planning step's model and text."""
+    output = record.output if record.output is not None else "*(not generated yet)*"
+    return f"*Model: {record.step.model_id}*\n\n{output}"
 
 
 _SOURCE_LABELS: dict[VersionSource, str] = {

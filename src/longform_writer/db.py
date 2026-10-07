@@ -595,6 +595,58 @@ class Repository:
             _keep_baseline(conn, run_id, step_index)
             _review(conn, run_id, step_index, rewrite=rewrite)
 
+    def cancel_review(self, run_id: str, step_index: int) -> None:
+        """
+        Take a step out of review, pausing its run (`cancelled`, or `completed` if it's done).
+
+        One never accepted goes back to be written afresh, its drafts kept as versions. One
+        put back in review (`review_step`) keeps the text it had: saved again as a `restore`
+        version if drafts or feedback came since, so they don't count as its latest.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            (output,) = conn.execute(
+                "SELECT output FROM steps WHERE run_id = ? AND step_index = ?",
+                (run_id, step_index),
+            ).fetchone()
+            if output is None:
+                conn.execute(
+                    """UPDATE steps SET status = 'pending', rewrite = 1
+                    WHERE run_id = ? AND step_index = ?""",
+                    (run_id, step_index),
+                )
+            else:
+                latest = conn.execute(
+                    """SELECT output FROM step_versions WHERE run_id = ? AND step_index = ?
+                    ORDER BY version DESC LIMIT 1""",
+                    (run_id, step_index),
+                ).fetchone()
+                if latest is None or latest[0] != output:
+                    _insert_version(
+                        conn,
+                        run_id,
+                        step_index,
+                        "restore",
+                        "before review",
+                        output,
+                        (),
+                        _NO_USAGE,
+                        now,
+                    )
+                conn.execute(
+                    """UPDATE steps SET status = 'done', rewrite = 0
+                    WHERE run_id = ? AND step_index = ?""",
+                    (run_id, step_index),
+                )
+            (unwritten,) = conn.execute(
+                "SELECT COUNT(*) FROM steps WHERE run_id = ? AND status != 'done'", (run_id,)
+            ).fetchone()
+            conn.execute(
+                """UPDATE runs SET status = ?, error = NULL, finished_at = ?, updated_at = ?
+                WHERE id = ?""",
+                ("cancelled" if unwritten else "completed", now, now, run_id),
+            )
+
     def regenerate_step(
         self,
         run_id: str,
