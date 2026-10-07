@@ -282,10 +282,27 @@ class TestGenerateRun:
 
         brainstorm = repo.get_steps(run_id)[0]
         assert (brainstorm.output, brainstorm.attempts) == ("A proper response.", 3)
+        # quoting each, so a refusal shows as one
         assert brainstorm.notes == [
-            "attempt 1: response too short (2 chars, need at least 5)",
-            "attempt 2: response too short (4 chars, need at least 5)",
+            "attempt 1: response too short (2 chars, need at least 5): “no”",
+            "attempt 2: response too short (4 chars, need at least 5): “nope”",
         ]
+
+    async def test_a_short_reply_is_quoted_on_one_line_and_cut_short(
+        self, repo: Repository, tmp_path: Path
+    ):
+        config = MINIMAL_CONFIG.replace("min_response_chars: 5", "min_response_chars: 1000")
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        refusal = "I can't help\n\nwith that. " + "Sorry. " * 40
+        replies = iter([refusal, "A proper response. " * 60])
+        llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p * 200)
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, llm)
+
+        (note,) = repo.get_steps(run_id)[0].notes
+        quote = note.partition(": “")[2]
+        assert quote.startswith("I can't help with that. Sorry. Sorry.")
+        assert quote.endswith("Sorry.…”") and len(quote) <= 160 + 2
 
     @pytest.mark.parametrize(
         ("workspace_name", "limit"),
