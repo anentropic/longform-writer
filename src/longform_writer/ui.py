@@ -13,7 +13,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
-from longform_writer.config import GenerationSettings
+from longform_writer.config import REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
 from longform_writer.export import (
     delete_exports,
@@ -27,6 +27,7 @@ from longform_writer.export import (
     write_exports,
 )
 from longform_writer.genres import Genre
+from longform_writer.llm import reasoning_label
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
@@ -61,9 +62,9 @@ from longform_writer.revise import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
-    from longform_writer.config import PipelineStep, Workspace
+    from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditStatus,
@@ -80,6 +81,13 @@ if TYPE_CHECKING:
 
 DEFAULT_CHOICE = "(default)"
 SAME_MODEL = "(same model)"
+# reasoning dropdowns: the effort levels, after DEFAULT_CHOICE (each model's own, config.yaml's)
+REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
+REASONING_INFO = (
+    f"{DEFAULT_CHOICE} = the model's own (config.yaml). none: off, where the model allows it. "
+    "A model takes only the efforts listed for it in config.yaml. Reasoning tokens count "
+    "towards max tokens"
+)
 REFRESH_SECONDS = 3
 
 RUN_HEADERS = ["", "", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
@@ -194,6 +202,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 info="The chapters",
                             )
                         with gr.Row():
+                            planner_reasoning = gr.Dropdown(
+                                REASONING_CHOICES,
+                                value=gen.planner_reasoning or DEFAULT_CHOICE,
+                                label="Planner reasoning",
+                                info=REASONING_INFO,
+                            )
+                            writer_reasoning = gr.Dropdown(
+                                REASONING_CHOICES,
+                                value=gen.writer_reasoning or DEFAULT_CHOICE,
+                                label="Writer reasoning",
+                                info=REASONING_INFO,
+                            )
+                        with gr.Row():
                             words_per_chapter = gr.Number(
                                 gen.words_per_chapter,
                                 precision=0,
@@ -264,6 +285,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             allow_custom_value=True,
                             label="Editor model",
                             info=f"{DEFAULT_CHOICE} = the writer model",
+                        )
+                        editor_reasoning = gr.Dropdown(
+                            REASONING_CHOICES,
+                            value=DEFAULT_CHOICE,
+                            label="Editor reasoning",
+                            info=REASONING_INFO,
                         )
                     with gr.Accordion("Advanced", open=False):
                         temperature = gr.Slider(
@@ -386,16 +413,24 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 info="0: no limit. Empty with a new word count: "
                                 f"{TOKENS_PER_WORD} per word, at least the story's",
                             )
+                            settings_reasoning = gr.Dropdown(
+                                REASONING_CHOICES,
+                                value=None,
+                                label="Reasoning",
+                                info=f"Empty: each step keeps its own. {REASONING_INFO}",
+                            )
                         settings_btn = gr.Button("Save settings")
-                    with gr.Accordion("Fork", open=False), gr.Row(equal_height=True):
-                        fork_step = gr.Dropdown(
+                    with gr.Accordion("Rework a step", open=False), gr.Row(equal_height=True):
+                        rework_step = gr.Dropdown(
                             [],
                             value=None,
-                            label="Fork from",
-                            info="Copies the story to continue interactively: you review this "
-                            "step, then the steps after it are written again",
+                            label="Step",
+                            info="Review here puts it back in review (feedback, Regenerate, "
+                            "Accept), keeping the steps after it. Fork copies the story for you "
+                            "to review it there, then writes the steps after it again",
                             scale=3,
                         )
+                        review_again_btn = gr.Button("Review here", scale=1)
                         fork_btn = gr.Button("Fork", scale=1)
                     with gr.Row():
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
@@ -429,13 +464,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # cards below are rebuilt only when it changes, keeping ticks
                             proposal_key = gr.State(None)
                             ticked = gr.State([])
-                            # edits to regenerate, by number, with the author's comment
-                            to_regenerate = gr.State({})
+                            # edits to ask for again, by number, with the author's comment
+                            to_redo = gr.State({})
 
                             @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
                             def proposed_edits(key: str | None) -> None:
                                 if key:
-                                    _edit_cards(repo, key, ticked, to_regenerate)
+                                    _edit_cards(repo, key, ticked, to_redo)
 
                             with gr.Row():
                                 apply_btn = gr.Button("Apply ticked", variant="primary")
@@ -596,6 +631,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_choice: str | None,
             previous: PreviousStory | None,
             writer_sees_all_value: bool,
+            planner_effort: str | None,
+            writer_effort: str | None,
+            editor_effort: str | None,
             *per_step: str | None,
         ) -> tuple[Any, str | None, str]:
             step_model_values = per_step[: len(step_models)]
@@ -617,6 +655,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "min_p": minp,
                         # the browser sends an empty box as 0
                         "max_tokens": int(tokens) if tokens else None,
+                        "planner_reasoning": _effort(planner_effort),
+                        "writer_reasoning": _effort(writer_effort),
                     }
                 )
             except ValidationError as e:
@@ -657,7 +697,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     settings=settings,
                     genre_guidance=guidance,
                     background=context or "",
+                    reasoning=_effort(editor_effort),
                 )
+            check_efforts(
+                [
+                    *((s.model_id, s.settings.reasoning) for s in steps),
+                    *([(editor.model_id, editor.settings.reasoning)] if editor else []),
+                ]
+            )
             run = repo.create_run(
                 NewRun(
                     id=uuid.uuid4().hex,
@@ -757,7 +804,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
                 gr.Button(interactive=not active),
-                gr.update(choices=_fork_choices(steps)),
+                gr.update(choices=_rework_choices(steps)),
+                gr.Button(
+                    interactive=not active and not waiting and review is None and not round_open
+                ),
                 gr.Button(interactive=not active),
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
@@ -773,7 +823,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 else "*No chapters written yet.*",
                 planning_markdown(run, steps),
                 summary_markdown(run),
-                {"headers": STEP_HEADERS, "data": [_step_row(r) for r in steps]},
+                {"headers": STEP_HEADERS, "data": [_step_row(r, steps) for r in steps]},
             ]
 
         view_outputs: list[Any] = [
@@ -796,14 +846,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             settings_panel,
             settings_steps,
             settings_btn,
-            fork_step,
+            rework_step,
+            review_again_btn,
             fork_btn,
             revisions_view,
             revise_note,
             revise_chat,
             proposal_key,
             ticked,
-            to_regenerate,
+            to_redo,
             apply_btn,
             copy_btn,
             reject_btn,
@@ -894,6 +945,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_model,
             sequel_source,
             writer_sees_all,
+            planner_reasoning,
+            writer_reasoning,
+            editor_reasoning,
             *step_models,
             *guidance_boxes,
         ]
@@ -945,6 +999,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _editor_model_value(run, config.editor.model),
                 previous,
                 previous.writer_sees_all if previous else False,
+                s.planner_reasoning or DEFAULT_CHOICE,
+                s.writer_reasoning or DEFAULT_CHOICE,
+                (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
                 *_step_model_overrides(pipeline, run, steps),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
@@ -1062,11 +1119,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 step = record.step
                 chosen = (model_id or "").strip()
                 chosen = step.model_id if chosen in ("", SAME_MODEL) else chosen
+                check_efforts([(chosen, step.settings.reasoning)])
                 repo.regenerate_step(
                     run.id, step.index, model_id=chosen, settings=with_model(step.settings, chosen)
                 )
                 jobs.submit(run.id)
             return SAME_MODEL
+
+        def check_efforts(models: Iterable[tuple[str, ReasoningEffort | None]]) -> None:
+            """Refuse a reasoning effort a model's `efforts` in config.yaml don't list."""
+            problems = [config.effort_problem(model_id, effort) for model_id, effort in models]
+            if found := list(dict.fromkeys(p for p in problems if p is not None)):
+                raise gr.Error(
+                    f"{'; '.join(found)}: choose another reasoning effort, or the model's own"
+                )
 
         def with_model(settings: StepSettings, model_id: str) -> StepSettings:
             """A step's settings on another model: its own (e.g. reasoning) come with it."""
@@ -1087,19 +1153,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             temperature: float | None,
             min_p: float | None,
             max_tokens: float | None,
-        ) -> tuple[None, None, None, None, None, str]:
+            reasoning: str | None = None,
+        ) -> tuple[None, None, None, None, None, None, str]:
             """
             Save a model and settings for the chosen steps, for when they're next written.
 
-            Empty choices keep each step's own. Every step not written yet (`ALL_AHEAD`) also
-            sets the story's defaults, but for the word count, which is each chapter's own.
+            Empty choices keep each step's own; reasoning's DEFAULT_CHOICE goes back to each
+            model's own. Every step not written yet (`ALL_AHEAD`) also sets the story's
+            defaults, but for the word count, which is each chapter's own, and reasoning.
             Resets the choices.
             """
             chosen = (model_id or "").strip()
             values = (words, temperature, min_p, max_tokens)
             if not target:
                 raise gr.Error("Choose the steps")
-            if not chosen and all(v is None for v in values):
+            if not chosen and not reasoning and all(v is None for v in values):
                 raise gr.Error("Choose a model or a setting to change")
             with review_lock:
                 run = paused_run(run_id, "Changing settings")
@@ -1140,7 +1208,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             raise gr.Error(str(e)) from e
                     model = chosen or step.model_id
                     settings = with_model(step.settings, model) if chosen else step.settings
+                    if reasoning:
+                        settings = replace(settings, reasoning=_effort(reasoning))
                     models.append((step.index, model, replace(settings, **own)))
+                check_efforts((model, settings.reasoning) for _, model, settings in models)
                 defaults = (
                     run.settings.model_copy(update={k: getattr(story, k) for k in common})
                     if target == ALL_AHEAD
@@ -1149,7 +1220,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.set_step_settings(run.id, models, prompts=prompts, run_settings=defaults)
                 saved = describe_settings(run.id, target)
             gr.Info(f"Saved for {_settings_label(records)}")
-            return None, None, None, None, None, saved
+            return None, None, None, None, None, None, saved
 
         def describe_settings(run_id: str | None, target: str | None) -> str:
             """The chosen steps' models and settings now."""
@@ -1158,6 +1229,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 return ""
             steps = _settings_targets(repo.get_steps(run.id), target)
             return _settings_note(run, steps, story=target == ALL_AHEAD)
+
+        def review_again(run_id: str | None, index: int | None) -> None:
+            """Put the chosen done step back in review, keeping the steps after it."""
+            if index is None:
+                raise gr.Error("Choose a step to review")
+            with review_lock:
+                run = paused_run(run_id, "Reviewing a step again")
+                steps = repo.get_steps(run.id)
+                if run.status == "awaiting_review" or any(r.status == "review" for r in steps):
+                    raise gr.Error("Accept the step in review first")
+                no_open_round(run)
+                record = next((r for r in steps if r.step.index == index), None)
+                if record is None or record.status != "done":
+                    raise gr.Error("Review a step that's been written")
+                repo.review_step(run.id, record.step.index)
+            gr.Info(f"{record.step.label} is in review: accept it to carry on")
 
         def fork(run_id: str | None, index: int | None) -> str:
             """Copy the run to continue interactively from the chosen step; selects the copy."""
@@ -1173,9 +1260,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
-        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, str]:
+        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, None, str]:
             """Forget the steps chosen, Regenerate's model and the settings for another run."""
-            return None, None, SAME_MODEL, None, None, None, None, None, ""
+            return None, None, SAME_MODEL, None, None, None, None, None, None, ""
 
         # --- Revise (finished stories, or paused for review) ---
 
@@ -1265,15 +1352,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_id: str | None,
             key: str | None,
             numbers: list[int] | None,
-            regenerate: dict[int, str] | None = None,
+            redo: dict[int, str] | None = None,
         ) -> None:
             """Decide on the edits of round `key` (the one whose cards are showing)."""
             with review_lock:
                 run, number = round_to_decide(run_id, key)
                 try:
-                    outcome = apply_decisions(
-                        repo, run.id, number, set(numbers or []), regenerate or {}
-                    )
+                    outcome = apply_decisions(repo, run.id, number, set(numbers or []), redo or {})
                 except ValueError as e:
                     raise gr.Error(str(e)) from e
                 redo_edits(run.id, number)
@@ -1283,7 +1368,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_id: str | None,
             key: str | None,
             numbers: list[int] | None,
-            regenerate: dict[int, str] | None = None,
+            redo: dict[int, str] | None = None,
         ) -> str:
             """Save the story as a new run with the ticked edits; selects the copy."""
             with review_lock:
@@ -1291,7 +1376,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 copy_id = uuid.uuid4().hex
                 try:
                     outcome = apply_to_copy(
-                        repo, run.id, number, set(numbers or []), copy_id, regenerate or {}
+                        repo, run.id, number, set(numbers or []), copy_id, redo or {}
                     )
                 except ValueError as e:
                     raise gr.Error(str(e)) from e
@@ -1306,24 +1391,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_id: str | None,
             key: str | None,
             numbers: list[int] | None,
-            regenerate: dict[int, str] | None = None,
+            redo: dict[int, str] | None = None,
         ) -> None:
-            """Apply the ticked edits, send those to regenerate back, and reject the rest."""
-            decide(run_id, key, numbers, regenerate)
+            """Apply the ticked edits, ask again for those sent back, and reject the rest."""
+            decide(run_id, key, numbers, redo)
 
         def reject_all(run_id: str | None, key: str | None) -> None:
             decide(run_id, key, [])
 
         def redo_finalise(run_id: str | None) -> None:
-            """Rerun the title step, replaying the story as it is now."""
+            """Put the title step back in review, written again from the story as it is now."""
             with review_lock:
                 run = revisable_run(run_id)
                 if run.status != "completed":
                     raise gr.Error("Finalise is redone once the story is finished")
+                no_open_round(run)
                 title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
                 if title is None:
                     raise gr.Error("This run has no Finalise step")
-                repo.reopen_step(run.id, title.step.index)
+                repo.review_step(run.id, title.step.index, rewrite=True)
                 jobs.submit(run.id)
 
         def reopen_past(run_id: str | None, number: int | None) -> None:
@@ -1526,6 +1612,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             settings_temperature,
             settings_min_p,
             settings_max_tokens,
+            settings_reasoning,
         ]
         settings_btn.click(
             save_settings,
@@ -1535,12 +1622,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         settings_steps.change(
             describe_settings, inputs=[selected_run, settings_steps], outputs=settings_note
         )
-        fork_btn.click(fork, inputs=[selected_run, fork_step], outputs=selected_run).success(
+        review_again_btn.click(review_again, inputs=[selected_run, rework_step]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        fork_btn.click(fork, inputs=[selected_run, rework_step], outputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         selected_run.change(
             clear_choices,
-            outputs=[settings_steps, fork_step, regenerate_model, *settings_values, settings_note],
+            outputs=[
+                settings_steps,
+                rework_step,
+                regenerate_model,
+                *settings_values,
+                settings_note,
+            ],
         )
         revise_send.click(
             send_revision,
@@ -1550,12 +1646,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        apply_btn.click(
-            apply_ticked, inputs=[selected_run, proposal_key, ticked, to_regenerate]
-        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        apply_btn.click(apply_ticked, inputs=[selected_run, proposal_key, ticked, to_redo]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
         copy_btn.click(
             apply_ticked_to_copy,
-            inputs=[selected_run, proposal_key, ticked, to_regenerate],
+            inputs=[selected_run, proposal_key, ticked, to_redo],
             outputs=selected_run,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         reject_btn.click(reject_all, inputs=[selected_run, proposal_key]).success(
@@ -1718,13 +1814,13 @@ def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: boo
     elif open_round is not None:
         lines.append(
             f"**{len(open_round.edits)} proposed edits** below: untick any you don't want, "
-            "or tick **Regenerate** (with a comment, if you like) to have one proposed again, "
+            "or tick **Ask again** (with a comment, if you like) to have one proposed again, "
             "then **Apply ticked**."
         )
     if stale:
         lines.append(
-            "Chapters have changed since Finalise: **Redo Finalise** updates the title, "
-            "teaser, synopsis and author's notes."
+            "Chapters have changed since Finalise: **Redo Finalise** writes the title, "
+            "teaser, synopsis and author's notes again, for your review."
         )
     return "\n\n".join(lines)
 
@@ -1765,7 +1861,7 @@ _EDIT_STATUS_LABELS = {
     "applied": "✅ applied",
     "rejected": "✖️ rejected",
     "stale": "⚠️ stale",
-    "redo": "🔁 sent back to regenerate",
+    "redo": "🔁 sent back to ask again",
 }
 
 
@@ -1872,8 +1968,8 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
     """
     The proposed edits of round `key` ("run_id:round"), one card each by chapter.
 
-    Each card's Apply and Regenerate boxes are exclusive (neither: rejected); ticking
-    Regenerate shows a box for a comment on what to change.
+    Each card's Apply and Ask again boxes are exclusive (neither: rejected); ticking
+    Ask again shows a box for a comment on what to change.
     """
     run_id, _, number = key.rpartition(":")
     current = next((r for r in repo.get_rounds(run_id) if r.round == int(number)), None)
@@ -1903,9 +1999,9 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
                     )
                     again = gr.Checkbox(
                         value=False,
-                        label="Regenerate",
+                        label="Ask again",
                         interactive=True,
-                        elem_classes="edit-regenerate",
+                        elem_classes="edit-redo",
                     )
                 comment = gr.Textbox(
                     label="Comment (optional)",
@@ -1923,7 +2019,7 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
                 queue=False,
             )
             again.input(
-                _regenerate_box(n),
+                _redo_box(n),
                 inputs=[again, ticked, redo, comment],
                 outputs=[ticked, redo, box, comment],
                 queue=False,
@@ -1932,7 +2028,7 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
 
 
 def _apply_box(number: int) -> Any:
-    """Ticking an edit's Apply untick its Regenerate (and hides its comment)."""
+    """Ticking an edit's Apply unticks its Ask again (and hides its comment)."""
 
     def toggle(
         checked: bool, ticked: list[int] | None, redo: dict[int, str] | None
@@ -1946,8 +2042,8 @@ def _apply_box(number: int) -> Any:
     return toggle
 
 
-def _regenerate_box(number: int) -> Any:
-    """Ticking an edit's Regenerate unticks its Apply and shows its comment."""
+def _redo_box(number: int) -> Any:
+    """Ticking an edit's Ask again unticks its Apply and shows its comment."""
 
     def toggle(
         checked: bool, ticked: list[int] | None, redo: dict[int, str] | None, comment: str | None
@@ -1967,6 +2063,15 @@ def _comment_box(number: int) -> Any:
         return {**current, number: comment or ""} if number in current else current
 
     return edit
+
+
+def _effort(value: str | None) -> ReasoningEffort | None:
+    """A reasoning dropdown's effort; None for DEFAULT_CHOICE (each model's own) or empty."""
+    if value in (None, "", DEFAULT_CHOICE):
+        return None
+    if value not in REASONING_EFFORTS:
+        raise gr.Error(f"Unknown reasoning effort {value!r}")
+    return value  # narrowed by the check
 
 
 def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
@@ -2049,12 +2154,12 @@ _OUTCOMES: dict[EditStatus, str] = {
     "applied": "applied",
     "rejected": "rejected",
     "stale": "stale",
-    "redo": "to regenerate",
+    "redo": "to ask again",
 }
 
 
 def _outcome_summary(outcome: dict[int, EditStatus]) -> str:
-    """E.g. '2 applied, 1 rejected, 1 to regenerate'."""
+    """E.g. '2 applied, 1 rejected, 1 to ask again'."""
     counts = [(sum(v == s for v in outcome.values()), label) for s, label in _OUTCOMES.items()]
     return ", ".join(f"{n} {label}" for n, label in counts if n)
 
@@ -2146,7 +2251,8 @@ def _settings_note(run: RunRecord, records: Sequence[StepRecord], *, story: bool
         f"*{_settings_label(records)}* now: {values(lambda r: r.step.model_id)} · {words}"
         f"temperature {values(lambda r: r.step.settings.temperature)} · "
         f"min_p {values(lambda r: r.step.settings.min_p)} · "
-        f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))}"
+        f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))} · "
+        f"reasoning {values(lambda r: reasoning_label(r.step.settings))}"
     ) + (
         f". The story's: temperature {run.settings.temperature} · min_p {run.settings.min_p} · "
         f"max_tokens {_limit(run.settings.max_tokens)}"
@@ -2175,8 +2281,8 @@ def _chapters_label(numbers: Sequence[int]) -> str:
     return f"Chapters {numbers[0]}–{numbers[-1]}"
 
 
-def _fork_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
-    """The steps a run can be forked from: those written."""
+def _rework_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
+    """The steps to review again or fork from: those written."""
     return [(r.step.label, r.step.index) for r in steps if r.status == "done"]
 
 
@@ -2279,6 +2385,15 @@ def _run_models(run: RunRecord) -> str:
     return f"{run.planner_model} / {run.writer_model}"
 
 
+def _run_title(run: RunRecord) -> str:
+    """The list's title: until an unfinished story has one, 'planner--writer--id'."""
+    if run.title:
+        return run.title
+    if run.status == "completed":
+        return "—"
+    return f"{run.planner_model}--{run.writer_model}--{run.id[:8]}"
+
+
 def _run_row(run: RunRecord) -> list[str]:
     prompt = run.story_prompt.replace("\n", " ")
     return [
@@ -2287,14 +2402,14 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
-        f"{PUBLISHED_MARK} {run.title or '—'}" if run.published_at else run.title or "—",
+        f"{PUBLISHED_MARK} {_run_title(run)}" if run.published_at else _run_title(run),
         run.genre_name,
         _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",
     ]
 
 
-def _step_row(record: StepRecord) -> list[str | int]:
+def _step_row(record: StepRecord, steps: Sequence[StepRecord]) -> list[str | int]:
     seconds = ""
     if record.started_at and record.finished_at:
         seconds = f"{(record.finished_at - record.started_at).total_seconds():.0f}"
@@ -2302,7 +2417,7 @@ def _step_row(record: StepRecord) -> list[str | int]:
         record.step.index,
         record.step.label,
         record.step.model_id,
-        record.status,
+        _step_status(record, steps),
         record.attempts,
         "" if record.input_tokens is None else str(record.input_tokens),
         "" if record.cache_read_tokens is None else str(record.cache_read_tokens),
@@ -2311,6 +2426,13 @@ def _step_row(record: StepRecord) -> list[str | int]:
         _versions_summary(record),
         "\n".join(record.notes),
     ]
+
+
+def _step_status(record: StepRecord, steps: Sequence[StepRecord]) -> str:
+    """A step's status, flagged if it was drafted before an earlier step changed."""
+    if record.status == "done" and changed_since_draft(steps, record):
+        return "done ⚠️ earlier steps changed since"
+    return record.status
 
 
 def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
@@ -2336,11 +2458,15 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         lines.append(f"**Error:** `{run.error}`")
     s = run.settings
     editor = f" · editor {run.editor.model_id}" if run.editor else ""
+    efforts = (s.planner_reasoning, s.writer_reasoning)
+    reasoning = (
+        " · reasoning " + " / ".join(e or DEFAULT_CHOICE for e in efforts) if any(efforts) else ""
+    )
     copied = f" · copy of `{run.copied_from[:8]}`" if run.copied_from else ""
     lines.append(
         f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
         f"temperature {s.temperature} · min_p {s.min_p} · "
-        f"max_tokens {_limit(s.max_tokens)}{editor} · "
+        f"max_tokens {_limit(s.max_tokens)}{reasoning}{editor} · "
         f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`{copied}"
         "</small>"
     )

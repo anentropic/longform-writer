@@ -23,7 +23,7 @@ from longform_writer.ui import (
     _comment_box,
     _fingerprint,
     _guidance_slots,
-    _regenerate_box,
+    _redo_box,
     _settings_label,
     build_app,
     edit_diff_html,
@@ -32,6 +32,7 @@ from longform_writer.ui import (
 
 from .conftest import (
     CAPPED_CONFIG,
+    MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
     TITLE_REPLY,
     FakeLLM,
@@ -126,6 +127,23 @@ def test_delete_removes_exports_and_forced_render_clears_workspace(
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
 
 
+def test_an_untitled_story_is_listed_by_its_models_and_id(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    create_run(repo, workspace)
+
+    def listed_title() -> str:
+        _fingerprint, table, *_ = handler(app, "force_render")("run1")
+        return table["data"][0][5]
+
+    assert listed_title() == "run/model--run/model--run1"
+    finish_run(repo)  # finished with no Finalise to title it
+    assert listed_title() == "—"
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    assert listed_title() == "Title"
+
+
 def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
     create_run(repo, workspace)
     repo.set_status("run1", "running")
@@ -209,6 +227,7 @@ def test_generate_uses_edited_guidance_and_background(
         "(default)",
         None,  # not a sequel
         False,
+        *["(default)"] * 3,  # reasoning: planner, writer, editor
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -279,7 +298,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, *["(default)"] * 6, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -310,8 +329,10 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
-    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *per_step = rest
+    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *rest = rest
+    planner_reasoning, writer_reasoning, editor_reasoning, *per_step = rest
     return {
+        "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
         "mode": mode,
         "use_editor": use_editor,
         "editor_model": editor_model,
@@ -564,7 +585,7 @@ def test_generate_with_interactive_mode_and_editor(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False,
-            *["(default)"] * 3, *NOIR_GUIDANCE,
+            *["(default)"] * 6, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
         ids.append(run_id)
@@ -589,12 +610,83 @@ def test_generate_with_interactive_mode_and_editor(
     assert form["editor_model"] == "(default)"
 
 
+def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace, jobs: JobManager):
+    app = build_app(workspace, repo, jobs)
+    gen = workspace.config.generation
+    _tabs, run_id, _ = handler(app, "start_run")(
+        "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+        gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
+        None, False, "high", "(default)", "none", *["(default)"] * 3, *NOIR_GUIDANCE,
+    )  # fmt: skip
+    jobs.wait(run_id, timeout=10)
+
+    run = repo.get_run(run_id)
+    assert run is not None and run.editor is not None
+    assert (run.settings.planner_reasoning, run.settings.writer_reasoning) == ("high", None)
+    assert run.editor.settings.reasoning == "none"
+    assert {(r.step.kind, r.step.settings.reasoning) for r in repo.get_steps(run_id)} == {
+        ("prompt", "high"),
+        ("chapter", None),
+    }
+    _fingerprint, _table, _ids, _detail, header, *_ = handler(app, "force_render")(run_id)
+    assert "reasoning high / (default) · editor ed/model" in header
+    # reusing the run brings them back
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["reasoning"] == ("high", "(default)", "none")
+
+    with pytest.raises(gr.Error, match="Unknown reasoning effort"):
+        handler(app, "start_run")(
+            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+            None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
+            *NOIR_GUIDANCE,
+        )  # fmt: skip
+
+
+def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Path):
+    config = MINIMAL_CONFIG.replace("  test/other:\n", "  test/other:\n    efforts: [none, low]\n")
+    workspace = load_workspace(write_workspace(tmp_path, config=config))
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    app = build_app(workspace, repo, jobs)
+    try:
+        gen = workspace.config.generation
+        # the plan is written by test/other
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            handler(app, "start_run")(
+                "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+                gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+                None, False, "high", "(default)", "(default)", *["(default)"] * 3,
+                *NOIR_GUIDANCE,
+            )  # fmt: skip
+        assert repo.list_runs() == []
+
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm, on run/model, in review
+        save = handler(app, "save_settings")
+        save("run1", REVIEWING, None, None, None, None, None, "high")
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            handler(app, "regenerate")("run1", "test/other")
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            save("run1", REVIEWING, "test/other", None, None, None, None, None)
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            save("run1", "plan", None, None, None, None, None, "high")
+        steps = repo.get_steps("run1")
+        assert [r.step.model_id for r in steps[:2]] == ["run/model", "test/other"]
+        assert steps[1].step.settings.reasoning is None
+        save("run1", "plan", None, None, None, None, None, "none")
+        assert repo.get_steps("run1")[1].step.settings.reasoning == "none"
+    finally:
+        jobs.shutdown()
+
+
 def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     """The review panel's parts of a forced render."""
     values = handler(app, "force_render")(run_id)
     header, complete, *_rest = values[4:]
     panel, review_header, chat, send, accept, accept_finish, regenerate = values[9:16]
-    settings_panel, settings_steps, settings_btn, fork_step, fork_btn, revisions = values[16:22]
+    settings_panel, settings_steps, settings_btn = values[16:19]
+    rework_step, review_again, fork, revisions = values[19:23]
     return {
         "header": header,
         "complete": complete,
@@ -603,14 +695,14 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
         "chat": chat,
         "buttons": (send, accept, accept_finish, regenerate),
         "settings": (settings_panel, settings_steps["choices"], settings_btn),
-        "fork": (fork_step["choices"], fork_btn),
+        "rework": (rework_step["choices"], review_again, fork),
         "revisions": revisions,
         "steps": values[-1],
     }
 
 
 # Step settings' model and settings, empty: each step keeps its own
-KEEP = (None, None, None, None, None)
+KEEP = (None, None, None, None, None, None)
 
 
 class TestReview:
@@ -776,7 +868,7 @@ class TestReview:
                 jobs.wait("run1", timeout=10)
             assert describe("run1", REVIEWING) == (
                 "*Chapter 1* now: run/model · ~1000 words · temperature 0.7 · min_p 0.1 · "
-                "max_tokens 8000"
+                "max_tokens 8000 · reasoning model default"
             )
             with pytest.raises(gr.Error, match="Invalid settings"):
                 save("run1", REVIEWING, None, None, None, 2, None)  # min_p above 1
@@ -820,6 +912,33 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_reasoning_effort_in_step_settings(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm in review
+        app = build_app(workspace, repo, jobs)
+        save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
+
+        *cleared, note = save("run1", REVIEWING, None, None, None, None, None, "high")
+        assert tuple(cleared) == KEEP
+        assert note.endswith("reasoning high")
+        # kept on another model, whose own setting comes with it for when it's reset
+        handler(app, "regenerate")("run1", "test/other")
+        jobs.wait("run1", timeout=10)
+        settings = repo.get_steps("run1")[0].step.settings
+        assert (settings.reasoning, settings.extras) == (
+            "high",
+            {"openrouter_reasoning": {"effort": "low"}},
+        )
+        save("run1", REVIEWING, None, None, None, None, None, "(default)")
+        assert repo.get_steps("run1")[0].step.settings.reasoning is None
+        assert describe("run1", REVIEWING).endswith("reasoning low (config.yaml)")
+
+        save("run1", ALL_AHEAD, None, None, None, None, None, "none")
+        assert {r.step.settings.reasoning for r in repo.get_steps("run1")[1:]} == {"none"}
+
     def test_settings_for_every_step_ahead_and_the_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -843,7 +962,8 @@ class TestReview:
         note = handler(app, "describe_settings")("run1", ALL_AHEAD)
         assert note == (
             "*Chapters 1–3* now: test/other · ~1200 words · temperature 0.7 · min_p 0.1 · "
-            "max_tokens unlimited. The story's: temperature 0.7 · min_p 0.1 · "
+            "max_tokens unlimited · reasoning low (config.yaml). The story's: temperature 0.7 · "
+            "min_p 0.1 · "
             "max_tokens unlimited"
         )
 
@@ -912,7 +1032,7 @@ class TestReview:
         assert "editor ed/model" in view["header"]
 
 
-class TestFork:
+class TestRework:
     def finished_app(
         self, repo: Repository, workspace: Workspace
     ) -> tuple[gr.Blocks, JobManager, FakeLLM]:
@@ -929,8 +1049,8 @@ class TestFork:
         app, jobs, llm = self.finished_app(repo, title_workspace)
         try:
             original = repo.get_steps("run1")
-            _, fork_btn = review_view(app)["fork"]
-            assert fork_btn.interactive
+            _, review_again, fork_btn = review_view(app)["rework"]
+            assert review_again.interactive and fork_btn.interactive
             with pytest.raises(gr.Error, match="Choose a step"):
                 handler(app, "fork")("run1", None)
 
@@ -962,7 +1082,7 @@ class TestFork:
                 ("Chapter 3 · run/model", "chapters"),
                 ("Title · run/model", "title"),
             ]
-            assert view["fork"][0] == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
+            assert view["rework"][0] == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
 
             with pytest.raises(gr.Error, match="Choose a model or a setting"):
                 handler(app, "save_settings")(fork_id, "chapters", " ", *KEEP[1:])
@@ -988,7 +1108,57 @@ class TestFork:
         finally:
             jobs.shutdown()
 
-    def test_fork_needs_a_written_step_and_an_idle_run(
+    def test_review_a_chapter_again_in_place(self, repo: Repository, title_workspace: Workspace):
+        app, jobs, llm = self.finished_app(repo, title_workspace)
+        try:
+            original = repo.get_steps("run1")
+            with pytest.raises(gr.Error, match="Choose a step"):
+                handler(app, "review_again")("run1", None)
+
+            handler(app, "review_again")("run1", 4)  # Chapter 2
+            run = repo.get_run("run1")
+            assert run is not None
+            assert (run.status, run.mode, run.finished_at) == ("awaiting_review", "one-shot", None)
+            steps = repo.get_steps("run1")
+            assert (steps[3].status, steps[3].output) == ("review", original[3].output)
+            assert steps[4:] == original[4:]
+            view = review_view(app)
+            assert view["review_header"].startswith("### Reviewing *Chapter 2*")
+            assert all(button.interactive for button in view["buttons"])
+            assert view["chat"][-1]["content"] == original[3].output
+            # one step in review at a time
+            assert not view["rework"][1].interactive
+            with pytest.raises(gr.Error, match="Accept the step in review first"):
+                handler(app, "review_again")("run1", 3)
+
+            handler(app, "send_feedback")("run1", "Darker.")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "awaiting_review"  # paused again
+            chapter2 = repo.get_steps("run1")[3]
+            assert chapter2.versions[-1].output == "[run/model] Revise it: Darker."
+            assert chapter2.output == original[3].output  # until it's accepted
+            # nor are the steps after it flagged until then
+            rows = review_view(app)["steps"]["data"]
+            assert [row[3] for row in rows] == ["done"] * 3 + ["review", "done", "done"]
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and (run.status, run.steps_done) == ("completed", 6)
+            steps = repo.get_steps("run1")
+            assert steps[3].output == "[run/model] Revise it: Darker."
+            # the steps after it are kept, flagged as drafted before it changed
+            assert [r.output for r in steps[4:]] == [r.output for r in original[4:]]
+            rows = review_view(app)["steps"]["data"]
+            assert [row[3] for row in rows] == [
+                "done", "done", "done", "done", *["done ⚠️ earlier steps changed since"] * 2
+            ]  # fmt: skip
+            assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 1
+        finally:
+            jobs.shutdown()
+
+    def test_rework_needs_a_written_step_and_an_idle_run(
         self, repo: Repository, workspace: Workspace
     ):
         app, jobs, _llm = self.finished_app(repo, workspace)
@@ -996,12 +1166,16 @@ class TestFork:
             repo.set_status("run1", "running")
             with pytest.raises(gr.Error, match="Forking is available once nothing is running"):
                 handler(app, "fork")("run1", 3)
+            with pytest.raises(gr.Error, match="Reviewing a step again is available once"):
+                handler(app, "review_again")("run1", 3)
             with pytest.raises(gr.Error, match="Changing settings is available once"):
                 handler(app, "save_settings")("run1", "chapters", "test/other", *KEEP[1:])
             repo.set_status("run1", "completed")
-            repo.reopen_step("run1", 5)
+            repo.set_step_status("run1", 5, "pending")
             with pytest.raises(gr.Error, match="Fork from a step that's been written"):
                 handler(app, "fork")("run1", 5)
+            with pytest.raises(gr.Error, match="Review a step that's been written"):
+                handler(app, "review_again")("run1", 5)
             with pytest.raises(gr.Error, match="all been written"):
                 handler(app, "save_settings")("run1", "plan", "test/other", *KEEP[1:])
             assert len(repo.list_runs()) == 1
@@ -1017,13 +1191,13 @@ def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
 
 def revise_tab(values: list[Any]) -> dict[str, Any]:
     """The Revise tab's parts of a render, in `view_outputs` order."""
-    note, chat, key, ticks, regenerate, apply, copy, reject, send, editor_pass, redo = values[22:33]
+    note, chat, key, ticks, ask_again, apply, copy, reject, send, editor_pass, redo = values[23:34]
     return {
         "note": note,
         "chat": chat,
         "key": key,
         "ticks": ticks,
-        "regenerate": regenerate,
+        "ask_again": ask_again,
         "apply": apply,
         "copy": copy,
         "reject": reject,
@@ -1042,19 +1216,19 @@ def test_settings_label_names_steps_in_the_story_order(repo: Repository, workspa
     assert _settings_label(steps[1:]) == "Plan, Chapters 1–3"
 
 
-def test_an_edits_apply_and_regenerate_boxes_are_exclusive():
-    # ticking Regenerate unticks Apply and shows the comment, kept with it
-    ticked, redo, apply, comment = _regenerate_box(2)(True, [1, 2], {}, "Darker.")
+def test_an_edits_apply_and_ask_again_boxes_are_exclusive():
+    # ticking Ask again unticks Apply and shows the comment, kept with it
+    ticked, redo, apply, comment = _redo_box(2)(True, [1, 2], {}, "Darker.")
     assert (ticked, redo, apply, comment.visible) == ([1], {2: "Darker."}, False, True)
     assert _comment_box(2)("Darker still.", redo) == {2: "Darker still."}
     assert _comment_box(3)("Not this one.", redo) == redo  # not being regenerated
-    # ticking Apply again unticks Regenerate and hides the comment
-    ticked, redo, regenerate, comment = _apply_box(2)(True, ticked, redo)
-    assert (ticked, redo, regenerate, comment.visible) == ([1, 2], {}, False, False)
+    # ticking Apply again unticks Ask again and hides the comment
+    ticked, redo, again, comment = _apply_box(2)(True, ticked, redo)
+    assert (ticked, redo, again, comment.visible) == ([1, 2], {}, False, False)
     # unticking either leaves the other alone: the edit is rejected
-    ticked, redo, regenerate, _comment = _apply_box(2)(False, ticked, redo)
-    assert (ticked, redo, regenerate) == ([1], {}, gr.update())
-    ticked, redo, apply, comment = _regenerate_box(3)(False, ticked, {3: ""}, "")
+    ticked, redo, again, _comment = _apply_box(2)(False, ticked, redo)
+    assert (ticked, redo, again) == ([1], {}, gr.update())
+    ticked, redo, apply, comment = _redo_box(3)(False, ticked, {3: ""}, "")
     assert (ticked, redo, apply, comment.visible) == ([1], {}, gr.update(), False)
 
 
@@ -1122,7 +1296,7 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_regenerate_sends_edits_back_to_the_chat(self, repo: Repository, workspace: Workspace):
+    def test_ask_again_sends_edits_back_to_the_chat(self, repo: Repository, workspace: Workspace):
         redone: Reply = {
             "message": "Scrawled it.",
             "edits": [
@@ -1135,13 +1309,13 @@ class TestRevise:
             handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS)
             jobs.wait("run1", timeout=10)
             view = revise_tab(handler(app, "force_render")("run1"))
-            assert view["regenerate"] == {}
-            assert "tick **Regenerate**" in view["note"]
+            assert view["ask_again"] == {}
+            assert "tick **Ask again**" in view["note"]
 
             handler(app, "apply_ticked")("run1", "run1:1", [1], {2: "Rougher."})
             jobs.wait("run1", timeout=10)
             view = revise_tab(handler(app, "force_render")("run1", "run1:1"))
-            assert (view["key"], view["ticks"], view["regenerate"]) == ("run1:2", [1], {})
+            assert (view["key"], view["ticks"], view["ask_again"]) == ("run1:2", [1], {})
             assert "[run/model] Wrote chapter 1." in view["story"]
             # the request asking again is the chat's next message
             assert [m["role"] for m in view["chat"]] == ["user", "assistant"] * 2
@@ -1258,16 +1432,25 @@ class TestRevise:
             handler(app, "apply_ticked")("run1", "run1:1", [1, 2])
             view = revise_tab(handler(app, "force_render")("run1"))
             assert view["redo"].visible
-            assert "**Redo Finalise** updates the title" in view["note"]
+            assert "**Redo Finalise** writes the title" in view["note"]
 
             handler(app, "redo_finalise")("run1")
             jobs.wait("run1", timeout=10)
+            # written again for review, whatever the run's mode
             run = repo.get_run("run1")
-            assert run is not None and (run.status, run.steps_done) == ("completed", 6)
+            assert run is not None and (run.status, run.mode) == ("awaiting_review", "one-shot")
             titles = [m for _, m in llm.calls if last_prompt(m).startswith("Title it")]
             assert len(titles) == 2
             # the second Finalise replayed the edited chapters
             assert "Wrote chapter 1." in str(titles[-1])
+            view = review_view(app)
+            assert view["review_header"].startswith("### Reviewing *Title*")
+            assert all(button.interactive for button in view["buttons"])
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and (run.status, run.steps_done) == ("completed", 6)
             assert not revise_tab(handler(app, "force_render")("run1"))["redo"].visible
             # rewritten in place: the first Finalise is still in its history
             title = repo.get_steps("run1")[-1]
@@ -1448,7 +1631,7 @@ class TestPastRounds:
             handler(app, "reject_all")("run1", "run1:1")
             handler(app, "apply_ticked")("run1", "run1:2", [1])
 
-            choices = handler(app, "force_render")("run1")[33]["choices"]
+            choices = handler(app, "force_render")("run1")[34]["choices"]
             assert choices == [
                 ("#2 · Editor pass · b/model · 1 edits: 1 applied", 2),
                 ("#1 · Editor pass · a/model · 1 edits: 1 rejected", 1),
@@ -1489,13 +1672,13 @@ CHAPTER_1 = "[run/model] Write chapter 1."
 
 def edit_tab(values: list[Any]) -> dict[str, Any]:
     """The Edit tab's parts of a render, in `view_outputs` order."""
-    note, step, save = values[35:38]
+    note, step, save = values[36:39]
     return {
         "note": note,
         "choices": step["choices"],
         "save": save,
         "header": values[4],
-        "revisions": values[21],
+        "revisions": values[22],
         "story": values[-4],
         "steps": values[-1],
     }
@@ -1688,11 +1871,11 @@ class TestEdit:
 def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
-    assert handler(app, "force_render")("run1")[39] == ""  # nothing written yet
+    assert handler(app, "force_render")("run1")[40] == ""  # nothing written yet
 
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
-    nav = handler(app, "force_render")("run1")[39]
+    nav = handler(app, "force_render")("run1")[40]
     assert nav.startswith('<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>')
     assert nav.count("data-chapter=") == 4  # Top and 3 chapters
     assert '<a href="#" data-chapter="3">Ch 3</a></nav>' in nav
@@ -1705,22 +1888,22 @@ class TestPublished:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         render, set_published = handler(app, "force_render"), handler(app, "set_published")
-        box = render("run1")[38]
+        box = render("run1")[39]
         # nothing to read yet
         assert (box.value, box.interactive) == (False, False)
         with pytest.raises(gr.Error, match="once it has a chapter"):
             set_published("run1", True)
 
         finish_run(repo)
-        assert render("run1")[38].interactive
+        assert render("run1")[39].interactive
         set_published("run1", True)
         _fingerprint, table, *_rest = values = render("run1")
-        assert values[38].value is True
+        assert values[39].value is True
         assert table["data"][0][5] == "📖 —"
         assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
 
         set_published("run1", False)
-        assert render("run1")[38].value is False
+        assert render("run1")[39].value is False
         assert 'data-nav="story/run1"' not in handler(app, "refresh_library")("")
 
     def test_the_library_refreshes_where_it_is(

@@ -19,7 +19,7 @@ from .conftest import (
 )
 
 if TYPE_CHECKING:
-    from longform_writer.config import Workspace
+    from longform_writer.config import ReasoningEffort, Workspace
 
 
 def test_shipped_workspace_loads():
@@ -36,6 +36,48 @@ def test_shipped_workspace_loads():
     assert workspace.config.planner_model in workspace.config.models
     assert workspace.config.writer_model in workspace.config.models
     assert "Space Western" in workspace.genres
+
+
+def test_shipped_models_take_their_own_reasoning():
+    config = load_workspace(REPO_ROOT / "config.yaml").config
+    assert set(config.model_efforts) == set(config.models)  # each lists its efforts
+    for model_id, settings in config.models.items():
+        own = settings.get("openrouter_reasoning", {})
+        if "effort" in own:
+            assert config.effort_problem(model_id, own["effort"]) is None
+        if own.get("enabled") is False:
+            assert config.effort_problem(model_id, "none") is None
+
+
+class TestModelEfforts:
+    EFFORTS_CONFIG = MINIMAL_CONFIG.replace(
+        "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
+    )
+
+    def test_listed_under_a_model_and_not_sent_with_it(self, tmp_path: Path):
+        config = load_workspace(write_workspace(tmp_path, config=self.EFFORTS_CONFIG)).config
+        assert config.models["test/other"] == {"openrouter_reasoning": {"effort": "low"}}
+        assert config.model_efforts == {"test/other": ("none", "low")}
+        assert config.effort_problem("test/other", "high") == (
+            "test/other takes reasoning none, low, not high"
+        )
+        fine: list[tuple[str, ReasoningEffort | None]] = [
+            ("test/other", "low"),
+            ("test/other", None),  # the model's own
+            ("x/y", "high"),  # unlisted: any
+        ]
+        for model_id, effort in fine:
+            assert config.effort_problem(model_id, effort) is None
+
+    def test_unknown_effort_is_rejected(self, tmp_path: Path):
+        config = self.EFFORTS_CONFIG.replace("[none, low]", "[low, extreme]")
+        with pytest.raises(ConfigError, match="model_efforts"):
+            load_workspace(write_workspace(tmp_path, config=config))
+
+    def test_not_listed_apart_from_the_models(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "model_efforts:\n  test/other: [low]\n"
+        with pytest.raises(ConfigError, match="under it in `models`"):
+            load_workspace(write_workspace(tmp_path, config=config))
 
 
 def test_empty_step_values_mean_defaults(workspace: Workspace):
