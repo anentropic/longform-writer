@@ -25,10 +25,12 @@ Private Python application (not a published library). Docs live in README.md onl
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive
-  run, pauses the run as `awaiting_review` with the step in `review`. `repo.reopen_step` sets a
-  done step's `rewrite` flag so it's written again in place (Redo Finalise), keeping its
-  versions and the steps after it; `repo.regenerate_step` does the same for a step in review
-  (Regenerate), switching its model and `settings.extras`. Step settings
+  run, pauses the run as `awaiting_review` with the step in `review`. `repo.review_step` puts
+  a done step back in review in place (Review here; with `rewrite`, Redo Finalise), keeping its
+  versions and the steps after it: a step in `review` pauses the run whatever its mode, and once
+  it's accepted the run carries on from where it was. `repo.regenerate_step` sets a step in
+  review's `rewrite` flag so it's written again (Regenerate), switching its model and
+  `settings.extras`. Step settings
   (`repo.set_step_settings`) sets the model and settings of steps not written yet, or the one
   in review, without writing them (and the run's own, for every step ahead); a new word count
   re-renders a chapter's prompt (`pipeline.reword_prompt`, only while its prompt file still
@@ -61,8 +63,8 @@ Private Python application (not a published library). Docs live in README.md onl
   while a round is open, and `changed_since_draft` flags a step in review drafted before an
   earlier step changed. Rounds run via `JobManager.submit_revision`, which leaves the run's
   status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator.
-  Edits sent back to redo (status `redo`, with the author's `comment`) are asked for again by
-  `start_redo`: a chat round whose request (`redo_request`) quotes them, limited to their parts.
+  Edits sent back to redo (Ask again; status `redo`, with the author's `comment`) are asked
+  for again by `start_redo`: a chat round whose request (`redo_request`) quotes them, limited to their parts.
   `reopen_round` offers a decided round's unapplied edits as a new round; `restore_before_round`
   puts steps finished by a round's `applied_at` back to their text from before it (as `restore`
   versions), or refuses if `text_as_of` finds any step's text from then lost. `applied_at` is set only

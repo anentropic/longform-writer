@@ -1071,7 +1071,7 @@ class TestInteractive:
 
 
 @pytest.mark.anyio
-async def test_reopened_step_is_rewritten_in_place(repo: Repository, tmp_path: Path):
+async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, tmp_path: Path):
     config = TITLE_CONFIG + "  epilogue:\n"
     prompts = {**TITLE_PROMPTS, "epilogue": "Write an epilogue."}
     workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
@@ -1080,9 +1080,17 @@ async def test_reopened_step_is_rewritten_in_place(repo: Repository, tmp_path: P
     await generate_run(run_id, repo, llm)
     epilogue = repo.get_steps(run_id)[-1]
 
-    repo.reopen_step(run_id, 6)  # the title step
+    repo.review_step(run_id, 6, rewrite=True)  # the title step
     title = repo.get_steps(run_id)[5]
-    assert (title.status, title.rewrite, title.output) == ("pending", True, TITLE_REPLY)
+    assert (title.status, title.rewrite, title.output) == ("review", True, TITLE_REPLY)
+    await generate_run(run_id, repo, llm)
+
+    # a one-shot run pauses for it, its output kept until it's accepted
+    run = repo.get_run(run_id)
+    assert run is not None and (run.status, run.mode) == ("awaiting_review", "one-shot")
+    title = repo.get_steps(run_id)[5]
+    assert (title.status, title.rewrite, title.output) == ("review", False, TITLE_REPLY)
+    promote(repo, run_id, title)
     await generate_run(run_id, repo, llm)
 
     run = repo.get_run(run_id)
