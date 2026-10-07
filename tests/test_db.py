@@ -611,6 +611,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE runs DROP COLUMN previous_story_json")
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
         conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")
+        conn.execute("ALTER TABLE steps DROP COLUMN review_from")
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
@@ -703,6 +704,7 @@ class TestPublished:
                 "UPDATE runs SET previous_story_json = json_remove(previous_story_json, '$.run_id')"
             )
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
+            conn.execute("ALTER TABLE steps DROP COLUMN review_from")
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -730,6 +732,7 @@ class TestPublished:
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
+            conn.execute("ALTER TABLE steps DROP COLUMN review_from")
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 

@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS steps (
     notes TEXT NOT NULL DEFAULT '[]',
     cache_read_tokens INTEGER,
     rewrite INTEGER NOT NULL DEFAULT 0,
+    review_from INTEGER,
     PRIMARY KEY (run_id, step_index)
 );
 CREATE TABLE IF NOT EXISTS step_versions (
@@ -263,6 +264,8 @@ _MIGRATIONS = {
     ],
     # the author's comment on an edit sent back to be redone
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
+    # a written step's latest version when it was put back in review, for Cancel
+    15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
 }
 
 _RUN_SELECT = """
@@ -601,12 +604,13 @@ class Repository:
 
         One never accepted goes back to be written afresh, its drafts kept as versions. One
         put back in review (`review_step`) keeps the text it had: saved again as a `restore`
-        version if drafts or feedback came since, so they don't count as its latest.
+        version if drafts or feedback came since (`review_from`), so they don't count as its
+        latest, even a revision that left its text as it was.
         """
         now = _ts(_now())
         with self._connect() as conn:
-            (output,) = conn.execute(
-                "SELECT output FROM steps WHERE run_id = ? AND step_index = ?",
+            output, review_from = conn.execute(
+                "SELECT output, review_from FROM steps WHERE run_id = ? AND step_index = ?",
                 (run_id, step_index),
             ).fetchone()
             if output is None:
@@ -617,11 +621,15 @@ class Repository:
                 )
             else:
                 latest = conn.execute(
-                    """SELECT output FROM step_versions WHERE run_id = ? AND step_index = ?
-                    ORDER BY version DESC LIMIT 1""",
+                    """SELECT version, output FROM step_versions
+                    WHERE run_id = ? AND step_index = ? ORDER BY version DESC LIMIT 1""",
                     (run_id, step_index),
                 ).fetchone()
-                if latest is None or latest[0] != output:
+                if review_from is not None:  # anything since it was put back in review
+                    changed = latest is not None and latest[0] > review_from
+                else:  # put back in review before schema 15 recorded when
+                    changed = latest is None or latest[1] != output
+                if changed:
                     _insert_version(
                         conn,
                         run_id,
@@ -634,7 +642,7 @@ class Repository:
                         now,
                     )
                 conn.execute(
-                    """UPDATE steps SET status = 'done', rewrite = 0
+                    """UPDATE steps SET status = 'done', rewrite = 0, review_from = NULL
                     WHERE run_id = ? AND step_index = ?""",
                     (run_id, step_index),
                 )
@@ -1043,9 +1051,12 @@ def _set_step_model(
 
 
 def _review(conn: sqlite3.Connection, run_id: str, step_index: int, *, rewrite: bool) -> None:
-    """Put a step in review, and its run waiting for it."""
+    """Put a written step back in review, and its run waiting for it."""
     conn.execute(
-        "UPDATE steps SET status = 'review', rewrite = ? WHERE run_id = ? AND step_index = ?",
+        """UPDATE steps SET status = 'review', rewrite = ?, review_from = (
+            SELECT MAX(version) FROM step_versions v
+            WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+        ) WHERE run_id = ? AND step_index = ?""",
         (int(rewrite), run_id, step_index),
     )
     conn.execute(
