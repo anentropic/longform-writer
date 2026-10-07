@@ -30,6 +30,7 @@ from longform_writer.pipeline import (
     FEEDBACK_NOTE,
     StepFailedError,
     build_history,
+    changed_since_draft,
     clean_output,
     generate_run,
     parse_finalise,
@@ -1070,8 +1071,28 @@ class TestInteractive:
         assert run is not None and (run.status, run.title) == ("completed", "The Last Witness")
 
 
+def test_changed_since_draft_counts_accepted_text(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    finish_run(repo)  # done with no versions, as before versions were kept
+    repo.edit_step("run1", 3, output="Chapter ONE.")
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Chapter 1"]
+
+    # a step in review's new versions count once it's accepted
+    repo.review_step("run1", 2)
+    repo.add_feedback("run1", 2, model_id="run/model", feedback="Darker.", prompt="Darker.")
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Chapter 1"]
+    repo.fill_version("run1", 2, 2, output="A darker plan.")
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Chapter 1"]
+    promote(repo, "run1", steps[1])
+    steps = repo.get_steps("run1")
+    assert changed_since_draft(steps, steps[4]) == ["Plan", "Chapter 1"]
+
+
 @pytest.mark.anyio
-async def test_reopened_step_is_rewritten_in_place(repo: Repository, tmp_path: Path):
+async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, tmp_path: Path):
     config = TITLE_CONFIG + "  epilogue:\n"
     prompts = {**TITLE_PROMPTS, "epilogue": "Write an epilogue."}
     workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
@@ -1080,9 +1101,17 @@ async def test_reopened_step_is_rewritten_in_place(repo: Repository, tmp_path: P
     await generate_run(run_id, repo, llm)
     epilogue = repo.get_steps(run_id)[-1]
 
-    repo.reopen_step(run_id, 6)  # the title step
+    repo.review_step(run_id, 6, rewrite=True)  # the title step
     title = repo.get_steps(run_id)[5]
-    assert (title.status, title.rewrite, title.output) == ("pending", True, TITLE_REPLY)
+    assert (title.status, title.rewrite, title.output) == ("review", True, TITLE_REPLY)
+    await generate_run(run_id, repo, llm)
+
+    # a one-shot run pauses for it, its output kept until it's accepted
+    run = repo.get_run(run_id)
+    assert run is not None and (run.status, run.mode) == ("awaiting_review", "one-shot")
+    title = repo.get_steps(run_id)[5]
+    assert (title.status, title.rewrite, title.output) == ("review", False, TITLE_REPLY)
+    promote(repo, run_id, title)
     await generate_run(run_id, repo, llm)
 
     run = repo.get_run(run_id)

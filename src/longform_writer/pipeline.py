@@ -574,8 +574,9 @@ async def generate_run(
     """
     Run every pending step of a run in order, persisting each as it completes.
 
-    An interactive run stops at the first step waiting for review (`awaiting_review`); call
-    again once it has feedback or has been accepted. Safe to call again on a
+    An interactive run, or one with a step put back in review, stops at the first step
+    waiting for review (`awaiting_review`); call again once it has feedback or has been
+    accepted. Safe to call again on a
     failed/cancelled/interrupted run: completed steps and saved outputs are kept.
     """
     run = repo.get_run(run_id)
@@ -628,7 +629,8 @@ async def _process_step(
     if (pending := record.pending_feedback) is not None:
         await _revise(repo, run, steps, record, pending, model_factory, sleep)
         steps, record = current()
-    if run.mode == "interactive":
+    # a step put back in review (`review_step`) is reviewed in a one-shot run too
+    if run.mode == "interactive" or record.status == "review":
         if record.status != "review":
             repo.set_step_status(run.id, index, "review")
         return True
@@ -647,15 +649,22 @@ def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list
     """
     The earlier steps (their labels) changed since `record` was last drafted by its writer.
 
-    The draft didn't see their new text, as its feedback revisions and a rewrite will.
+    The draft didn't see their new text, as its feedback revisions and a rewrite will. A step
+    with no writer version (from before versions) was drafted when it was done. An earlier
+    step's new versions count once it's accepted, not while it's in review.
     """
-    drafted = max((v.created_at for v in record.versions if v.source == "writer"), default=None)
+    drafted = max(
+        (v.created_at for v in record.versions if v.source == "writer"),
+        default=record.finished_at,
+    )
     if drafted is None:
         return []
     return [
         r.step.label
         for r in steps
-        if r.step.index < record.step.index and any(v.created_at > drafted for v in r.versions)
+        if r.step.index < record.step.index
+        and r.status == "done"
+        and any(v.created_at > drafted for v in r.versions)
     ]
 
 
