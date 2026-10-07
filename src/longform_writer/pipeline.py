@@ -826,7 +826,15 @@ async def _attempts[T](
     problem = "no attempts made"
     hit_token_limit = False
     for number in range(first, first + settings.content_retries):
-        logger.info("Run %s step %d (%s) %s %d", run.id, step.index, step.label, label, number)
+        logger.info(
+            "Run %s step %d (%s) %s %d on %s",
+            run.id,
+            step.index,
+            step.label,
+            label,
+            number,
+            model_id,
+        )
         result: AgentRunResult[T] | None = None
         with capture_run_messages() as messages:
             try:
