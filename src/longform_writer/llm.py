@@ -42,4 +42,39 @@ def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
     }
     if settings.max_tokens is not None:  # else the model's own output limit
         merged["max_tokens"] = settings.max_tokens
+    if settings.reasoning is not None:
+        merged["openrouter_reasoning"] = {
+            **_other_reasoning_keys(merged.get("openrouter_reasoning")),
+            "effort": settings.reasoning,
+        }
     return cast("OpenRouterModelSettings", merged)
+
+
+def _other_reasoning_keys(reasoning: object) -> dict[str, Any]:
+    """A model's reasoning setting without its level, which an effort replaces (e.g. exclude)."""
+    if not isinstance(reasoning, dict):
+        return {}
+    return {
+        k: v
+        for k, v in cast("dict[str, Any]", reasoning).items()
+        if k not in ("effort", "enabled", "max_tokens")
+    }
+
+
+def reasoning_label(settings: StepSettings) -> str:
+    """The reasoning a step asks for: its effort, else the model's own from config.yaml."""
+    if settings.reasoning is not None:
+        return settings.reasoning
+    reasoning = settings.extras.get("openrouter_reasoning")
+    if not isinstance(reasoning, dict):
+        return "model default"
+    own = cast("dict[str, Any]", reasoning)
+    if "effort" in own:
+        level = str(own["effort"])
+    elif "max_tokens" in own:
+        level = f"{own['max_tokens']} tokens"
+    elif own.get("enabled") is False:
+        level = "none"
+    else:
+        return "model default"
+    return f"{level} (config.yaml)"

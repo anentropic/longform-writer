@@ -209,6 +209,7 @@ def test_generate_uses_edited_guidance_and_background(
         "(default)",
         None,  # not a sequel
         False,
+        *["(default)"] * 3,  # reasoning: planner, writer, editor
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -279,7 +280,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, *["(default)"] * 6, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -310,8 +311,10 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
-    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *per_step = rest
+    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *rest = rest
+    planner_reasoning, writer_reasoning, editor_reasoning, *per_step = rest
     return {
+        "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
         "mode": mode,
         "use_editor": use_editor,
         "editor_model": editor_model,
@@ -564,7 +567,7 @@ def test_generate_with_interactive_mode_and_editor(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False,
-            *["(default)"] * 3, *NOIR_GUIDANCE,
+            *["(default)"] * 6, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
         ids.append(run_id)
@@ -589,6 +592,39 @@ def test_generate_with_interactive_mode_and_editor(
     assert form["editor_model"] == "(default)"
 
 
+def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace, jobs: JobManager):
+    app = build_app(workspace, repo, jobs)
+    gen = workspace.config.generation
+    _tabs, run_id, _ = handler(app, "start_run")(
+        "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+        gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
+        None, False, "high", "(default)", "none", *["(default)"] * 3, *NOIR_GUIDANCE,
+    )  # fmt: skip
+    jobs.wait(run_id, timeout=10)
+
+    run = repo.get_run(run_id)
+    assert run is not None and run.editor is not None
+    assert (run.settings.planner_reasoning, run.settings.writer_reasoning) == ("high", None)
+    assert run.editor.settings.reasoning == "none"
+    assert {(r.step.kind, r.step.settings.reasoning) for r in repo.get_steps(run_id)} == {
+        ("prompt", "high"),
+        ("chapter", None),
+    }
+    _fingerprint, _table, _ids, _detail, header, *_ = handler(app, "force_render")(run_id)
+    assert "reasoning high / (default) · editor ed/model" in header
+    # reusing the run brings them back
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["reasoning"] == ("high", "(default)", "none")
+
+    with pytest.raises(gr.Error, match="Unknown reasoning effort"):
+        handler(app, "start_run")(
+            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+            None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
+            *NOIR_GUIDANCE,
+        )  # fmt: skip
+
+
 def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     """The review panel's parts of a forced render."""
     values = handler(app, "force_render")(run_id)
@@ -610,7 +646,7 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
 
 
 # Step settings' model and settings, empty: each step keeps its own
-KEEP = (None, None, None, None, None)
+KEEP = (None, None, None, None, None, None)
 
 
 class TestReview:
@@ -776,7 +812,7 @@ class TestReview:
                 jobs.wait("run1", timeout=10)
             assert describe("run1", REVIEWING) == (
                 "*Chapter 1* now: run/model · ~1000 words · temperature 0.7 · min_p 0.1 · "
-                "max_tokens 8000"
+                "max_tokens 8000 · reasoning model default"
             )
             with pytest.raises(gr.Error, match="Invalid settings"):
                 save("run1", REVIEWING, None, None, None, 2, None)  # min_p above 1
@@ -820,6 +856,33 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_reasoning_effort_in_step_settings(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm in review
+        app = build_app(workspace, repo, jobs)
+        save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
+
+        *cleared, note = save("run1", REVIEWING, None, None, None, None, None, "high")
+        assert tuple(cleared) == KEEP
+        assert note.endswith("reasoning high")
+        # kept on another model, whose own setting comes with it for when it's reset
+        handler(app, "regenerate")("run1", "test/other")
+        jobs.wait("run1", timeout=10)
+        settings = repo.get_steps("run1")[0].step.settings
+        assert (settings.reasoning, settings.extras) == (
+            "high",
+            {"openrouter_reasoning": {"effort": "low"}},
+        )
+        save("run1", REVIEWING, None, None, None, None, None, "(default)")
+        assert repo.get_steps("run1")[0].step.settings.reasoning is None
+        assert describe("run1", REVIEWING).endswith("reasoning low (config.yaml)")
+
+        save("run1", ALL_AHEAD, None, None, None, None, None, "none")
+        assert {r.step.settings.reasoning for r in repo.get_steps("run1")[1:]} == {"none"}
+
     def test_settings_for_every_step_ahead_and_the_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -843,7 +906,8 @@ class TestReview:
         note = handler(app, "describe_settings")("run1", ALL_AHEAD)
         assert note == (
             "*Chapters 1–3* now: test/other · ~1200 words · temperature 0.7 · min_p 0.1 · "
-            "max_tokens unlimited. The story's: temperature 0.7 · min_p 0.1 · "
+            "max_tokens unlimited · reasoning low (config.yaml). The story's: temperature 0.7 · "
+            "min_p 0.1 · "
             "max_tokens unlimited"
         )
 

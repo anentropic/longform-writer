@@ -41,7 +41,12 @@ from longform_writer.prompts import (
 if TYPE_CHECKING:
     from pydantic_ai import AgentRunResult
 
-    from longform_writer.config import GenerationSettings, PipelineStep, Workspace
+    from longform_writer.config import (
+        GenerationSettings,
+        PipelineStep,
+        ReasoningEffort,
+        Workspace,
+    )
     from longform_writer.db import Repository
     from longform_writer.domain import PreviousStory, RunRecord, StepVersion
     from longform_writer.llm import ModelFactory
@@ -199,6 +204,11 @@ def plan_steps(
                         step_config.min_response_chars, settings.min_response_chars
                     ),
                     extras=dict(config.models.get(model_id, {})),
+                    reasoning=(
+                        settings.writer_reasoning
+                        if kind == "chapter"
+                        else settings.planner_reasoning
+                    ),
                 ),
             )
         )
@@ -318,8 +328,13 @@ def plan_editor(
     settings: GenerationSettings,
     genre_guidance: Mapping[str, str] | None = None,
     background: str = "",
+    reasoning: ReasoningEffort | None = None,
 ) -> EditorSettings:
-    """The chapter editor's settings for a new run, with its instructions rendered."""
+    """
+    The chapter editor's settings for a new run, with its instructions rendered.
+
+    `reasoning` replaces the model's own reasoning effort (from config.yaml).
+    """
     config = workspace.config
     model_id = model_id.strip()
     return EditorSettings(
@@ -341,6 +356,7 @@ def plan_editor(
             max_tokens=settings.max_tokens,
             min_response_chars=0,  # an empty list of edits is a fine reply
             extras=dict(config.models.get(model_id, {})),
+            reasoning=reasoning,
         ),
     )
 
