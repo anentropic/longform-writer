@@ -610,28 +610,47 @@ class Repository:
         *,
         model_id: str,
         settings: StepSettings,
-        prompt: str | None = None,
     ) -> None:
         """
         Have a step in review written again from scratch, with its new model and settings.
 
-        They're its own from now on, as is `prompt` if given (e.g. for another word count).
-        Its versions are kept; the new one is reviewed like the first.
+        They're its own from now on. Its versions are kept; the new one is reviewed like the
+        first.
         """
         with self._connect() as conn:
             _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
-                """UPDATE steps SET rewrite = 1, prompt = COALESCE(?, prompt)
-                WHERE run_id = ? AND step_index = ?""",
-                (prompt, run_id, step_index),
+                "UPDATE steps SET rewrite = 1 WHERE run_id = ? AND step_index = ?",
+                (run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
-    def set_step_models(self, run_id: str, models: Sequence[tuple[int, str, StepSettings]]) -> None:
-        """Give steps (by index) a model, with its settings, for when they're written."""
+    def set_step_settings(
+        self,
+        run_id: str,
+        models: Sequence[tuple[int, str, StepSettings]],
+        *,
+        prompts: Mapping[int, str] | None = None,
+        run_settings: GenerationSettings | None = None,
+    ) -> None:
+        """
+        Give steps (by index) a model and settings, for when they're next written.
+
+        `prompts` replace steps' prompts (e.g. for another word count); `run_settings`, the
+        story's own, which Complete and Revise start from.
+        """
         with self._connect() as conn:
             for step_index, model_id, settings in models:
                 _set_step_model(conn, run_id, step_index, model_id, settings)
+            conn.executemany(
+                "UPDATE steps SET prompt = ? WHERE run_id = ? AND step_index = ?",
+                [(prompt, run_id, index) for index, prompt in (prompts or {}).items()],
+            )
+            if run_settings is not None:
+                conn.execute(
+                    "UPDATE runs SET settings_json = ? WHERE id = ?",
+                    (run_settings.model_dump_json(), run_id),
+                )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def set_step_status(self, run_id: str, step_index: int, status: StepStatus) -> None:
@@ -962,10 +981,20 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
 def _set_step_model(
     conn: sqlite3.Connection, run_id: str, step_index: int, model_id: str, settings: StepSettings
 ) -> None:
+    """Give a step a model and settings, and any feedback still waiting for its revision."""
     conn.execute(
         """UPDATE steps SET model_id = ?, settings_json = ?
         WHERE run_id = ? AND step_index = ?""",
         (model_id, json.dumps(asdict(settings)), run_id, step_index),
+    )
+    # a revision is written on its feedback version's model (with the step's settings): one
+    # that failed is retried on the new one
+    conn.execute(
+        """UPDATE step_versions SET model_id = ?
+        WHERE run_id = ? AND step_index = ? AND output IS NULL
+            AND version = (SELECT MAX(version) FROM step_versions
+                WHERE run_id = ? AND step_index = ?)""",
+        (model_id, run_id, step_index, run_id, step_index),
     )
 
 
