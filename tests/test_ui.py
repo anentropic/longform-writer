@@ -126,6 +126,23 @@ def test_delete_removes_exports_and_forced_render_clears_workspace(
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
 
 
+def test_an_untitled_story_is_listed_by_its_models_and_id(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    create_run(repo, workspace)
+
+    def listed_title() -> str:
+        _fingerprint, table, *_ = handler(app, "force_render")("run1")
+        return table["data"][0][5]
+
+    assert listed_title() == "run/model--run/model--run1"
+    finish_run(repo)  # finished with no Finalise to title it
+    assert listed_title() == "—"
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    assert listed_title() == "Title"
+
+
 def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
     create_run(repo, workspace)
     repo.set_status("run1", "running")

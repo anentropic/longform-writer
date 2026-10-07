@@ -2368,6 +2368,15 @@ def _run_models(run: RunRecord) -> str:
     return f"{run.planner_model} / {run.writer_model}"
 
 
+def _run_title(run: RunRecord) -> str:
+    """The list's title: until an unfinished story has one, 'planner--writer--id'."""
+    if run.title:
+        return run.title
+    if run.status == "completed":
+        return "—"
+    return f"{run.planner_model}--{run.writer_model}--{run.id[:8]}"
+
+
 def _run_row(run: RunRecord) -> list[str]:
     prompt = run.story_prompt.replace("\n", " ")
     return [
@@ -2376,7 +2385,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
-        f"{PUBLISHED_MARK} {run.title or '—'}" if run.published_at else run.title or "—",
+        f"{PUBLISHED_MARK} {_run_title(run)}" if run.published_at else _run_title(run),
         run.genre_name,
         _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",
