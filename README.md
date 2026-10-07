@@ -79,7 +79,7 @@ When a run is created, its prompts, models and settings are rendered and stored 
 
 Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retried (up to `content_retries` times) when the response:
 
-- is shorter than `min_response_chars`,
+- is shorter than `min_response_chars` (its retry reason quotes the start of it, so a refusal or a question back shows as one),
 - was cut off by `max_tokens` (or the model's own output limit), or
 - contains no text at all because the model used the whole budget on reasoning.
 

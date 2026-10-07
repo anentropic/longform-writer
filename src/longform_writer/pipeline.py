@@ -74,6 +74,9 @@ FEEDBACK_ACK = "Understood. I'll keep that feedback in mind."
 
 
 TEASER_MAX_CHARS = 280  # tweet length
+# how much of a too-short reply its failure note quotes: enough to tell a refusal or a
+# question back from a reply that just stopped early
+_SHORT_REPLY_QUOTE = 160
 # a chapter's max_tokens allows this many per word asked for, if that's more than the
 # configured max_tokens (if any): real chapters use 1.3-2, reasoning included
 TOKENS_PER_WORD = 5
@@ -785,9 +788,19 @@ def _text_problem(step: PlannedStep, result: AgentRunResult[str]) -> str | None:
     if len(output) < step.settings.min_response_chars:
         return (
             f"response too short ({len(output)} chars, "
-            f"need at least {step.settings.min_response_chars})"
+            f"need at least {step.settings.min_response_chars})" + _quote(output)
         )
     return None
+
+
+def _quote(text: str) -> str:
+    """E.g. ': “I can't help with that.”', a reply on one line, cut short; '' if it's empty."""
+    flat = " ".join(text.split())
+    if not flat:
+        return ""
+    if len(flat) > _SHORT_REPLY_QUOTE:
+        flat = flat[:_SHORT_REPLY_QUOTE].rsplit(" ", 1)[0] + "…"
+    return f": “{flat}”"
 
 
 async def _attempts[T](
