@@ -56,9 +56,7 @@ class TestReasoningEffort:
             ({"openrouter_reasoning": {"effort": "low"}}, "xhigh", "xhigh"),
         ],
     )
-    def test_label(
-        self, extras: Mapping[str, Any], reasoning: ReasoningEffort | None, label: str
-    ):
+    def test_label(self, extras: Mapping[str, Any], reasoning: ReasoningEffort | None, label: str):
         assert reasoning_label(settings(extras, reasoning=reasoning)) == label
 
     def test_run_efforts_are_validated(self):
