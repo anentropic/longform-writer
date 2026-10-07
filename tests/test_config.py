@@ -70,7 +70,7 @@ class TestModelEfforts:
             assert config.effort_problem(model_id, effort) is None
 
     def test_unknown_effort_is_rejected(self, tmp_path: Path):
-        config = self.EFFORTS_CONFIG.replace("[none, low]", "[low, max]")
+        config = self.EFFORTS_CONFIG.replace("[none, low]", "[low, extreme]")
         with pytest.raises(ConfigError, match="model_efforts"):
             load_workspace(write_workspace(tmp_path, config=config))
 

@@ -48,15 +48,15 @@ ui:
 # by their providers, and may log prompts: fine for test runs, not for private writing.
 models:
   anthropic/claude-sonnet-5.5:
-    efforts: [low, medium, high, xhigh]
+    efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # reasoning is mandatory
     openrouter_cache_messages: true
   anthropic/claude-opus-5.5:
-    efforts: [low, medium, high, xhigh]
+    efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
   anthropic/claude-fable-5.1:
-    efforts: [low, medium, high, xhigh]
+    efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
   anthropic/claude-haiku-4.5:
@@ -66,13 +66,13 @@ models:
     openrouter_reasoning: {max_tokens: 2048}
     openrouter_cache_messages: true
   openai/gpt-6-luna:                      # no 6.1 release of luna yet
-    efforts: [none, low, medium, high, xhigh]
+    efforts: [none, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # optional, on by default at medium
   openai/gpt-6.1-sol:
-    efforts: [low, medium, high, xhigh]
+    efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
   openai/gpt-6-astra:                     # no 6.1 release of astra yet
-    efforts: [low, medium, high, xhigh]
+    efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
   google/gemini-3.8-flash:
     efforts: [low, medium, high]
@@ -81,20 +81,20 @@ models:
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
   meta/muse-spark-1.3:
-    efforts: [minimal, low, medium, high, xhigh]
+    efforts: [minimal, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
   moonshotai/kimi-k3:
     # Moonshot's own API always reasons and other providers may switch it off, so turning
     # it off depends on the provider; low is honoured everywhere (default max)
-    efforts: [low, high]
+    efforts: [low, high, max]
     openrouter_reasoning: {effort: low}
     openrouter_provider: {require_parameters: true}
   z-ai/glm-5.3:
-    efforts: [low, high]
+    efforts: [low, high, max]
     openrouter_reasoning: {effort: low}   # mandatory, default max
     openrouter_provider: {require_parameters: true}
   z-ai/glm-5.3-flash:                     # cheap
-    efforts: [low, high]
+    efforts: [low, high, max]
     openrouter_reasoning: {effort: low}   # mandatory, default max
     openrouter_provider: {require_parameters: true}
   deepseek/deepseek-v4-pro:
@@ -102,7 +102,7 @@ models:
     openrouter_reasoning: {enabled: false}
     openrouter_provider: {require_parameters: true}
   deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
-    efforts: [none, low, high]
+    efforts: [none, low, high, max]
     openrouter_reasoning: {enabled: false} # on by default, at high effort
     openrouter_provider: {require_parameters: true}
   mistralai/mistral-large-4-0:
@@ -139,7 +139,7 @@ generation:
   # max_tokens: 8000        # optional cap per response, including any reasoning tokens
                             # (unset: no limit but the model's own); chapters get at least
                             # 5 per word of words_per_chapter
-  # planner_reasoning: medium # reasoning effort (none, minimal, low, medium, high, xhigh)
+  # planner_reasoning: medium # reasoning effort (none, minimal, low, medium, high, xhigh, max)
   # writer_reasoning: none    # for the chapters; unset: each model's own, from `models`
   min_response_chars: 500   # shorter responses are retried, as are ones cut off at max_tokens
   content_retries: 5

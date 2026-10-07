@@ -46,6 +46,11 @@ class TestReasoningEffort:
         )
         assert off.get("openrouter_reasoning") == {"effort": "none"}
 
+    def test_max_is_sent_as_is(self):
+        # not one of pydantic-ai's efforts, which sends the setting to OpenRouter unchanged
+        sent = make_model_settings(settings(reasoning="max"))
+        assert sent.get("openrouter_reasoning") == {"effort": "max"}
+
     @pytest.mark.parametrize(
         ("extras", "reasoning", "label"),
         [
@@ -54,6 +59,7 @@ class TestReasoningEffort:
             ({"openrouter_reasoning": {"enabled": False}}, None, "none (config.yaml)"),
             ({"openrouter_reasoning": {"max_tokens": 900}}, None, "900 tokens (config.yaml)"),
             ({"openrouter_reasoning": {"effort": "low"}}, "xhigh", "xhigh"),
+            ({"openrouter_reasoning": {"enabled": False}}, "max", "max"),
         ],
     )
     def test_label(self, extras: Mapping[str, Any], reasoning: ReasoningEffort | None, label: str):
