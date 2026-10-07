@@ -18,7 +18,10 @@ Private Python application (not a published library). Docs live in README.md onl
 - Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
   `StepSettings.reasoning` effort (from the run's `planner_reasoning`/`writer_reasoning`, the
   editor's, or Step settings) replaces its level in `llm.make_model_settings` and survives a
-  model switch (`with_model`). Revise rounds use each model's own
+  model switch (`with_model`). Revise rounds use each model's own. A model's `efforts` in
+  `config.models` are taken out into `AppConfig.model_efforts` (not sent); the UI refuses an
+  effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
+  Regenerate
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`

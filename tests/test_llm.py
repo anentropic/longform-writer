@@ -16,12 +16,14 @@ if TYPE_CHECKING:
 
 
 def settings(
-    extras: Mapping[str, Any] | None = None, reasoning: ReasoningEffort | None = None
+    extras: Mapping[str, Any] | None = None,
+    reasoning: ReasoningEffort | None = None,
+    max_tokens: int | None = None,
 ) -> StepSettings:
     return StepSettings(
         temperature=0.7,
         min_p=0.1,
-        max_tokens=None,
+        max_tokens=max_tokens,
         min_response_chars=0,
         extras=dict(extras or {}),
         reasoning=reasoning,
@@ -47,6 +49,24 @@ class TestReasoningEffort:
         assert off.get("openrouter_reasoning") == {"effort": "none"}
 
     @pytest.mark.parametrize(
+        ("max_tokens", "sent"),
+        [
+            (None, {"max_tokens": 2048}),  # no cap: as it is
+            (2049, {"max_tokens": 2048}),
+            (2048, {"max_tokens": 1024}),  # cut to leave room for the reply
+            (2047, {"enabled": False}),  # half of it is under the minimum budget
+        ],
+    )
+    def test_a_budget_leaves_room_for_the_reply(self, max_tokens: int | None, sent: dict[str, Any]):
+        own = settings({"openrouter_reasoning": {"max_tokens": 2048}}, max_tokens=max_tokens)
+        assert make_model_settings(own).get("openrouter_reasoning") == sent
+
+    def test_max_is_sent_as_is(self):
+        # not one of pydantic-ai's efforts, which sends the setting to OpenRouter unchanged
+        sent = make_model_settings(settings(reasoning="max"))
+        assert sent.get("openrouter_reasoning") == {"effort": "max"}
+
+    @pytest.mark.parametrize(
         ("extras", "reasoning", "label"),
         [
             ({}, None, "model default"),
@@ -54,6 +74,7 @@ class TestReasoningEffort:
             ({"openrouter_reasoning": {"enabled": False}}, None, "none (config.yaml)"),
             ({"openrouter_reasoning": {"max_tokens": 900}}, None, "900 tokens (config.yaml)"),
             ({"openrouter_reasoning": {"effort": "low"}}, "xhigh", "xhigh"),
+            ({"openrouter_reasoning": {"enabled": False}}, "max", "max"),
         ],
     )
     def test_label(self, extras: Mapping[str, Any], reasoning: ReasoningEffort | None, label: str):

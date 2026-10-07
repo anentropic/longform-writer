@@ -62,7 +62,7 @@ from longform_writer.revise import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Sequence
 
     from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
@@ -85,7 +85,8 @@ SAME_MODEL = "(same model)"
 REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
 REASONING_INFO = (
     f"{DEFAULT_CHOICE} = the model's own (config.yaml). none: off, where the model allows it. "
-    "Reasoning tokens count towards max tokens"
+    "A model takes only the efforts listed for it in config.yaml. Reasoning tokens count "
+    "towards max tokens"
 )
 REFRESH_SECONDS = 3
 
@@ -698,6 +699,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     background=context or "",
                     reasoning=_effort(editor_effort),
                 )
+            check_efforts(
+                [
+                    *((s.model_id, s.settings.reasoning) for s in steps),
+                    *([(editor.model_id, editor.settings.reasoning)] if editor else []),
+                ]
+            )
             run = repo.create_run(
                 NewRun(
                     id=uuid.uuid4().hex,
@@ -1112,11 +1119,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 step = record.step
                 chosen = (model_id or "").strip()
                 chosen = step.model_id if chosen in ("", SAME_MODEL) else chosen
+                check_efforts([(chosen, step.settings.reasoning)])
                 repo.regenerate_step(
                     run.id, step.index, model_id=chosen, settings=with_model(step.settings, chosen)
                 )
                 jobs.submit(run.id)
             return SAME_MODEL
+
+        def check_efforts(models: Iterable[tuple[str, ReasoningEffort | None]]) -> None:
+            """Refuse a reasoning effort a model's `efforts` in config.yaml don't list."""
+            problems = [config.effort_problem(model_id, effort) for model_id, effort in models]
+            if found := list(dict.fromkeys(p for p in problems if p is not None)):
+                raise gr.Error(
+                    f"{'; '.join(found)}: choose another reasoning effort, or the model's own"
+                )
 
         def with_model(settings: StepSettings, model_id: str) -> StepSettings:
             """A step's settings on another model: its own (e.g. reasoning) come with it."""
@@ -1195,6 +1211,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     if reasoning:
                         settings = replace(settings, reasoning=_effort(reasoning))
                     models.append((step.index, model, replace(settings, **own)))
+                check_efforts((model, settings.reasoning) for _, model, settings in models)
                 defaults = (
                     run.settings.model_copy(update={k: getattr(story, k) for k in common})
                     if target == ALL_AHEAD
@@ -2368,6 +2385,15 @@ def _run_models(run: RunRecord) -> str:
     return f"{run.planner_model} / {run.writer_model}"
 
 
+def _run_title(run: RunRecord) -> str:
+    """The list's title: until an unfinished story has one, 'planner--writer--id'."""
+    if run.title:
+        return run.title
+    if run.status == "completed":
+        return "—"
+    return f"{run.planner_model}--{run.writer_model}--{run.id[:8]}"
+
+
 def _run_row(run: RunRecord) -> list[str]:
     prompt = run.story_prompt.replace("\n", " ")
     return [
@@ -2376,7 +2402,7 @@ def _run_row(run: RunRecord) -> list[str]:
         f"{run.created_at.astimezone():%Y-%m-%d %H:%M}",
         f"{_STATUS_ICONS.get(run.status, '')} {run.status}",
         f"{run.steps_done}/{run.steps_total}",
-        f"{PUBLISHED_MARK} {run.title or '—'}" if run.published_at else run.title or "—",
+        f"{PUBLISHED_MARK} {_run_title(run)}" if run.published_at else _run_title(run),
         run.genre_name,
         _run_models(run),
         prompt if len(prompt) <= 80 else prompt[:79] + "…",
