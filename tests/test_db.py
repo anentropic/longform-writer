@@ -408,6 +408,21 @@ def test_fork_run_keeps_a_steps_text_from_before_versions(repo: Repository, work
     assert [(v.source, v.output) for v in chapter1.versions] == [("writer", "Done.")]
 
 
+def test_review_step_keeps_its_text_and_the_steps_after_it(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    finish_run(repo)  # outputs with no versions, as before versions were kept
+    repo.set_status("run1", "completed")
+    before = repo.get_steps("run1")
+    repo.review_step("run1", 3)
+
+    run = repo.get_run("run1")
+    assert run is not None and (run.status, run.finished_at) == ("awaiting_review", None)
+    steps = repo.get_steps("run1")
+    assert (steps[2].status, steps[2].output, steps[2].rewrite) == ("review", "Done.", False)
+    assert [(v.source, v.output) for v in steps[2].versions] == [("writer", "Done.")]
+    assert steps[:2] == before[:2] and steps[3:] == before[3:]
+
+
 def test_replace_steps_from(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     repo.promote_step("run1", 5, output="Old ending.")

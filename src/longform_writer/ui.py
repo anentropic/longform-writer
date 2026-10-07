@@ -419,15 +419,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 info=f"Empty: each step keeps its own. {REASONING_INFO}",
                             )
                         settings_btn = gr.Button("Save settings")
-                    with gr.Accordion("Fork", open=False), gr.Row(equal_height=True):
-                        fork_step = gr.Dropdown(
+                    with gr.Accordion("Rework a step", open=False), gr.Row(equal_height=True):
+                        rework_step = gr.Dropdown(
                             [],
                             value=None,
-                            label="Fork from",
-                            info="Copies the story to continue interactively: you review this "
-                            "step, then the steps after it are written again",
+                            label="Step",
+                            info="Review here puts it back in review (feedback, Regenerate, "
+                            "Accept), keeping the steps after it. Fork copies the story for you "
+                            "to review it there, then writes the steps after it again",
                             scale=3,
                         )
+                        review_again_btn = gr.Button("Review here", scale=1)
                         fork_btn = gr.Button("Fork", scale=1)
                     with gr.Row():
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
@@ -461,13 +463,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # cards below are rebuilt only when it changes, keeping ticks
                             proposal_key = gr.State(None)
                             ticked = gr.State([])
-                            # edits to regenerate, by number, with the author's comment
-                            to_regenerate = gr.State({})
+                            # edits to ask for again, by number, with the author's comment
+                            to_redo = gr.State({})
 
                             @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
                             def proposed_edits(key: str | None) -> None:
                                 if key:
-                                    _edit_cards(repo, key, ticked, to_regenerate)
+                                    _edit_cards(repo, key, ticked, to_redo)
 
                             with gr.Row():
                                 apply_btn = gr.Button("Apply ticked", variant="primary")
@@ -795,7 +797,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
                 gr.Button(interactive=not active),
-                gr.update(choices=_fork_choices(steps)),
+                gr.update(choices=_rework_choices(steps)),
+                gr.Button(
+                    interactive=not active and not waiting and review is None and not round_open
+                ),
                 gr.Button(interactive=not active),
                 revisions_markdown(steps),
                 *revise_view(run, steps, rounds, current_key),
@@ -811,7 +816,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 else "*No chapters written yet.*",
                 planning_markdown(run, steps),
                 summary_markdown(run),
-                {"headers": STEP_HEADERS, "data": [_step_row(r) for r in steps]},
+                {"headers": STEP_HEADERS, "data": [_step_row(r, steps) for r in steps]},
             ]
 
         view_outputs: list[Any] = [
@@ -834,14 +839,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             settings_panel,
             settings_steps,
             settings_btn,
-            fork_step,
+            rework_step,
+            review_again_btn,
             fork_btn,
             revisions_view,
             revise_note,
             revise_chat,
             proposal_key,
             ticked,
-            to_regenerate,
+            to_redo,
             apply_btn,
             copy_btn,
             reject_btn,
@@ -1207,6 +1213,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             steps = _settings_targets(repo.get_steps(run.id), target)
             return _settings_note(run, steps, story=target == ALL_AHEAD)
 
+        def review_again(run_id: str | None, index: int | None) -> None:
+            """Put the chosen done step back in review, keeping the steps after it."""
+            if index is None:
+                raise gr.Error("Choose a step to review")
+            with review_lock:
+                run = paused_run(run_id, "Reviewing a step again")
+                steps = repo.get_steps(run.id)
+                if run.status == "awaiting_review" or any(r.status == "review" for r in steps):
+                    raise gr.Error("Accept the step in review first")
+                no_open_round(run)
+                record = next((r for r in steps if r.step.index == index), None)
+                if record is None or record.status != "done":
+                    raise gr.Error("Review a step that's been written")
+                repo.review_step(run.id, record.step.index)
+            gr.Info(f"{record.step.label} is in review: accept it to carry on")
+
         def fork(run_id: str | None, index: int | None) -> str:
             """Copy the run to continue interactively from the chosen step; selects the copy."""
             if index is None:
@@ -1313,15 +1335,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_id: str | None,
             key: str | None,
             numbers: list[int] | None,
-            regenerate: dict[int, str] | None = None,
+            redo: dict[int, str] | None = None,
         ) -> None:
             """Decide on the edits of round `key` (the one whose cards are showing)."""
             with review_lock:
                 run, number = round_to_decide(run_id, key)
                 try:
-                    outcome = apply_decisions(
-                        repo, run.id, number, set(numbers or []), regenerate or {}
-                    )
+                    outcome = apply_decisions(repo, run.id, number, set(numbers or []), redo or {})
                 except ValueError as e:
                     raise gr.Error(str(e)) from e
                 redo_edits(run.id, number)
@@ -1331,7 +1351,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_id: str | None,
             key: str | None,
             numbers: list[int] | None,
-            regenerate: dict[int, str] | None = None,
+            redo: dict[int, str] | None = None,
         ) -> str:
             """Save the story as a new run with the ticked edits; selects the copy."""
             with review_lock:
@@ -1339,7 +1359,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 copy_id = uuid.uuid4().hex
                 try:
                     outcome = apply_to_copy(
-                        repo, run.id, number, set(numbers or []), copy_id, regenerate or {}
+                        repo, run.id, number, set(numbers or []), copy_id, redo or {}
                     )
                 except ValueError as e:
                     raise gr.Error(str(e)) from e
@@ -1354,24 +1374,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_id: str | None,
             key: str | None,
             numbers: list[int] | None,
-            regenerate: dict[int, str] | None = None,
+            redo: dict[int, str] | None = None,
         ) -> None:
-            """Apply the ticked edits, send those to regenerate back, and reject the rest."""
-            decide(run_id, key, numbers, regenerate)
+            """Apply the ticked edits, ask again for those sent back, and reject the rest."""
+            decide(run_id, key, numbers, redo)
 
         def reject_all(run_id: str | None, key: str | None) -> None:
             decide(run_id, key, [])
 
         def redo_finalise(run_id: str | None) -> None:
-            """Rerun the title step, replaying the story as it is now."""
+            """Put the title step back in review, written again from the story as it is now."""
             with review_lock:
                 run = revisable_run(run_id)
                 if run.status != "completed":
                     raise gr.Error("Finalise is redone once the story is finished")
+                no_open_round(run)
                 title = next((r for r in repo.get_steps(run.id) if r.step.kind == "title"), None)
                 if title is None:
                     raise gr.Error("This run has no Finalise step")
-                repo.reopen_step(run.id, title.step.index)
+                repo.review_step(run.id, title.step.index, rewrite=True)
                 jobs.submit(run.id)
 
         def reopen_past(run_id: str | None, number: int | None) -> None:
@@ -1584,12 +1605,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         settings_steps.change(
             describe_settings, inputs=[selected_run, settings_steps], outputs=settings_note
         )
-        fork_btn.click(fork, inputs=[selected_run, fork_step], outputs=selected_run).success(
+        review_again_btn.click(review_again, inputs=[selected_run, rework_step]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        fork_btn.click(fork, inputs=[selected_run, rework_step], outputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         selected_run.change(
             clear_choices,
-            outputs=[settings_steps, fork_step, regenerate_model, *settings_values, settings_note],
+            outputs=[
+                settings_steps,
+                rework_step,
+                regenerate_model,
+                *settings_values,
+                settings_note,
+            ],
         )
         revise_send.click(
             send_revision,
@@ -1599,12 +1629,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        apply_btn.click(
-            apply_ticked, inputs=[selected_run, proposal_key, ticked, to_regenerate]
-        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        apply_btn.click(apply_ticked, inputs=[selected_run, proposal_key, ticked, to_redo]).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
         copy_btn.click(
             apply_ticked_to_copy,
-            inputs=[selected_run, proposal_key, ticked, to_regenerate],
+            inputs=[selected_run, proposal_key, ticked, to_redo],
             outputs=selected_run,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         reject_btn.click(reject_all, inputs=[selected_run, proposal_key]).success(
@@ -1767,13 +1797,13 @@ def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: boo
     elif open_round is not None:
         lines.append(
             f"**{len(open_round.edits)} proposed edits** below: untick any you don't want, "
-            "or tick **Regenerate** (with a comment, if you like) to have one proposed again, "
+            "or tick **Ask again** (with a comment, if you like) to have one proposed again, "
             "then **Apply ticked**."
         )
     if stale:
         lines.append(
-            "Chapters have changed since Finalise: **Redo Finalise** updates the title, "
-            "teaser, synopsis and author's notes."
+            "Chapters have changed since Finalise: **Redo Finalise** writes the title, "
+            "teaser, synopsis and author's notes again, for your review."
         )
     return "\n\n".join(lines)
 
@@ -1814,7 +1844,7 @@ _EDIT_STATUS_LABELS = {
     "applied": "✅ applied",
     "rejected": "✖️ rejected",
     "stale": "⚠️ stale",
-    "redo": "🔁 sent back to regenerate",
+    "redo": "🔁 sent back to ask again",
 }
 
 
@@ -1921,8 +1951,8 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
     """
     The proposed edits of round `key` ("run_id:round"), one card each by chapter.
 
-    Each card's Apply and Regenerate boxes are exclusive (neither: rejected); ticking
-    Regenerate shows a box for a comment on what to change.
+    Each card's Apply and Ask again boxes are exclusive (neither: rejected); ticking
+    Ask again shows a box for a comment on what to change.
     """
     run_id, _, number = key.rpartition(":")
     current = next((r for r in repo.get_rounds(run_id) if r.round == int(number)), None)
@@ -1952,9 +1982,9 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
                     )
                     again = gr.Checkbox(
                         value=False,
-                        label="Regenerate",
+                        label="Ask again",
                         interactive=True,
-                        elem_classes="edit-regenerate",
+                        elem_classes="edit-redo",
                     )
                 comment = gr.Textbox(
                     label="Comment (optional)",
@@ -1972,7 +2002,7 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
                 queue=False,
             )
             again.input(
-                _regenerate_box(n),
+                _redo_box(n),
                 inputs=[again, ticked, redo, comment],
                 outputs=[ticked, redo, box, comment],
                 queue=False,
@@ -1981,7 +2011,7 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
 
 
 def _apply_box(number: int) -> Any:
-    """Ticking an edit's Apply untick its Regenerate (and hides its comment)."""
+    """Ticking an edit's Apply unticks its Ask again (and hides its comment)."""
 
     def toggle(
         checked: bool, ticked: list[int] | None, redo: dict[int, str] | None
@@ -1995,8 +2025,8 @@ def _apply_box(number: int) -> Any:
     return toggle
 
 
-def _regenerate_box(number: int) -> Any:
-    """Ticking an edit's Regenerate unticks its Apply and shows its comment."""
+def _redo_box(number: int) -> Any:
+    """Ticking an edit's Ask again unticks its Apply and shows its comment."""
 
     def toggle(
         checked: bool, ticked: list[int] | None, redo: dict[int, str] | None, comment: str | None
@@ -2107,12 +2137,12 @@ _OUTCOMES: dict[EditStatus, str] = {
     "applied": "applied",
     "rejected": "rejected",
     "stale": "stale",
-    "redo": "to regenerate",
+    "redo": "to ask again",
 }
 
 
 def _outcome_summary(outcome: dict[int, EditStatus]) -> str:
-    """E.g. '2 applied, 1 rejected, 1 to regenerate'."""
+    """E.g. '2 applied, 1 rejected, 1 to ask again'."""
     counts = [(sum(v == s for v in outcome.values()), label) for s, label in _OUTCOMES.items()]
     return ", ".join(f"{n} {label}" for n, label in counts if n)
 
@@ -2234,8 +2264,8 @@ def _chapters_label(numbers: Sequence[int]) -> str:
     return f"Chapters {numbers[0]}–{numbers[-1]}"
 
 
-def _fork_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
-    """The steps a run can be forked from: those written."""
+def _rework_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
+    """The steps to review again or fork from: those written."""
     return [(r.step.label, r.step.index) for r in steps if r.status == "done"]
 
 
@@ -2353,7 +2383,7 @@ def _run_row(run: RunRecord) -> list[str]:
     ]
 
 
-def _step_row(record: StepRecord) -> list[str | int]:
+def _step_row(record: StepRecord, steps: Sequence[StepRecord]) -> list[str | int]:
     seconds = ""
     if record.started_at and record.finished_at:
         seconds = f"{(record.finished_at - record.started_at).total_seconds():.0f}"
@@ -2361,7 +2391,7 @@ def _step_row(record: StepRecord) -> list[str | int]:
         record.step.index,
         record.step.label,
         record.step.model_id,
-        record.status,
+        _step_status(record, steps),
         record.attempts,
         "" if record.input_tokens is None else str(record.input_tokens),
         "" if record.cache_read_tokens is None else str(record.cache_read_tokens),
@@ -2370,6 +2400,13 @@ def _step_row(record: StepRecord) -> list[str | int]:
         _versions_summary(record),
         "\n".join(record.notes),
     ]
+
+
+def _step_status(record: StepRecord, steps: Sequence[StepRecord]) -> str:
+    """A step's status, flagged if it was drafted before an earlier step changed."""
+    if record.status == "done" and changed_since_draft(steps, record):
+        return "done ⚠️ earlier steps changed since"
+    return record.status
 
 
 def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
