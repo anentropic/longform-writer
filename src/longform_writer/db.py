@@ -36,7 +36,7 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-SCHEMA_VERSION = 14
+SCHEMA_VERSION = 15
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS steps (
     notes TEXT NOT NULL DEFAULT '[]',
     cache_read_tokens INTEGER,
     rewrite INTEGER NOT NULL DEFAULT 0,
+    review_from INTEGER,
     PRIMARY KEY (run_id, step_index)
 );
 CREATE TABLE IF NOT EXISTS step_versions (
@@ -263,6 +264,8 @@ _MIGRATIONS = {
     ],
     # the author's comment on an edit sent back to be redone
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
+    # a written step's latest version when it was put back in review, for Cancel
+    15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
 }
 
 _RUN_SELECT = """
@@ -594,6 +597,63 @@ class Repository:
         with self._connect() as conn:
             _keep_baseline(conn, run_id, step_index)
             _review(conn, run_id, step_index, rewrite=rewrite)
+
+    def cancel_review(self, run_id: str, step_index: int) -> None:
+        """
+        Take a step out of review, pausing its run (`cancelled`, or `completed` if it's done).
+
+        One never accepted goes back to be written afresh, its drafts kept as versions. One
+        put back in review (`review_step`) keeps the text it had: saved again as a `restore`
+        version if drafts or feedback came since (`review_from`), so they don't count as its
+        latest, even a revision that left its text as it was.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            output, review_from = conn.execute(
+                "SELECT output, review_from FROM steps WHERE run_id = ? AND step_index = ?",
+                (run_id, step_index),
+            ).fetchone()
+            if output is None:
+                conn.execute(
+                    """UPDATE steps SET status = 'pending', rewrite = 1
+                    WHERE run_id = ? AND step_index = ?""",
+                    (run_id, step_index),
+                )
+            else:
+                latest = conn.execute(
+                    """SELECT version, output FROM step_versions
+                    WHERE run_id = ? AND step_index = ? ORDER BY version DESC LIMIT 1""",
+                    (run_id, step_index),
+                ).fetchone()
+                if review_from is not None:  # anything since it was put back in review
+                    changed = latest is not None and latest[0] > review_from
+                else:  # put back in review before schema 15 recorded when
+                    changed = latest is None or latest[1] != output
+                if changed:
+                    _insert_version(
+                        conn,
+                        run_id,
+                        step_index,
+                        "restore",
+                        "before review",
+                        output,
+                        (),
+                        _NO_USAGE,
+                        now,
+                    )
+                conn.execute(
+                    """UPDATE steps SET status = 'done', rewrite = 0, review_from = NULL
+                    WHERE run_id = ? AND step_index = ?""",
+                    (run_id, step_index),
+                )
+            (unwritten,) = conn.execute(
+                "SELECT COUNT(*) FROM steps WHERE run_id = ? AND status != 'done'", (run_id,)
+            ).fetchone()
+            conn.execute(
+                """UPDATE runs SET status = ?, error = NULL, finished_at = ?, updated_at = ?
+                WHERE id = ?""",
+                ("cancelled" if unwritten else "completed", now, now, run_id),
+            )
 
     def regenerate_step(
         self,
@@ -991,9 +1051,12 @@ def _set_step_model(
 
 
 def _review(conn: sqlite3.Connection, run_id: str, step_index: int, *, rewrite: bool) -> None:
-    """Put a step in review, and its run waiting for it."""
+    """Put a written step back in review, and its run waiting for it."""
     conn.execute(
-        "UPDATE steps SET status = 'review', rewrite = ? WHERE run_id = ? AND step_index = ?",
+        """UPDATE steps SET status = 'review', rewrite = ?, review_from = (
+            SELECT MAX(version) FROM step_versions v
+            WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+        ) WHERE run_id = ? AND step_index = ?""",
         (int(rewrite), run_id, step_index),
     )
     conn.execute(
