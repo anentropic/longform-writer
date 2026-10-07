@@ -61,6 +61,8 @@ models:
     openrouter_reasoning: {effort: low}   # mandatory
   x-ai/grok-4.7:
     openrouter_reasoning: {effort: low}   # mandatory
+  meta/muse-spark-1.3:
+    openrouter_reasoning: {effort: low}   # mandatory, default medium
   moonshotai/kimi-k3:
     openrouter_reasoning: {enabled: false} # on by default, at max effort
   z-ai/glm-5.3:
