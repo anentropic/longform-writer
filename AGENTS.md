@@ -34,8 +34,9 @@ Private Python application (not a published library). Docs live in README.md onl
   it's accepted the run carries on from where it was. `repo.cancel_review` (Cancel) takes a
   step out of review, pausing the run: one never accepted goes back to `pending` with
   `rewrite` (`_process_step` would otherwise resume from its drafts), one put back in review
-  stays `done`, its text saved again as a `restore` version so the cancelled drafts and
-  feedback aren't its latest. `repo.regenerate_step` sets a step in
+  stays `done`, its text saved again as a `restore` version if any came since it was put back
+  (`steps.review_from`, set by `_review`), so the cancelled drafts and feedback aren't its
+  latest. `repo.regenerate_step` sets a step in
   review's `rewrite` flag so it's written again (Regenerate), switching its model and
   `settings.extras`. Step settings
   (`repo.set_step_settings`) sets the model and settings of steps not written yet, or the one

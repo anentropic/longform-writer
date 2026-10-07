@@ -14,7 +14,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from longform_writer.config import load_workspace
 from longform_writer.domain import Finalise, NewRun, PreviousStory, StepEdit
 from longform_writer.jobs import JobManager
-from longform_writer.pipeline import plan_steps
+from longform_writer.pipeline import build_history, plan_steps
 from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
@@ -1035,6 +1035,51 @@ class TestReview:
         # the accepted text again, so the cancelled draft and feedback aren't its latest
         assert [v.source for v in plan.versions] == ["writer", "feedback", "restore"]
         assert plan.versions[-1].output == accepted
+
+    def test_cancel_drops_feedback_whose_revision_left_the_text_as_it_was(
+        self, repo: Repository, workspace: Workspace
+    ):
+        llm = FakeLLM()
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace)
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            accepted = repo.get_steps("run1")[1].output
+            assert accepted is not None
+            llm.reply = lambda model, prompt: accepted if prompt.startswith("Revise") else prompt
+            handler(app, "review_again")("run1", 2)  # Plan
+            handler(app, "send_feedback")("run1", "Darker.")
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[1].versions[-1].output == accepted  # the same text
+
+            handler(app, "cancel_review")("run1")
+            plan = repo.get_steps("run1")[1]
+            assert [v.source for v in plan.versions] == ["writer", "feedback", "restore"]
+            later = build_history(repo.get_steps("run1"), 3)
+            assert "Darker." not in str(later)  # not passed on to the steps after it
+        finally:
+            jobs.shutdown()
+
+    def test_cancel_with_nothing_new_keeps_the_feedback_accepted_before(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        handler(app, "send_feedback")("run1", "Darker.")
+        jobs.wait("run1", timeout=10)
+        handler(app, "accept_finish")("run1")
+        jobs.wait("run1", timeout=10)
+        before = repo.get_steps("run1")[0].versions
+
+        handler(app, "review_again")("run1", 1)  # Brainstorm
+        handler(app, "cancel_review")("run1")
+        brainstorm = repo.get_steps("run1")[0]
+        assert (brainstorm.status, brainstorm.versions) == ("done", before)  # no restore
+        assert "Darker." in str(build_history(repo.get_steps("run1"), 2))  # still passed on
 
     def test_review_panel_while_regenerating(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
