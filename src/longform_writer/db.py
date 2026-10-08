@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 16
+SCHEMA_VERSION = 17
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     created_at TEXT NOT NULL,
     text_at TEXT,
     proposals TEXT,
+    editor_json TEXT,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -280,6 +281,8 @@ _MIGRATIONS = {
         "ALTER TABLE steps ADD COLUMN accepting INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE step_versions ADD COLUMN proposals TEXT",
     ],
+    # an editor pass's own editor (e.g. Run editor's, for that pass only)
+    17: ["ALTER TABLE step_versions ADD COLUMN editor_json TEXT"],
 }
 
 _RUN_SELECT = """
@@ -635,22 +638,29 @@ class Repository:
         """
         Ask for an editor pass on a step in review: an editor version with no text yet.
 
-        `editor` becomes the chapter's own; `accepting` has it accepted once the edits are
-        decided.
+        `editor` is the pass's own (the chapter's stays as it was); `accepting` has it
+        accepted once the edits are decided.
         """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    created_at)
+                    created_at, editor_json)
                 VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?)""",
-                (run_id, step_index, run_id, step_index, editor.model_id, now),
+                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?)""",
+                (
+                    run_id,
+                    step_index,
+                    run_id,
+                    step_index,
+                    editor.model_id,
+                    now,
+                    json.dumps(asdict(editor)),
+                ),
             )
             conn.execute(
-                """UPDATE steps SET editor_json = ?, accepting = ?
-                WHERE run_id = ? AND step_index = ?""",
-                (json.dumps(asdict(editor)), int(accepting), run_id, step_index),
+                "UPDATE steps SET accepting = ? WHERE run_id = ? AND step_index = ?",
+                (int(accepting), run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1366,6 +1376,7 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         output_tokens=row["output_tokens"],
         cache_read_tokens=row["cache_read_tokens"],
         proposals=_proposals_from_json(row["proposals"]),
+        editor=_editor_from_json(row["editor_json"]),
     )
 
 

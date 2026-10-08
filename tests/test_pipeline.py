@@ -1,7 +1,9 @@
 """Tests for step planning, history replay and the generation loop."""
 
 import asyncio
-from dataclasses import replace
+import json
+import sqlite3
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -1086,16 +1088,17 @@ class TestInteractive:
         await generate_run(run_id, repo, llm)
         assert not llm.editor_calls
 
-        # Accept asks for an editor pass, on the chapter's own editor
+        # Accept asks for an editor pass, on the editor it's given: the pass's own
         other = replace(editor, model_id="other/ed")
         repo.request_edits(run_id, 3, other, accepting=True)
         await generate_run(run_id, repo, llm)
         run = repo.get_run(run_id)
         assert run is not None and run.status == "awaiting_review"
         chapter1 = repo.get_steps(run_id)[2]
-        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", other, True)
+        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", None, True)
         pending = chapter1.pending_edits
         assert pending is not None and pending.proposals is not None
+        assert pending.editor == other
         assert [p.status for p in pending.proposals] == ["proposed", "proposed"]
         model, messages = llm.editor_calls[0]
         assert model == "other/ed"
@@ -1142,6 +1145,26 @@ class TestInteractive:
         chapter1 = repo.get_steps(run_id)[2]
         assert chapter1.status == "review" and chapter1.pending is None
         assert chapter1.versions[-1].output == "[run/model] Write CHAPTER 1."
+
+    async def test_editor_pass_asked_for_before_v17_uses_the_chapters_editor(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace, mode="interactive")
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):
+            await accept_current(repo, run_id, llm)
+        editor = replace(make_editor(editor_workspace), model_id="old/ed")
+        repo.request_edits(run_id, 3, editor, accepting=False)
+        # as a version 16 database kept it: on the step, not the version
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("UPDATE step_versions SET editor_json = NULL WHERE run_id = ?", (run_id,))
+            conn.execute(
+                "UPDATE steps SET editor_json = ? WHERE run_id = ? AND step_index = 3",
+                (json.dumps(asdict(editor)), run_id),
+            )
+        await generate_run(run_id, repo, llm)
+        assert [model for model, _ in llm.editor_calls] == ["old/ed"]
 
     async def test_failing_editor_in_review_is_retried_on_resuming(
         self, repo: Repository, editor_workspace: Workspace

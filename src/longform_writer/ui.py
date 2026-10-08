@@ -414,9 +414,32 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         scale=3,
                                     )
                                     regenerate_btn = gr.Button("Regenerate", scale=1)
-                                with gr.Row(equal_height=True, visible=False) as review_editor:
+                                with gr.Column(visible=False) as review_editor:
                                     review_editor_note = gr.Markdown()
-                                    run_editor_btn = gr.Button("Run editor", scale=0)
+                                    # for one Run editor pass: the chapter's editor is unchanged
+                                    with gr.Group(), gr.Row(equal_height=True):
+                                        pass_editor_model = gr.Dropdown(
+                                            model_choices,
+                                            value=None,
+                                            allow_custom_value=True,
+                                            label="Editor model",
+                                            info="This pass only. Empty: the chapter's editor's",
+                                            scale=2,
+                                        )
+                                        pass_editor_reasoning = gr.Dropdown(
+                                            REASONING_CHOICES,
+                                            value=None,
+                                            label="Editor reasoning",
+                                            info="Empty: its own",
+                                        )
+                                        pass_editor_max_tokens = gr.Number(
+                                            None,
+                                            precision=0,
+                                            minimum=0,
+                                            label="Editor max tokens",
+                                            info="0: no limit. Empty: its own",
+                                        )
+                                        run_editor_btn = gr.Button("Run editor", scale=1)
                             # settings saved for when steps are next written: nothing is written now
                             with gr.Accordion(
                                 "Step settings", open=False, visible=False
@@ -1011,7 +1034,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 *key_outputs,
                 gr.Button(f"Apply ticked{then}", visible=key is not None),
                 gr.Button(f"Reject all{then}", visible=key is not None),
-                gr.Row(visible=chapter),
+                gr.Column(visible=chapter),
                 _editor_info(run, review) if review and chapter else "",
             ]
 
@@ -1332,15 +1355,29 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
 
-        def run_review_editor(run_id: str | None) -> None:
-            """Have the chapter's editor propose edits to the chapter in review."""
+        def run_review_editor(
+            run_id: str | None,
+            model_id: str | None = None,
+            reasoning: str | None = None,
+            max_tokens: float | None = None,
+        ) -> tuple[None, None, None]:
+            """
+            Have the chapter's editor propose edits to the chapter in review.
+
+            A model, reasoning or max_tokens chosen is for this pass only: the chapter's editor
+            stays as it was. Resets the choices.
+            """
             with review_lock:
                 run, record = step_in_review(run_id)
                 if record.step.kind != "chapter":
                     raise gr.Error("The editor edits chapters")
-                editor = chapter_editor(run, record)
+                editor = edited_editor(
+                    chapter_editor(run, record), (model_id or "").strip(), reasoning, max_tokens
+                )
+                check_efforts([(editor.model_id, editor.settings.reasoning)])
                 repo.request_edits(run.id, record.step.index, editor, accepting=False)
                 jobs.submit(run.id)
+            return None, None, None
 
         def decide_review_edits(
             run_id: str | None, key: str | None, numbers: Sequence[int]
@@ -1594,8 +1631,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return fork_id
 
         def clear_choices() -> tuple[Any, ...]:
-            """Forget the steps chosen, Regenerate's model and the settings for another run."""
-            return None, None, SAME_MODEL, *[None] * len(settings_values), ""
+            """
+            Forget the steps chosen, Regenerate's model and the settings for another run.
+
+            Run editor's choices for one pass too.
+            """
+            return None, None, SAME_MODEL, *[None] * len(settings_values), "", None, None, None
 
         # --- Revise (finished stories, or paused ones) ---
 
@@ -1933,11 +1974,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         for button, review_fn in (
             (accept_btn, accept_review),
             (accept_finish_btn, accept_finish),
-            (run_editor_btn, run_review_editor),
         ):
             button.click(review_fn, inputs=selected_run).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             )
+        pass_editor = [pass_editor_model, pass_editor_reasoning, pass_editor_max_tokens]
+        run_editor_btn.click(
+            run_review_editor, inputs=[selected_run, *pass_editor], outputs=pass_editor
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         cancel_review_btn.click(cancel_review, inputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
@@ -1991,6 +2035,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 regenerate_model,
                 *settings_values,
                 settings_note,
+                *pass_editor,
             ],
         )
         revise_send.click(
@@ -2632,7 +2677,7 @@ def _editor_info(run: RunRecord, record: StepRecord) -> str:
         if run.editor
         else "**Run editor** has it propose edits to the latest version"
     )
-    return f"{current} (change it in Step settings). {when}."
+    return f"{current} (change it in Step settings, or for one pass below). {when}."
 
 
 # an edit status, after a count of edits
