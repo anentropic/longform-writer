@@ -829,7 +829,9 @@ class TestReview:
             assert "The editor's edits to *Chapter 1*" in values[10]
             assert [model for model, _ in llm.editor_calls] == ["other/ed"]
 
-            handler(app, "apply_review_edits")("run1", [2])
+            with pytest.raises(gr.Error, match="decided since"):  # e.g. from a stale tab
+                handler(app, "apply_review_edits")("run1", "run1:3:1", [2])
+            handler(app, "apply_review_edits")("run1", "run1:3:2", [2])
             jobs.wait("run1", timeout=10)
             chapter1, chapter2 = repo.get_steps("run1")[2:4]
             assert (chapter1.status, chapter1.output) == ("done", "[run/model] Write CHAPTER 1.")
@@ -842,7 +844,8 @@ class TestReview:
             assert "(chapter's editor): ed/model" in view["model"].info
             handler(app, "run_review_editor")("run1", SAME_EDITOR, SAME_EDITOR)
             jobs.wait("run1", timeout=10)
-            handler(app, "reject_review_edits")("run1")
+            key = editor_view(handler(app, "force_render")("run1"))["key"]
+            handler(app, "reject_review_edits")("run1", key)
             chapter2 = repo.get_steps("run1")[3]
             assert chapter2.status == "review"  # not asked to accept
             assert chapter2.versions[-1].output == "[run/model] Write chapter 2."
@@ -1084,7 +1087,8 @@ class TestReview:
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, Regenerate's model, the settings and note
-        assert clear() == (None, None, "(same model)", *KEEP, "")
+        # and the review panel's editor choices
+        assert clear() == (None, None, "(same model)", *KEEP, "", SAME_EDITOR, SAME_EDITOR)
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager

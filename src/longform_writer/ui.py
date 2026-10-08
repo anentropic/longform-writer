@@ -90,6 +90,7 @@ DEFAULT_CHOICE = "(default)"
 SAME_MODEL = "(same model)"
 # the review panel's editor dropdowns: the chapter's editor as it is (else the story's)
 SAME_EDITOR = "(chapter's editor)"
+SAME_EDITORS = (SAME_EDITOR, SAME_EDITOR)  # the model and reasoning dropdowns, reset
 # reasoning dropdowns: the effort levels, after DEFAULT_CHOICE (each model's own, config.yaml's)
 REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
 REASONING_INFO = (
@@ -1325,10 +1326,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 jobs.submit(run.id)
             return SAME_EDITOR, SAME_EDITOR
 
-        def decide_review_edits(run_id: str | None, numbers: Sequence[int]) -> None:
-            """Apply the ticked editor's edits (rejecting the rest), then accept if asked to."""
+        def decide_review_edits(
+            run_id: str | None, key: str | None, numbers: Sequence[int]
+        ) -> None:
+            """
+            Apply the ticked editor's edits (rejecting the rest), then accept if asked to.
+
+            `key` names the edits ticked ("run_id:step:version"): refused if others await now.
+            """
             with review_lock:
                 run, record = step_in_review(run_id, deciding=True)
+                pending = record.pending_edits
+                assert pending is not None
+                if key != f"{run.id}:{record.step.index}:{pending.version}":
+                    raise gr.Error("These edits have been decided since: review the latest ones")
                 decided = decide_edits(repo, run.id, record.step.index, set(numbers))
                 if record.accepting:
                     accepted = next(r for r in repo.get_steps(run.id) if r.status == "review")
@@ -1345,13 +1356,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 + (": accepted" if record.accepting else "")
             )
 
-        def apply_review_edits(run_id: str | None, numbers: list[int] | None) -> None:
-            decide_review_edits(run_id, numbers or [])
+        def apply_review_edits(
+            run_id: str | None, key: str | None, numbers: list[int] | None
+        ) -> None:
+            decide_review_edits(run_id, key, numbers or [])
 
-        def reject_review_edits(run_id: str | None) -> None:
-            decide_review_edits(run_id, [])
+        def reject_review_edits(run_id: str | None, key: str | None) -> None:
+            decide_review_edits(run_id, key, [])
 
-        def cancel_review(run_id: str | None) -> None:
+        def cancel_review(run_id: str | None) -> tuple[str, str]:
             """Take the step out of review, keeping its drafts; the run pauses."""
             with review_lock:
                 run, record = step_in_review(run_id)
@@ -1361,6 +1374,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if record.output is None
                 else f"Stopped reviewing {record.step.label}: it keeps the text it had"
             )
+            return SAME_EDITOR, SAME_EDITOR  # the editor choices were that chapter's
 
         def regenerate(run_id: str | None, model_id: str | None) -> str:
             """Write the step in review again, on the chosen model; resets the choice."""
@@ -1510,9 +1524,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
-        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, None, str]:
-            """Forget the steps chosen, Regenerate's model and the settings for another run."""
-            return None, None, SAME_MODEL, None, None, None, None, None, None, ""
+        def clear_choices() -> tuple[
+            None, None, str, None, None, None, None, None, None, str, str, str
+        ]:
+            """
+            Forget the steps chosen, Regenerate's model and the settings for another run.
+
+            And the review panel's editor choices.
+            """
+            return None, None, SAME_MODEL, None, None, None, None, None, None, "", *SAME_EDITORS
 
         # --- Revise (finished stories, or paused ones) ---
 
@@ -1856,15 +1876,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             button.click(
                 editor_fn, inputs=[selected_run, *editor_choices], outputs=editor_choices
             ).success(force_render, inputs=render_inputs, outputs=view_outputs)
-        cancel_review_btn.click(cancel_review, inputs=selected_run).success(
+        cancel_review_btn.click(cancel_review, inputs=selected_run, outputs=editor_choices).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        apply_edits_btn.click(apply_review_edits, inputs=[selected_run, review_ticked]).success(
-            force_render, inputs=render_inputs, outputs=view_outputs
-        )
-        reject_edits_btn.click(reject_review_edits, inputs=selected_run).success(
-            force_render, inputs=render_inputs, outputs=view_outputs
-        )
+        apply_edits_btn.click(
+            apply_review_edits, inputs=[selected_run, review_edits_key, review_ticked]
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        reject_edits_btn.click(
+            reject_review_edits, inputs=[selected_run, review_edits_key]
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         regenerate_btn.click(
             regenerate, inputs=[selected_run, regenerate_model], outputs=regenerate_model
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -1898,6 +1918,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 regenerate_model,
                 *settings_values,
                 settings_note,
+                review_editor_model,
+                review_editor_reasoning,
             ],
         )
         revise_send.click(
