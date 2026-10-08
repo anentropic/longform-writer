@@ -408,6 +408,24 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
     assert note.startswith('**Sequel to "The Last Witness"**: the planning steps read its full')
 
 
+def test_sequel_carries_the_outputs_of_sequel_context_steps(tmp_path: Path, repo: Repository):
+    config = MINIMAL_CONFIG + "sequel:\n  context_steps: [plan]\n"
+    workspace = load_workspace(write_workspace(tmp_path, config=config))
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    try:
+        app = app_with_finished_run(repo, workspace, jobs)
+        repo.promote_step("run1", 2, output="The plan as accepted.")
+        write_chapters(repo, 1)
+        form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 1)))
+        previous = form["previous_story"]
+        assert previous.planning == (("Plan", "The plan as accepted."),)
+        hash(previous)
+        _box, note = handler(app, "show_sequel")(previous)
+        assert "read its full text and Plan (1 chapters" in note
+    finally:
+        jobs.shutdown()
+
+
 def test_generating_a_sequel_keeps_its_previous_story(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
