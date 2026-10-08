@@ -190,8 +190,7 @@ def metadata(
         "genre": run.genre_name,
         "genre_guidance": run.genre_guidance,
         "background": run.background,
-        # the genre as it was when the story was started (its id, name, background, guidance)
-        "genre_record": asdict(run.genre) if run.genre else None,
+        "genre_id": run.genre_id,
         "previous_story": {
             "title": run.previous_story.title,
             "run_id": run.previous_story.run_id,

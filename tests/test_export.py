@@ -106,12 +106,7 @@ async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_
         meta = json.loads(bundle.read(f"{stem}/metadata.json"))
     assert meta["status"] == "completed"
     assert meta["genre"] == "Noir"
-    assert meta["genre_record"] == {
-        "id": NOIR.id,
-        "name": "Noir",
-        "background": NOIR.background,
-        "guidance": NOIR.guidance,
-    }
+    assert meta["genre_id"] == NOIR.id
     assert [s["model"] for s in meta["steps"]][:2] == ["run/model", "test/other"]
     assert meta["steps"][0]["input_tokens"] > 0
     assert meta["previous_story"] is None

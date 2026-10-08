@@ -187,6 +187,22 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_16(conn: sqlite3.Connection) -> None:
+    """Store genres as a version 15 database did: a run's guidance as JSON, no genre tables."""
+    conn.execute("ALTER TABLE runs ADD COLUMN genre_json TEXT NOT NULL DEFAULT '{}'")
+    conn.execute(
+        """UPDATE runs SET genre_json = (
+            SELECT json_group_object(prompt_name, guidance) FROM (
+                SELECT prompt_name, guidance FROM run_guidance g
+                WHERE g.run_id = runs.id ORDER BY g.rowid
+            )
+        )"""
+    )
+    conn.execute("ALTER TABLE runs DROP COLUMN genre_id")
+    for table in ("run_guidance", "genre_guidance", "genres"):
+        conn.execute(f"DROP TABLE {table}")
+
+
 def _schema(path: Path) -> dict[str, list[tuple[object, ...]]]:
     """Each table's columns as (name, type, notnull, default, pk), sorted by name."""
     with sqlite3.connect(path) as conn:
@@ -222,7 +238,7 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     assert run is not None
     assert (run.status, run.title, run.teaser) == ("completed", None, None)
     assert (run.background, run.synopsis, run.author_notes) == ("", None, None)
-    assert run.genre is None  # from before runs kept a copy of their genre
+    assert run.genre_id is None  # from before genres had ids
     step = repo.get_steps("old")[0]
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
 
@@ -267,7 +283,7 @@ class TestGenres:
         repo.delete_genre(NOIR.id)
         assert [g.name for g in repo.list_genres()] == ["Plain"]
 
-    def test_a_run_keeps_a_copy_of_its_genre(self, repo: Repository, workspace: Workspace):
+    def test_a_run_keeps_its_own_copy_of_its_genre(self, repo: Repository, workspace: Workspace):
         create_run(repo, workspace)
         repo.save_genre(dataclasses.replace(NOIR, name="Neo-noir", guidance={}))
         repo.copy_run("run1", "copy1")
@@ -275,8 +291,34 @@ class TestGenres:
         for run_id in ("run1", "copy1"):
             run = repo.get_run(run_id)
             assert run is not None
-            assert run.genre == NOIR  # id, name, background and guidance as they were
-            assert (run.genre_name, run.genre_guidance) == ("Noir", NOIR.guidance)
+            assert (run.genre_id, run.genre_name) == (NOIR.id, "Noir")
+            assert run.genre_guidance == NOIR.guidance
+
+    def test_guidance_keeps_its_order(self, repo: Repository):
+        guidance = {"plan": "P.", "brainstorm": "B.", "chapter_last": "L."}
+        repo.save_genre(Genre("Gothic", guidance=guidance))
+        (gothic,) = [g for g in repo.list_genres() if g.name == "Gothic"]
+        assert list(gothic.guidance.items()) == list(guidance.items())
+
+    def test_deleting_a_genre_deletes_its_guidance(self, repo: Repository):
+        repo.delete_genre(NOIR.id)
+        with sqlite3.connect(repo.path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM genre_guidance").fetchone() == (0,)
+
+
+def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    with sqlite3.connect(repo.path) as conn:
+        _undo_schema_16(conn)
+        conn.execute("PRAGMA user_version = 15")
+        assert conn.execute("SELECT genre_json FROM runs").fetchone() == (
+            '{"brainstorm":"Rain and regret.","chapter_last":"End badly."}',
+        )
+
+    run = Repository(repo.path).get_run("run1")
+    assert run is not None
+    assert list(run.genre_guidance.items()) == list(NOIR.guidance.items())
+    assert (run.genre_id, run.genre_name) == (None, "Noir")
 
 
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -730,8 +772,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
         conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")
         conn.execute("ALTER TABLE steps DROP COLUMN review_from")
-        conn.execute("ALTER TABLE runs DROP COLUMN genre_record_json")
-        conn.execute("DROP TABLE genres")
+        _undo_schema_16(conn)
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
@@ -825,8 +866,7 @@ class TestPublished:
             )
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
-            conn.execute("ALTER TABLE runs DROP COLUMN genre_record_json")
-            conn.execute("DROP TABLE genres")
+            _undo_schema_16(conn)
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -855,8 +895,7 @@ class TestPublished:
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
-            conn.execute("ALTER TABLE runs DROP COLUMN genre_record_json")
-            conn.execute("DROP TABLE genres")
+            _undo_schema_16(conn)
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 

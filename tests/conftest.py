@@ -136,7 +136,7 @@ def create_run(
             settings=workspace.config.generation,
             mode=mode,
             editor=editor,
-            genre=NOIR,
+            genre_id=NOIR.id,
         ),
         steps,
     )

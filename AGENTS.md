@@ -24,17 +24,17 @@ Private Python application (not a published library). Docs live in README.md onl
   Regenerate
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - Genres (`domain.Genre`: a uuid `id`, name, background, guidance per prompt) are in the
-  database's `genres` table (`repo.list_genres`/`get_genre`/`save_genre`, which saves over the
-  genre with its id, `delete_genre`), edited in the Genres tab. Names are unique in any case
-  (`COLLATE NOCASE`), but only as a nicety: nothing finds a genre by name, only by id. Genre
-  dropdowns' values are ids (`ui._genre_choices`). A run is
-  independent of the genre once created: it keeps a copy of the record as it was
-  (`RunRecord.genre`, `runs.genre_record_json`; None for runs from before) beside the name,
-  background and guidance it uses (`genre_name`, `background`, `genre_guidance`, as edited on
-  the New story form), and nothing about a run reads `genres`. Reuse looks the genre up by the
-  copy's id only to pre-select it (no copy, or gone: none, for the user to choose). The tab has
-  a guidance box per `ui._guidance_slots` and keeps guidance for other prompts
-  (`_unused_guidance_note`). The genres table starts empty, upgraded or new
+  `genres` and `genre_guidance` tables (`repo.list_genres`/`get_genre`/`save_genre`, which saves
+  over the genre with its id, `delete_genre`), edited in the Genres tab; they start empty. Names
+  are unique in any case (`COLLATE NOCASE`), but only as a nicety: nothing finds a genre by name.
+  Guidance is keyed by prompt name (a step's `prompt_name`; also `editor`, `revise_story`), not
+  by step: the middle chapters share one, and Complete adds steps later. A run never reads
+  `genres`: it keeps its own copies, `runs.genre_id` (None for runs from before; no foreign key)
+  and `genre_name`, and `background` and `run_guidance` (`genre_guidance`) as edited on the New
+  story form. Genre dropdowns' values are ids (`ui._genre_choices`). ↩ Reuse and ➕ Sequel carry
+  the run's copies over as a `ui.StoryGenre` (the `STORY_GENRE` choice), so a story made from
+  another gets its genre id and name whatever has become of the genre. The tab has a guidance
+  box per `ui._guidance_slots` and keeps guidance for other prompts (`_unused_guidance_note`)
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
