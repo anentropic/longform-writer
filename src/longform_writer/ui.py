@@ -826,6 +826,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(
                     _complete_label(steps, start, added),
                     visible=not active and not waiting and (unfinished or bool(added)),
+                    interactive=not round_open,
                 ),
                 gr.Button(visible=active),
                 gr.Button(visible=not active),
@@ -1097,6 +1098,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if run.status == "awaiting_review":
                     gr.Warning("Run is waiting for your review: accept the step to continue")
                     return
+                # Revise edits may change the plan the steps to come are written from
+                if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
+                    gr.Warning("Decide on the Revise tab's proposed edits first")
+                    return
                 # planned afresh, in case the view is stale
                 start, added = plan_completion(workspace, run, repo.get_steps(run.id))
                 if added:
@@ -1313,16 +1318,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Forget the steps chosen, Regenerate's model and the settings for another run."""
             return None, None, SAME_MODEL, None, None, None, None, None, None, ""
 
-        # --- Revise (finished stories, or paused for review) ---
+        # --- Revise (finished stories, or paused ones) ---
 
         def revisable_run(run_id: str | None) -> RunRecord:
-            """A run finished or paused for review, with no job running; a gr.Error otherwise."""
+            """A run finished or paused, with no job running; a gr.Error otherwise."""
             run = repo.get_run(run_id) if run_id else None
             if run is None or run.status not in REVISABLE_STATUSES or jobs.is_active(run.id):
-                raise gr.Error(
-                    "Revising is for finished stories, or ones paused for review, while nothing "
-                    "is running"
-                )
+                raise gr.Error("Revising is available once nothing is being written for the story")
             return run
 
         def submit_round(
@@ -1848,19 +1850,19 @@ _EDIT_ICONS = {
 
 def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: bool) -> str:
     if run.status not in REVISABLE_STATUSES:
-        return (
-            f"*Revising is for finished stories, or ones paused for review; this one is "
-            f"{run.status}.*"
-        )
+        return f"*Revising is available once nothing is being written; this story is {run.status}.*"
     lines = [
         "Ask about the story or ask for changes, or have the editor go over every chapter "
         "written. Proposed edits appear here for you to apply or reject; nothing changes "
         "until then."
     ]
-    if run.status == "awaiting_review":
+    if run.status != "completed":
+        carry_on = (
+            "Review resumes" if run.status == "awaiting_review" else "**Complete** carries on"
+        )
         lines.append(
-            "The story is paused for review: edits to its plan shape the chapters still to "
-            "come. Review resumes once you've decided on the edits."
+            "The story isn't finished: edits to its plan shape the chapters still to come. "
+            f"{carry_on} once you've decided on the edits."
         )
     if open_round is not None and open_round.status == "working":
         what = "the editor pass" if open_round.kind == "editor" else "your message"

@@ -45,7 +45,8 @@ Private Python application (not a published library). Docs live in README.md onl
   renders its snapshot). `repo.fork_run` copies a run, puts a done step in review and clears the
   steps after it (and their versions, the revision rounds, and a Finalise to be redone).
   The editor reruns on a chapter whose latest writer version it hasn't edited
-  (`_needs_editor`)
+  (`_needs_editor`). A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
   Feedback counts only since a step's latest non-feedback version (`_base_version`): a
@@ -63,12 +64,13 @@ Private Python application (not a published library). Docs live in README.md onl
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits in
   sync with it
 - Revising a story (`revise.py`) works in rounds (`revision_rounds`/`revision_edits`), on a run
-  `completed` or `awaiting_review` (`REVISABLE_STATUSES`): a Revise chat reply or an editor pass
+  finished or paused (`REVISABLE_STATUSES`: also `awaiting_review`, `cancelled`, `interrupted`,
+  `failed`), while no job runs for it: a Revise chat reply or an editor pass
   proposes edits, and `apply_decisions` applies the ticked ones as step versions. A chat round
   stores the steps it may edit (`targets`; None, from older rounds, means every chapter); its
   edits name their step by label (`PartEdit.part`), and each user turn starts with
-  `targets_note`. Mid-run, edits to the plan shape the chapters still to come; review waits
-  while a round is open, and `changed_since_draft` flags a step (in review, or done in the
+  `targets_note`. Mid-run, edits to the plan shape the chapters still to come; review (and
+  Complete) waits while a round is open, and `changed_since_draft` flags a step (in review, or done in the
   Steps tab) drafted before an earlier step's accepted text changed. Rounds run via `JobManager.submit_revision`, which leaves the run's
   status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator.
   Edits sent back to redo (Ask again; status `redo`, with the author's `comment`) are asked
