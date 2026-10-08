@@ -1586,14 +1586,14 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_only_for_finished_stories(
+    def test_not_while_the_story_is_being_written(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         view = revise_tab(handler(app, "force_render")("run1"))
         assert view["note"] == (
-            "*Revising is for finished stories, or ones paused for review; this one is pending.*"
+            "*Revising is available once nothing is being written; this story is pending.*"
         )
         assert not view["send"].interactive
         for name, args in (
@@ -1601,8 +1601,48 @@ class TestRevise:
             ("run_editor_pass", ("run1", "m")),
             ("redo_finalise", ("run1",)),
         ):
-            with pytest.raises(gr.Error, match="Revising is for finished stories"):
+            with pytest.raises(gr.Error, match="Revising is available once nothing is being"):
                 handler(app, name)(*args)
+
+    def test_a_stopped_story_can_be_revised_and_complete_waits_for_the_edits(
+        self, repo: Repository, workspace: Workspace
+    ):
+        plan_edit: Reply = {
+            "message": "Changed course.",
+            "edits": [
+                {"part": "Plan", "find": "Make the plan.", "replace": "New.", "reason": "R."}
+            ],
+        }
+        llm = FakeLLM(revise=lambda _m: plan_edit)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace)
+            repo.promote_step("run1", 1, output="Ideas.")
+            repo.promote_step("run1", 2, output="[run/model] Make the plan.")
+            repo.set_status("run1", "cancelled")
+            app = build_app(workspace, repo, jobs)
+            view = revise_tab(handler(app, "force_render")("run1"))
+            assert view["send"].interactive
+            assert "**Complete** carries on once you've decided" in view["note"]
+
+            handler(app, "send_revision")("run1", "rev/model", "Change course.", [2])
+            jobs.wait("run1", timeout=10)
+            values = handler(app, "force_render")("run1")
+            assert not values[5].interactive  # Complete, while the edits await a decision
+            calls = len(llm.calls)
+            with pytest.warns(UserWarning, match="Decide on the Revise tab's proposed edits"):
+                handler(app, "complete_run")("run1")  # refused: nothing written
+            assert len(llm.calls) == calls and not jobs.is_active("run1")
+
+            handler(app, "apply_ticked")("run1", "run1:1", [1])
+            assert handler(app, "force_render")("run1")[5].interactive
+            handler(app, "complete_run")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "completed"
+            assert "New." in str(llm.calls[-1][1])  # the chapters replayed the revised plan
+        finally:
+            jobs.shutdown()
 
 
 class TestReviseWhilePaused:
@@ -1641,7 +1681,7 @@ class TestReviseWhilePaused:
             values = handler(app, "force_render")("run1")
             view = revise_tab(values)
             assert view["key"] == "run1:1" and view["apply"].visible
-            assert "paused for review" in view["note"]
+            assert "Review resumes once you've decided" in view["note"]
             assert not view["redo"].visible
             # reviewing waits for the decision
             assert not values[13].interactive

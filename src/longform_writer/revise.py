@@ -72,8 +72,11 @@ logger = logging.getLogger(__name__)
 # reply may reason over the whole story and edit many chapters. Only tokens used are charged.
 REVISE_MAX_TOKENS = 32_000
 
-# the run statuses a story can be revised in (while no job is running for it)
-REVISABLE_STATUSES: frozenset[RunStatus] = frozenset({"completed", "awaiting_review"})
+# the run statuses a story can be revised in (while no job is running for it): finished, or
+# paused, for review or stopped (cancelled, interrupted, failed)
+REVISABLE_STATUSES: frozenset[RunStatus] = frozenset(
+    {"completed", "awaiting_review", "cancelled", "interrupted", "failed"}
+)
 
 # added to the title of a story saved as a copy
 COPY_MARK = "(copy)"
@@ -181,8 +184,8 @@ def default_targets(
     """
     What the Revise chat edits unless told otherwise: a finished story's chapters.
 
-    A story paused for review gets its plan (`plan_steps`, the editor's context steps) instead,
-    to change where the chapters still to come go.
+    An unfinished one (paused for review, or stopped) gets its plan (`plan_steps`, the editor's
+    context steps) instead, to change where the chapters still to come go.
     """
     written = [r for r in steps if _editable(r)]
     if run.status == "completed":
