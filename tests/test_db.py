@@ -241,6 +241,65 @@ def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.Mo
     assert _schema(path) == before
     with sqlite3.connect(path) as conn:
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    assert db.backup_path(path, SCHEMA_VERSION).exists()  # taken all the same
+
+
+class TestBackup:
+    def test_an_upgrade_backs_up_the_database_first(
+        self, tmp_path: Path, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+    ):
+        path = tmp_path / "longform.db"
+        create_run(Repository(path), workspace)
+        monkeypatch.setattr(db, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
+        monkeypatch.setitem(
+            db._MIGRATIONS, SCHEMA_VERSION + 1, ["ALTER TABLE runs ADD COLUMN extra TEXT"]
+        )
+        Repository(path)
+
+        copy = tmp_path / f"longform.v{SCHEMA_VERSION}.bak.db"
+        assert db.backup_path(path, SCHEMA_VERSION) == copy
+        with sqlite3.connect(copy) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            assert conn.execute("SELECT id FROM runs").fetchall() == [("run1",)]
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
+        assert "extra" not in columns  # as it was before the upgrade
+        with sqlite3.connect(path) as conn:
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION + 1
+
+    def test_taken_holding_the_write_lock(
+        self, tmp_path: Path, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+    ):
+        path = tmp_path / "longform.db"
+        create_run(Repository(path), workspace)
+        monkeypatch.setattr(db, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
+        backup = db._backup
+        locked: list[bool] = []
+
+        def check_lock(at: Path, version: int) -> Path:
+            other = sqlite3.connect(at, timeout=0, isolation_level=None)
+            try:
+                other.execute("BEGIN IMMEDIATE")  # another writer, mid-backup
+            except sqlite3.OperationalError as e:
+                locked.append("locked" in str(e))
+            finally:
+                other.close()
+            return backup(at, version)
+
+        monkeypatch.setattr(db, "_backup", check_lock)
+        Repository(path)
+        assert locked == [True]
+        assert db.backup_path(path, SCHEMA_VERSION).exists()
+
+    def test_none_for_a_new_or_current_database(self, tmp_path: Path):
+        path = tmp_path / "longform.db"
+        Repository(path)
+        Repository(path)
+        assert sorted(p.name for p in tmp_path.iterdir() if ".bak" in p.name) == []
+
+    def test_an_old_database_is_backed_up_at_its_version(self, tmp_path: Path):
+        path = _old_database(tmp_path / "old.db")
+        Repository(path)
+        assert db.backup_path(path, 1).exists()  # V1_SCHEMA is version 1
 
 
 def test_refuses_database_from_newer_app(tmp_path: Path):
