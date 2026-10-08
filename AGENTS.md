@@ -87,7 +87,8 @@ Private Python application (not a published library). Docs live in README.md onl
 - The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes
   that key when a different round awaits a decision, so the timer doesn't reset the ticks
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`
-  to match (a test compares migrated vs fresh). A new table goes in its migration too
+  to match (a test compares migrated vs fresh). An existing database is backed up beside it before an
+  upgrade (`db.backup_path`). A new table goes in its migration too
   (`CREATE TABLE IF NOT EXISTS`, as first added): `_SCHEMA` runs after the migrations
 - UI (`ui.py`, Gradio): `render` returns values positionally for `view_outputs`, and tests
   call handlers by function name via `handler(app, name)`; keep both in step when editing.

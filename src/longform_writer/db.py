@@ -1,8 +1,9 @@
 """SQLite persistence for runs and their steps."""
 
 import json
+import logging
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -35,6 +36,8 @@ from longform_writer.domain import (
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 15
 
@@ -297,6 +300,26 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def backup_path(path: Path, version: int) -> Path:
+    """Where a database at schema `version` is backed up before an upgrade."""
+    return path.with_name(f"{path.stem}.v{version}.bak{path.suffix}")
+
+
+def _backup(path: Path, version: int) -> Path:
+    """
+    Copy the database at schema `version` to `backup_path`, replacing any copy there.
+
+    Called holding the migration's write lock, before it has changed anything, so the copy
+    is the database as it was. It reads through a connection of its own: SQLite can't back
+    up from one in a write transaction, and in WAL mode a reader doesn't wait for the lock.
+    """
+    target = backup_path(path, version)
+    with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(target)) as copy:
+        source.backup(copy)
+    logger.info("Backed up %s (schema version %d) to %s before upgrading it", path, version, target)
+    return target
+
+
 def _ts(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
@@ -312,7 +335,13 @@ class Repository:
         self._migrate()
 
     def _migrate(self) -> None:
-        """Create or upgrade the schema in one transaction, so a failure changes nothing."""
+        """
+        Create or upgrade the schema in one transaction, so a failure changes nothing.
+
+        An existing database is backed up beside it before it's upgraded (`_backup`), since
+        an older app refuses it once it has the newer schema. The copy is taken holding the
+        write lock, so nothing can be written in between.
+        """
         # autocommit mode, so the transaction is ours: sqlite3 won't commit around the DDL
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         try:
@@ -331,6 +360,8 @@ class Repository:
                     ).fetchone()[0]
                     == 0
                 )
+                if not is_new and version < SCHEMA_VERSION:
+                    _backup(self.path, version)
                 if not is_new:
                     for target in range(version + 1, SCHEMA_VERSION + 1):
                         for statement in _MIGRATIONS.get(target, []):
