@@ -2394,11 +2394,9 @@ def _review_edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
     for number, proposed in enumerate(pending.proposals, 1):
         with gr.Group():
             # explicit: Gradio doesn't infer interactivity for components made in a render
+            # no `edit-apply`: that's for a Revise card's row, beside its Ask again box
             box = gr.Checkbox(
-                value=True,
-                label=f"#{number} {proposed.edit.reason}",
-                interactive=True,
-                elem_classes="edit-apply",
+                value=True, label=f"#{number} {proposed.edit.reason}", interactive=True
             )
             gr.HTML(edit_diff_html(text, proposed.edit))
         box.input(_tick_box(number), inputs=[box, ticked], outputs=ticked, queue=False)
