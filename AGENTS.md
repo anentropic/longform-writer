@@ -45,7 +45,8 @@ Private Python application (not a published library). Docs live in README.md onl
   renders its snapshot). `repo.fork_run` copies a run, puts a done step in review and clears the
   steps after it (and their versions, the revision rounds, and a Finalise to be redone).
   The editor reruns on a chapter whose latest writer version it hasn't edited
-  (`_needs_editor`)
+  (`_needs_editor`). A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
   Feedback counts only since a step's latest non-feedback version (`_base_version`): a

@@ -768,6 +768,25 @@ class TestEditor:
         assert [last_prompt(m) for _, m in good.calls] == ["Write chapter 2.", LAST_CHAPTER_PROMPT]
         assert repo.get_steps(run_id)[2].output == "[run/model] Write CHAPTER 1."
 
+    async def test_resuming_writes_a_saved_draft_again_once_the_plan_changed(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
+        run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
+        await generate_run(run_id, repo, bad)
+        repo.edit_step(run_id, 1, output="The new plan.")  # e.g. a Revise edit to the plan
+
+        good = FakeLLM(edits=shout)
+        await generate_run(run_id, repo, good)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "completed"
+        # chapter 1 was written again from the new plan, its old draft kept as a version
+        _, first = good.calls[0]
+        assert last_prompt(first) == "Write chapter 1."
+        assert "The new plan." in str(first)
+        chapter1 = repo.get_steps(run_id)[2]
+        assert [v.source for v in chapter1.versions] == ["writer", "writer", "editor"]
+
 
 PREVIOUS = PreviousStory(
     title="The Last Witness", chapters=("She found the body.", "She named the killer.")
