@@ -1,4 +1,4 @@
-"""Gradio web UI: start new runs, browse, monitor and download past ones, and read the Library."""
+"""Gradio web UI: start, browse, monitor and download runs, read the Library, edit genres."""
 
 import difflib
 import hashlib
@@ -15,7 +15,14 @@ import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import REASONING_EFFORTS, GenerationSettings
-from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
+from longform_writer.domain import (
+    ACTIVE_STATUSES,
+    Finalise,
+    Genre,
+    NewRun,
+    PreviousStory,
+    RunMode,
+)
 from longform_writer.export import (
     delete_exports,
     edits_markdown,
@@ -30,7 +37,6 @@ from longform_writer.export import (
     summary_markdown,
     write_exports,
 )
-from longform_writer.genres import Genre
 from longform_writer.llm import reasoning_label
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
@@ -47,7 +53,12 @@ from longform_writer.pipeline import (
     revise_prompt,
     reword_prompt,
 )
-from longform_writer.prompts import EDITOR_PROMPT, REVISE_STORY_PROMPT, has_guidance_slot
+from longform_writer.prompts import (
+    EDITOR_PROMPT,
+    GUIDANCE_SLOT,
+    REVISE_STORY_PROMPT,
+    has_guidance_slot,
+)
 from longform_writer.reader import location_of, page_html
 from longform_writer.revise import (
     REVISABLE_STATUSES,
@@ -167,8 +178,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     config = workspace.config
     pipeline = config.steps
     model_choices = list(config.models)
-    genre_names = list(workspace.genres)
     guidance_slots = _guidance_slots(workspace)
+    genres = repo.list_genres()
+    genre_names = [g.name for g in genres]
+    # the New story form starts with the first genre's text (refreshed on load: see load_genres)
+    first_genre = genres[0] if genres else Genre("")
     gen = config.generation
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
@@ -235,9 +249,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 info="0: no limit but the model's. At least; chapters get "
                                 f"{TOKENS_PER_WORD} per word if that's more",
                             )
-                    genre = gr.Dropdown(genre_names, value=genre_names[0], label="Genre")
+                    genre = gr.Dropdown(
+                        genre_names,
+                        value=genre_names[0] if genre_names else None,
+                        label="Genre",
+                        info="Add and edit genres in the Genres tab",
+                    )
                     background = gr.Textbox(
-                        workspace.genres[genre_names[0]].background or "",
+                        first_genre.background,
                         lines=4,
                         max_lines=20,
                         label="Background context",
@@ -255,12 +274,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             "re-reads it too (more input tokens, and the writer may echo it)",
                         )
                         not_sequel_btn = gr.Button("Not a sequel", size="sm")
-                    story_prompt = gr.Textbox(
-                        workspace.genres[genre_names[0]].example or "",
-                        lines=6,
-                        label="Story prompt",
-                        info="Pre-filled with the genre's example; edit or replace it",
-                    )
+                    story_prompt = gr.Textbox(lines=6, label="Story prompt")
                     n_chapters = gr.Slider(2, 30, value=gen.n_chapters, step=1, label="Chapters")
                     with gr.Accordion("Per-step models", open=False):
                         step_models = [
@@ -312,12 +326,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 with gr.Column(scale=2):
                     gr.Markdown(
                         "### Genre guidance\n\nAdded to each step's prompt. Pre-filled from "
-                        "`genres.yaml`; edit freely, or clear a box to skip it."
+                        "the genre (Genres tab); edit freely, or clear a box to skip it."
                     )
-                    first_genre = workspace.genres[genre_names[0]]
                     guidance_boxes = [
                         gr.Textbox(
-                            first_genre.steps.get(prompt_name, ""),
+                            first_genre.guidance.get(prompt_name, ""),
                             lines=2,
                             max_lines=12,
                             label=label,
@@ -590,51 +603,77 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     server_functions=[reader_page],
                     elem_id="reader",
                 )
+
+            with gr.Tab("Genres", id="genres"):
+                gr.Markdown(
+                    "The genres on the New story form. Choosing one there pre-fills its "
+                    "background context and guidance, which you can still edit for that story. "
+                    "A story keeps what it was written with, so changing or deleting a genre "
+                    "here leaves it alone."
+                )
+                # the genre the form is editing, by its saved name (None: a new one)
+                editing_genre = gr.State(None)
+                with gr.Row(equal_height=True):
+                    genre_pick = gr.Dropdown(genre_names, value=None, label="Edit genre", scale=3)
+                    new_genre_btn = gr.Button("New genre", scale=1)
+                with gr.Row():
+                    with gr.Column(scale=3):
+                        genre_name_box = gr.Textbox(label="Name", max_lines=1)
+                        genre_background_box = gr.Textbox(
+                            lines=4,
+                            max_lines=20,
+                            label="Background context",
+                            info="Pre-fills the New story form's, which goes before the story "
+                            "prompt",
+                        )
+                        genre_note = gr.Markdown()
+                        with gr.Row():
+                            save_genre_btn = gr.Button("Save genre", variant="primary")
+                            delete_genre_btn = gr.Button("Delete genre", visible=False)
+                            confirm_delete_genre_btn = gr.Button(
+                                "Confirm delete", variant="stop", visible=False
+                            )
+                    with gr.Column(scale=2):
+                        gr.Markdown(
+                            "### Guidance\n\nAdded to each step's prompt (where it has a "
+                            f"`{GUIDANCE_SLOT}` slot). Leave a box empty to add nothing."
+                        )
+                        genre_guidance_boxes = [
+                            gr.Textbox(lines=2, max_lines=12, label=label)
+                            for _, label in guidance_slots
+                        ]
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
 
-        examples = {g.example for g in workspace.genres.values() if g.example}
-        backgrounds = {g.background for g in workspace.genres.values() if g.background}
-        # every genre's text per prompt, to tell yaml-provided guidance from user edits
-        known_guidance = {
-            prompt_name: {
-                g.steps[prompt_name] for g in workspace.genres.values() if prompt_name in g.steps
-            }
-            for prompt_name, _ in guidance_slots
-        }
-
         def change_genre(
-            name: str,
-            current_background: str | None,
-            current_prompt: str | None,
-            *current: str | None,
+            name: str | None, current_background: str | None, *current: str | None
         ) -> list[Any]:
-            """Swap in the new genre's yaml values, keeping anything the user wrote."""
-            chosen = workspace.genres.get(name, Genre())
+            """Swap in the new genre's background and guidance, keeping anything the user wrote."""
+            catalogue = repo.list_genres()
+            chosen = next((g for g in catalogue if g.name == name), Genre(""))
+            # every genre's text, to tell a genre's from the user's
+            backgrounds = {g.background for g in catalogue}
 
             def untouched(value: str | None, known: set[str]) -> bool:
                 return not (value or "").strip() or value in known
 
             context = (
-                chosen.background or ""
-                if untouched(current_background, backgrounds)
-                else gr.update()
+                chosen.background if untouched(current_background, backgrounds) else gr.update()
             )
-            prompt = chosen.example or "" if untouched(current_prompt, examples) else gr.update()
             boxes = [
-                chosen.steps.get(prompt_name, "")
-                if untouched(value, known_guidance[prompt_name])
+                chosen.guidance.get(prompt_name, "")
+                if untouched(value, {g.guidance.get(prompt_name, "") for g in catalogue})
                 else gr.update()
                 for (prompt_name, _), value in zip(guidance_slots, current, strict=True)
             ]
-            return [context, prompt, *boxes]
+            return [context, *boxes]
 
         # `input` (user changes only), so reusing a run doesn't swap out its values
         genre.input(
             change_genre,
-            inputs=[genre, background, story_prompt, *guidance_boxes],
-            outputs=[background, story_prompt, *guidance_boxes],
+            inputs=[genre, background, *guidance_boxes],
+            outputs=[background, *guidance_boxes],
         )
 
         def update_default_infos(planner_id: str, writer_id: str) -> list[Any]:
@@ -677,8 +716,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             planner_id, writer_id = (planner_id or "").strip(), (writer_id or "").strip()
             if not planner_id or not writer_id:
                 raise gr.Error("Choose or enter a planner and a writer model")
-            if not genre_name or genre_name not in workspace.genres:
-                raise gr.Error("Choose a genre")
+            if not genre_name or repo.get_genre(genre_name) is None:
+                raise gr.Error("Choose a genre (add one in the Genres tab)")
             if not prompt or not prompt.strip():
                 raise gr.Error("Enter a story prompt")
             try:
@@ -1006,8 +1045,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             story. Reusing a sequel keeps its previous story.
             """
             genre_value: Any = run.genre_name
-            if run.genre_name not in workspace.genres:
-                gr.Warning(f"Genre {run.genre_name!r} is no longer in genres.yaml")
+            if (known := repo.get_genre(run.genre_name)) is not None:
+                genre_value = known.name  # as it's spelt now
+            else:
+                gr.Warning(f"Genre {run.genre_name!r} is no longer in the Genres tab")
                 genre_value = gr.update()
             s = run.settings
             steps = repo.get_steps(run.id)
@@ -1641,6 +1682,103 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 else f"{story_title(run)} is no longer in the Library"
             )
 
+        # --- Genres ---
+
+        def load_genres() -> list[Any]:
+            """Both tabs' genre choices afresh, the New story form showing the first genre."""
+            catalogue = repo.list_genres()
+            names = [g.name for g in catalogue]
+            first = catalogue[0] if catalogue else Genre("")
+            return [
+                gr.Dropdown(choices=names, value=names[0] if names else None),
+                first.background,
+                *[first.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
+                gr.Dropdown(choices=names, value=None),
+                *genre_form(None),
+            ]
+
+        def genre_form(chosen: Genre | None) -> list[Any]:
+            """The Genres tab's form showing `chosen` (None: blank, for a new genre)."""
+            shown = chosen or Genre("")
+            return [
+                chosen.name if chosen else None,
+                shown.name,
+                shown.background,
+                *[shown.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
+                _unused_guidance_note(shown, guidance_slots),
+                gr.Button(visible=chosen is not None),
+                gr.Button(visible=False),
+            ]
+
+        def pick_genre(name: str | None) -> list[Any]:
+            chosen = repo.get_genre(name) if name else None
+            if name and chosen is None:
+                gr.Warning(f"Genre {name!r} no longer exists")
+            return genre_form(chosen)
+
+        def new_genre() -> list[Any]:
+            return [None, *genre_form(None)]
+
+        def save_genre(
+            editing: str | None,
+            new_story_genre: str | None,
+            name: str | None,
+            context: str | None,
+            *guidance: str | None,
+        ) -> list[Any]:
+            """Save the form as a new genre, or over the one it's editing (maybe renamed)."""
+            name = (name or "").strip()
+            if not name:
+                raise gr.Error("Give the genre a name")
+            previous = repo.get_genre(editing) if editing else None
+            if editing and previous is None:
+                raise gr.Error(f"Genre {editing!r} no longer exists")
+            # keep guidance for prompts the form has no box for (see _unused_guidance_note)
+            slots = {prompt_name for prompt_name, _ in guidance_slots}
+            kept = {
+                k: v for k, v in (previous.guidance if previous else {}).items() if k not in slots
+            }
+            saved = Genre(
+                name=name,
+                background=(context or "").strip(),
+                guidance={
+                    **kept,
+                    **{
+                        prompt_name: value.strip()
+                        for (prompt_name, _), value in zip(guidance_slots, guidance, strict=True)
+                        if value and value.strip()
+                    },
+                },
+            )
+            try:
+                repo.save_genre(saved, replacing=editing)
+            except ValueError as e:
+                raise gr.Error(str(e)) from e
+            gr.Info(f"Saved {name}")
+            names = [g.name for g in repo.list_genres()]
+            renamed = editing is not None and new_story_genre == editing
+            return [
+                gr.Dropdown(choices=names, value=name),
+                gr.Dropdown(choices=names, value=name if renamed else new_story_genre),
+                *genre_form(saved),
+            ]
+
+        def confirm_delete_genre() -> tuple[Any, Any]:
+            return gr.Button(visible=False), gr.Button(visible=True)
+
+        def delete_genre(editing: str | None, new_story_genre: str | None) -> list[Any]:
+            if editing:
+                repo.delete_genre(editing)
+                gr.Info(f"Deleted {editing}")
+            names = [g.name for g in repo.list_genres()]
+            return [
+                gr.Dropdown(choices=names, value=None),
+                gr.Dropdown(
+                    choices=names, value=None if new_story_genre == editing else new_story_genre
+                ),
+                *genre_form(None),
+            ]
+
         # --- Library ---
 
         def refresh_library(page: str | None) -> str:
@@ -1767,6 +1905,42 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         )
         library_tab.select(refresh_library, inputs=reader, outputs=reader)
         app.load(refresh_library, inputs=reader, outputs=reader)
+        genre_form_outputs: list[Any] = [
+            editing_genre,
+            genre_name_box,
+            genre_background_box,
+            *genre_guidance_boxes,
+            genre_note,
+            delete_genre_btn,
+            confirm_delete_genre_btn,
+        ]
+        # `input` (user picks only): saving or deleting sets the pick along with the form
+        genre_pick.input(pick_genre, inputs=genre_pick, outputs=genre_form_outputs)
+        new_genre_btn.click(new_genre, outputs=[genre_pick, *genre_form_outputs])
+        save_genre_btn.click(
+            save_genre,
+            inputs=[
+                editing_genre,
+                genre,
+                genre_name_box,
+                genre_background_box,
+                *genre_guidance_boxes,
+            ],
+            outputs=[genre_pick, genre, *genre_form_outputs],
+        )
+        delete_genre_btn.click(
+            confirm_delete_genre, outputs=[delete_genre_btn, confirm_delete_genre_btn]
+        )
+        confirm_delete_genre_btn.click(
+            delete_genre,
+            inputs=[editing_genre, genre],
+            outputs=[genre_pick, genre, *genre_form_outputs],
+        )
+        # genres may have changed since the app was built (e.g. in another browser tab)
+        app.load(
+            load_genres,
+            outputs=[genre, background, *guidance_boxes, genre_pick, *genre_form_outputs],
+        )
 
     return app
 
@@ -1806,6 +1980,18 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
     if has_guidance_slot(workspace.prompts.get(REVISE_STORY_PROMPT, "")):
         slots.setdefault(REVISE_STORY_PROMPT, "Revise chat")
     return list(slots.items())
+
+
+def _unused_guidance_note(genre: Genre, slots: Sequence[tuple[str, str]]) -> str:
+    """A note on the genre's guidance for prompts that take none now, if it has any."""
+    boxed = {prompt_name for prompt_name, _ in slots}
+    if not (unused := [name for name in genre.guidance if name not in boxed]):
+        return ""
+    names = ", ".join(f"`{name}`" for name in unused)
+    return (
+        f"It also has guidance for {names}, which no prompt in the pipeline takes now (none "
+        f"with a `{GUIDANCE_SLOT}` slot): it's kept, but not used."
+    )
 
 
 def _fingerprint(runs: list[RunRecord], selected: RunRecord | None, *, active: bool) -> str:

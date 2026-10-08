@@ -12,13 +12,15 @@ from longform_writer.db import SCHEMA_VERSION, Repository
 from longform_writer.domain import (
     EditorSettings,
     Finalise,
+    Genre,
     NewRun,
     PreviousStory,
     StepEdit,
     Usage,
 )
+from longform_writer.genres import SHIPPED_GENRES
 
-from .conftest import create_run, finish_run, make_steps
+from .conftest import NOIR, create_run, finish_run, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -32,7 +34,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     run = repo.get_run("run1")
     assert run is not None
     assert (run.status, run.genre_name, run.writer_model) == ("pending", "Noir", "run/model")
-    assert run.genre_guidance == workspace.genres["Noir"].steps
+    assert run.genre_guidance == NOIR.guidance
     assert run.settings == workspace.config.generation
     assert (run.steps_done, run.steps_total) == (0, 5)
 
@@ -222,6 +224,45 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     assert (run.background, run.synopsis, run.author_notes) == ("", None, None)
     step = repo.get_steps("old")[0]
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
+
+
+def test_upgrade_adds_the_genres_genres_yaml_held(tmp_path: Path):
+    # they're what an older database was using; a new one starts with none
+    assert Repository(_old_database(tmp_path / "old.db")).list_genres() == sorted(
+        SHIPPED_GENRES, key=lambda genre: genre.name.casefold()
+    )
+    assert Repository(tmp_path / "new.db").list_genres() == []
+
+
+class TestGenres:
+    def test_listed_by_name_in_any_case(self, tmp_path: Path):
+        repo = Repository(tmp_path / "genres.db")
+        for name in ("noir", "Gothic", "Western"):
+            repo.save_genre(Genre(name))
+        assert [g.name for g in repo.list_genres()] == ["Gothic", "noir", "Western"]
+        assert repo.get_genre("NOIR") == Genre("noir")
+
+    def test_round_trip_and_save_over(self, repo: Repository):
+        gothic = Genre("Gothic", background="An abbey.", guidance={"plan": "Dread."})
+        repo.save_genre(gothic)
+        assert repo.get_genre("Gothic") == gothic
+        repo.save_genre(Genre("Grimdark"), replacing="gothic")
+        assert repo.get_genre("Gothic") is None
+        assert repo.get_genre("Grimdark") == Genre("Grimdark")
+
+    def test_names_are_unique_in_any_case(self, repo: Repository):
+        with pytest.raises(ValueError, match="already a genre called 'Noir'"):
+            repo.save_genre(Genre("NOIR"))
+        with pytest.raises(ValueError, match="already a genre called 'Plain'"):
+            repo.save_genre(Genre("plain"), replacing="Noir")
+        with pytest.raises(ValueError, match="needs a name"):
+            repo.save_genre(Genre(" "))
+        with pytest.raises(ValueError, match="no longer exists"):
+            repo.save_genre(Genre("Gone"), replacing="Gone")
+
+    def test_delete(self, repo: Repository):
+        repo.delete_genre("noir")
+        assert [g.name for g in repo.list_genres()] == ["Plain"]
 
 
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

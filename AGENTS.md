@@ -23,6 +23,13 @@ Private Python application (not a published library). Docs live in README.md onl
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
+- Genres (`domain.Genre`: name, background, guidance per prompt) are in the database's `genres`
+  table (`repo.list_genres`/`save_genre`/`delete_genre`), edited in the Genres tab; names are
+  unique in any case (`COLLATE NOCASE`). A run snapshots its genre's name and guidance (as edited
+  on the New story form), so genres can change freely. The tab has a guidance box per
+  `ui._guidance_slots` and keeps guidance for other prompts (`_unused_guidance_note`).
+  `genres.SHIPPED_GENRES` is what the old genres.yaml held: migration 16 adds them to an upgraded
+  database (a migration step can be a function of the connection, for data SQL can't express)
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
@@ -93,7 +100,8 @@ Private Python application (not a published library). Docs live in README.md onl
 - UI (`ui.py`, Gradio): `render` returns values positionally for `view_outputs`, and tests
   call handlers by function name via `handler(app, name)`; keep both in step when editing.
   Tabs: New story, Workspace (every run: `render`), Library (published runs,
-  `runs.published_at`)
+  `runs.published_at`), Genres. Genre choices are read afresh on load (`load_genres`) and after
+  the Genres tab saves or deletes one
 - The Library tab's reader (`reader.py`) is one `gr.HTML`: `page_html` builds a page from its
   location (`library`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
   swaps pages by calling `reader_page`, a server function, with a link's `data-nav`. A

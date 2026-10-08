@@ -189,6 +189,22 @@ class PreviousStory:
 
 
 @dataclass(frozen=True)
+class Genre:
+    """
+    A genre in the catalogue (the Genres tab): what the New story form pre-fills.
+
+    A run snapshots its genre's name and guidance (as edited on the form), so changing or
+    deleting a genre leaves the runs written with it alone.
+    """
+
+    name: str
+    background: str = ""
+    """Pre-fills the background context, which goes before the story prompt."""
+    guidance: dict[str, str] = field(default_factory=dict[str, str])
+    """Prompt name -> guidance for that prompt's {genre_guidance} slot."""
+
+
+@dataclass(frozen=True)
 class NewRun:
     id: str
     # the defaults for steps without a model of their own: every step but the chapters, and

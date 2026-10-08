@@ -1,51 +1,77 @@
-"""Genre catalogue: each genre has an example story prompt and per-prompt guidance."""
+"""
+The genres genres.yaml held when genres moved into the database (schema version 16).
 
-from typing import TYPE_CHECKING, Any, cast
+Upgrading a database to that version adds them (`db._add_shipped_genres`), so the catalogue
+carries over; they're edited in the Genres tab from then on. A new database starts empty.
+Their example story prompts were dropped with genres.yaml.
+"""
 
-import yaml
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
+from longform_writer.domain import Genre
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
-
-class Genre(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    example: str | None = None
-    """An example story prompt, pre-filled in the UI when the genre is chosen."""
-    background: str | None = None
-    """Background context, pre-filled in the UI and injected before the story prompt."""
-    steps: dict[str, str] = Field(default_factory=dict[str, str])
-    """Prompt name -> guidance injected into that prompt's {genre_guidance} slot."""
-
-    @field_validator("example", "background")
-    @classmethod
-    def _blank_text_is_none(cls, value: str | None) -> str | None:
-        return value.strip() if value and value.strip() else None
-
-    @field_validator("steps", mode="before")
-    @classmethod
-    def _drop_blank_guidance(cls, value: Any) -> Any:
-        # `steps:` with no value parses as None
-        if value is None:
-            return {}
-        if isinstance(value, dict):
-            steps = cast("dict[Any, Any]", value)
-            return {k: v for k, v in steps.items() if not (v is None or str(v).strip() == "")}
-        return value
-
-
-_GENRES_ADAPTER = TypeAdapter(dict[str, Genre | None])
-
-
-def load_genres(path: Path) -> dict[str, Genre]:
-    try:
-        raw = yaml.safe_load(path.read_text())
-    except (OSError, yaml.YAMLError) as e:
-        raise ValueError(f"Cannot read genres file {path}: {e}") from e
-    try:
-        genres = _GENRES_ADAPTER.validate_python(raw or {})
-    except ValidationError as e:
-        raise ValueError(f"Invalid genres file {path}:\n{e}") from e
-    return {name: genre or Genre() for name, genre in genres.items()}
+SHIPPED_GENRES = (
+    Genre("Mythology-Inspired"),
+    Genre("Sci-Fi First Contact"),
+    Genre("Darkly Comic British YA"),
+    Genre("Space Western"),
+    Genre("Possession Horror"),
+    Genre("Pulp Revenge Tale"),
+    Genre(
+        "Erotica",
+        background="Setting: Fantasy",
+        guidance={
+            "brainstorm": (
+                "Erotica is not just a story where sex happens. It must work on a conventional "
+                "level (plot, character, prose etc) but also fulfilling the promise of the genre "
+                "- the conventional writing craft is deployed in service of creating an erotic "
+                "mood which repeatedly intensifies as the story proceeds.\n"
+                "The conventional plot layer is a long through arc. The 'erotic arc' runs "
+                "parallel to this on a shorter cadence with a 'rising sawtooth' structure, each "
+                "peak ratchets up the erotic intensity to a higher level, multiple climaxes, "
+                "each sexier than the last."
+            ),
+            "critique": (
+                "Sex doesn't just happen, each character's motivations within each scene must be "
+                "well grounded. Attraction and arousal proceed first on an emotional level, then "
+                "the physical follows from that, The conventional plot serves to drive the "
+                "erotic arc. Longer stories > 4 chapters should have multiple peaks. If total is "
+                "longer than 8 chapters then we may introduce a pause in the erotic arc, a reset "
+                "to a lower level so that the ratchet can start over again before reaching the "
+                "final climax.\n"
+                "In a longer story with multiple peaks the erotic pacing is critical, early "
+                "peaks may need to be toned down so that there is still somewhere left to "
+                "escalate to for the final climax without making it way over the top."
+            ),
+            "chapter": (
+                "If there is a sex scene, take time to linger on the details - emotional, "
+                "sensory, how their bodies look, how they feel in themselves and to each other. "
+                "Don't neglect the characters' psychological motivations and effects before "
+                "during and after the sex scene.\n"
+                "Ensure that physical details and 'dirty talk' etc are all logically coherent. "
+                "Whatever the current erotic arc and meta intensity level, the sex scene should "
+                "still build from a reasonable starting point and not go 'straight to 100'.\n"
+                "Sex scenes involving female characters should take care to describe actions, "
+                "physical and verbal responses that reflect what women actually enjoy, how their "
+                "bodies actually work.\n"
+                "Avoid overwrought cliches of porn writing."
+            ),
+            "chapter_last": (
+                "Generally the story should end on an erotic high.\n"
+                "If there is a sex scene, take time to linger on the details - emotional, "
+                "sensory, how their bodies look, how they feel in themselves and to each other. "
+                "Don't neglect the characters' psychological motivations and effects before "
+                "during and after the sex scene.\n"
+                "Ensure that physical details and 'dirty talk' etc are all logically coherent. "
+                "Whatever the current erotic arc and meta intensity level, the sex scene should "
+                "still build from a reasonable starting point and not go 'straight to 100'.\n"
+                "Sex scenes involving female characters should take care to describe actions, "
+                "physical and verbal responses that reflect what women actually enjoy, how their "
+                "bodies actually work.\n"
+                "Avoid overwrought cliches of porn writing."
+            ),
+        },
+    ),
+    Genre("Cozy-Horror Post-Apocalyptic Survival"),
+    Genre("Victorian Romance"),
+    Genre("Romance"),
+    Genre("Classic Sci-Fi"),
+)

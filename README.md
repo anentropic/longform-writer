@@ -27,9 +27,9 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
 - **New story** tab:
   - Pick a **Planner model** (every step except the chapters: the planning steps and Finalise) and a **Writer model** (the chapters). Below them, set the **Words per chapter** (a target written into the prompts, not enforced) and **Max tokens per response** (0 for no limit but the model's own).
   - Optionally override the model for individual steps.
-  - Pick a genre and enter your story prompt.
-  - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
-  - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
+  - Pick a genre (add your own in the **Genres** tab) and enter your story prompt.
+  - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt. It's pre-filled with the genre's.
+  - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from the genre, and the edited guidance is what the run uses and saves. Switching genre swaps in the new genre's background and guidance, except where you've written your own.
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
   - Set the number of **Chapters**.
   - Under *Advanced*, you can adjust the temperature and min_p.
@@ -225,33 +225,23 @@ Prompts use Python `str.format` placeholders. Write literal braces as `{{` and `
 
 Two prompt files aren't pipeline steps:
 
-- `editor.md`: the chapter editor's instructions. It takes the same placeholders as the other prompts except `{chapter_number}`. Genres can give it guidance under `steps: editor:`, which also gets a box on the New story form.
+- `editor.md`: the chapter editor's instructions. It takes the same placeholders as the other prompts except `{chapter_number}`. A genre can guide it too: it gets a guidance box on the New story form and in the Genres tab.
 - `revise.md`: the user turn sent with your feedback in interactive mode. Its only placeholder is `{feedback}`.
-- `revise_story.md`: the Revise chat's instructions, for a finished story or a paused one. Keep its rules on edits in line with the chat's checks (an edit names its part by heading, and its `find` matches that part's text exactly once). It takes the same placeholders as `editor.md`, and genres can guide it under `steps: revise_story:`.
+- `revise_story.md`: the Revise chat's instructions, for a finished story or a paused one. Keep its rules on edits in line with the chat's checks (an edit names its part by heading, and its `find` matches that part's text exactly once). It takes the same placeholders as `editor.md`, and genres can guide it in the same way.
 
 Unknown placeholders and missing prompt files are reported at startup.
 
-### Genres (`genres.yaml`)
+### Genres
 
-Genres are keyed by name. Everything inside a genre is optional:
+Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. Choose a genre under **Edit genre** to change it, or click **New genre**, then **Save genre**. A genre has:
 
-- `example` is an example story prompt. It pre-fills the story prompt field when you choose the genre. Switching genre swaps in the new example, unless you've written your own prompt.
-- `background` pre-fills the background context field in the same way. The example stays in the story prompt field.
-- `steps` maps prompt names to guidance text, which is injected into that prompt's `{genre_guidance}` slot. Guidance can target any stage, including individual chapter prompts and prompts you add yourself.
+- a **Name**, unique whatever its case. It fills the prompts' `{genre_name}`.
+- **Background context**, which pre-fills the New story form's.
+- **Guidance** for each prompt with a `{genre_guidance}` slot (one box each, labelled like the New story form's). It pre-fills that form's guidance boxes, and goes into that prompt's slot. Guidance can target any stage, including individual chapter prompts, the editor, the Revise chat and prompts you add yourself. Guidance for a prompt that no longer has a slot is kept, but not used, and the tab says so.
 
-```yaml
-Space Western:
-  example: Captain, something's... moving in that crate we picked up.
-  background: |
-    The Outer Reach: water is currency and the Concord's law ends at the asteroid belt.
-  steps:
-    brainstorm: |
-      Frontier justice among dust-blown colonies...
-    critique: Avoid cowboy-in-space pastiche...
-    chapter_last: Endings in this genre are earned and rarely clean...
-```
+A story keeps the genre name, background and guidance it was started with, so changing or deleting a genre doesn't change stories already written. **↩ Reuse** on a story whose genre is gone keeps its background and guidance but leaves the genre for you to choose.
 
-The shipped examples are the EQ-Bench longform writing prompts.
+Genres used to be in `genres.yaml`. Upgrading an existing database adds the genres it held (without their example story prompts); a new database starts with none. `config.yaml` no longer takes `genres_file`.
 
 ## Development
 

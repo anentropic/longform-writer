@@ -19,7 +19,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.db import Repository
-from longform_writer.domain import NewRun
+from longform_writer.domain import Genre, NewRun
 from longform_writer.pipeline import plan_editor, plan_steps
 
 if TYPE_CHECKING:
@@ -67,15 +67,13 @@ MINIMAL_PROMPTS = {
     "revise_story": "Revise this {genre_name} story.",
 }
 
-MINIMAL_GENRES = """\
-Noir:
-  example: A detective who is also the victim.
-  background: The city never forgets.
-  steps:
-    brainstorm: Rain and regret.
-    chapter_last: End badly.
-Plain:
-"""
+NOIR = Genre(
+    "Noir",
+    background="The city never forgets.",
+    guidance={"brainstorm": "Rain and regret.", "chapter_last": "End badly."},
+)
+# the `repo` fixture's genres
+GENRES = {genre.name: genre for genre in (NOIR, Genre("Plain"))}
 
 
 def write_workspace(
@@ -83,13 +81,11 @@ def write_workspace(
     *,
     config: str = MINIMAL_CONFIG,
     prompts: dict[str, str] | None = None,
-    genres: str = MINIMAL_GENRES,
 ) -> Path:
     """Write a config dir to `root` and return the config.yaml path."""
     (root / "prompts").mkdir(parents=True, exist_ok=True)
     for name, text in (MINIMAL_PROMPTS if prompts is None else prompts).items():
         (root / "prompts" / f"{name}.md").write_text(text)
-    (root / "genres.yaml").write_text(genres)
     config_path = root / "config.yaml"
     config_path.write_text(config)
     return config_path
@@ -114,6 +110,7 @@ def make_steps(
         writer_model="run/model",
         settings=settings,
         model_overrides=overrides,
+        genre_guidance=GENRES[genre].guidance,
         background=background,
     )
 
@@ -133,7 +130,7 @@ def create_run(
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
-            genre_guidance=workspace.genres["Noir"].steps,
+            genre_guidance=NOIR.guidance,
             story_prompt="A detective who is also the victim.",
             settings=workspace.config.generation,
             mode=mode,
@@ -210,7 +207,11 @@ def title_llm() -> FakeLLM:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Repository:
-    return Repository(tmp_path / "data" / "test.db")
+    """A new database, with GENRES."""
+    repository = Repository(tmp_path / "data" / "test.db")
+    for genre in GENRES.values():
+        repository.save_genre(genre)
+    return repository
 
 
 type Edits = list[dict[str, str]]
