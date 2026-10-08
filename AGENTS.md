@@ -16,12 +16,17 @@ Private Python application (not a published library). Docs live in README.md onl
   prompts are snapshotted per run at creation (`pipeline.plan_steps`), so config edits don't
   change existing runs; `pipeline.plan_completion` can only append trailing steps
 - Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
-  `StepSettings.reasoning` effort (from the run's `planner_reasoning`/`writer_reasoning`, the
-  editor's, or Step settings) replaces its level in `llm.make_model_settings` and survives a
+  `StepSettings.reasoning` effort (from a pipeline step's own `reasoning`, else the run's
+  `planner_reasoning`/`writer_reasoning`; the editor's; or Step settings) replaces its level in `llm.make_model_settings` and survives a
   model switch (`with_model`). Revise rounds use each model's own. A model's `efforts` in
   `config.models` are taken out into `AppConfig.model_efforts` (not sent); the UI refuses an
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate
+- Config (`config.AppConfig`) mirrors `config.yaml`: `planner`/`writer` (`RoleConfig`:
+  model, reasoning), `editor`, `generation` (story defaults), `retries`. A run's settings
+  are a `GenerationSettings` snapshot, assembled by `AppConfig.run_defaults` and stored as
+  is, so its shape doesn't follow the config's. Moved keys fail with where they went
+  (`_moved_keys`)
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`

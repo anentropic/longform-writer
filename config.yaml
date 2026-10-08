@@ -116,18 +116,26 @@ models:
     efforts: [none, low, medium]
     openrouter_reasoning: {enabled: false}
 
-# Default models for new runs (each can be changed in the UI): the planner writes every step
-# except the chapters (brainstorm, plan, ..., Finalise), the writer writes the chapters. A
-# step's own `model:` below overrides both.
-planner_model: anthropic/claude-opus-5.5
-writer_model: google/gemini-3.8-flash
+# Defaults for new runs, each changeable in the New story form. The planner writes every
+# step except the chapters (brainstorm, plan, ..., Finalise), the writer writes the
+# chapters. `reasoning` (none, minimal, low, medium, high, xhigh, max) replaces the model's
+# own effort from `models`; unset, each model uses its own. A pipeline step's own `model`
+# and `reasoning` (below) take precedence.
+planner:
+  model: anthropic/claude-opus-5.5
+  # reasoning: medium
+writer:
+  model: google/gemini-3.8-flash
+  # reasoning: none
 
-# The optional chapter editor, switched on per run in the UI (New story > Editor). After
-# each chapter is written, it gets prompts/editor.md as instructions and replies with
-# targeted find/replace edits, which are applied before the story continues. Both versions
-# are kept; the Revisions tab shows the edits.
+# The optional chapter editor, switched on per run in the UI (New story > Editor). In a
+# one-shot run, after each chapter is written it gets prompts/editor.md as instructions and
+# replies with targeted find/replace edits, applied before the story continues; in an
+# interactive run, its edits wait for you in review. Both versions are kept; the Revisions
+# tab shows the edits.
 editor:
-  model: anthropic/claude-sonnet-5.5   # default editor model; unset means the run's writer
+  model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
+  # reasoning: low
   context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
   recent_chapters: 2   # how many of the preceding chapters it sees
 
@@ -138,7 +146,7 @@ editor:
 sequel:
   context_steps: [characters]
 
-# Run-wide defaults; the first five can be overridden per run in the UI.
+# Story defaults for new runs, each changeable in the New story form.
 generation:
   n_chapters: 8
   words_per_chapter: 1000
@@ -147,16 +155,17 @@ generation:
   # max_tokens: 8000        # optional cap per response, including any reasoning tokens
                             # (unset: no limit but the model's own); chapters get at least
                             # 5 per word of words_per_chapter
-  # planner_reasoning: medium # reasoning effort (none, minimal, low, medium, high, xhigh, max)
-  # writer_reasoning: none    # for the chapters; unset: each model's own, from `models`
   min_response_chars: 500   # shorter responses are retried, as are ones cut off at max_tokens
-  content_retries: 5
-  http_retries: 3
-  retry_backoff_seconds: 5
+
+# How often a model call is tried again.
+retries:
+  content: 5            # attempts at a usable reply (not cut off, long enough, well formed)
+  http: 3               # retries of a request that failed with a transient HTTP error
+  backoff_seconds: 5    # the first HTTP retry's wait, doubling after
 
 # The steps of the generation conversation, in order. Each step sends prompts/<name>.md
 # (or prompts/<prompt>.md) as the next user turn, replaying all previous turns.
-# Optional per-step keys: prompt, label, model, temperature, min_p, max_tokens,
+# Optional per-step keys: prompt, label, model, reasoning, temperature, min_p, max_tokens,
 # min_response_chars.
 # Exactly one step must be `type: chapters`; it expands into n_chapters turns using the
 # chapter_first / chapter / chapter_last prompts (override with `prompts: {first, middle, last}`).

@@ -30,7 +30,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Pick a genre and enter your story prompt.
   - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
-  - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model defaults to `editor.model` in `config.yaml`.
+  - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model and reasoning default to `editor.model` and `editor.reasoning` in `config.yaml`.
   - Set the number of **Chapters**.
   - Under *Advanced*, you can adjust the temperature and min_p.
   - Choose the **Mode**: *One-shot* (the default) runs every step unattended. *Interactive* pauses after every step for your review (see [Interactive mode](#interactive-mode)).
@@ -79,7 +79,7 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 
 When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs, except for the steps that **Complete** adds.
 
-Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retried (up to `content_retries` times) when the response:
+Responses are cleaned of inline `<think>` / `<reasoning>` blocks. A step is retried (up to `retries.content` times) when the response:
 
 - is shorter than `min_response_chars` (its retry reason quotes the start of it, so a refusal or a question back shows as one),
 - was cut off by `max_tokens` (or the model's own output limit), or
@@ -174,13 +174,15 @@ You can edit whenever nothing is running for the run: a finished story, one paus
   A model served by many providers (the open-weight ones) can be routed to any of them, and a provider ignores the parameters it doesn't support: `min_p`, or switching reasoning off. `openrouter_provider: {require_parameters: true}`, set on those presets, routes only to providers that take every parameter sent, so the settings apply the same way on every request, from fewer providers.
 
   Every step replays the whole conversation so far, so prompt caching saves a lot of input cost. Anthropic models need it switched on with `openrouter_cache_messages: true` (a 5 minute cache) or `'1h'` (which outlasts pauses for review, but costs more to write). The Anthropic presets enable it. Other providers cache automatically.
-- `planner_model`, `writer_model`: the default models for new runs, shown in the New story form. The planner writes every step except the chapters (the planning steps and Finalise); the writer writes the chapters. A step's own `model` (below) takes precedence over both.
+- `planner`, `writer`: each role's defaults for new runs, shown in the New story form. The planner writes every step except the chapters (the planning steps and Finalise); the writer writes the chapters. Each takes a `model` and an optional `reasoning` effort: unset, each model uses its own setting from `models`. A step's own `model` and `reasoning` (below) take precedence over both. A default effort its model doesn't take (its `efforts`) stops the app at startup.
 - `ui.theme`: the Gradio theme. Use a built-in name (`base`, `citrus`, `cyberpunk`, `default`, `ember`, `glass`, `mario`, `monochrome`, `neon`, `ocean`, `origin`, `soft`), a Hugging Face Hub theme as `owner/name`, or `null` for Gradio's default. An unknown name stops the app at startup.
-- `generation`: run-wide defaults (chapters, words per chapter, temperature, min_p, max tokens, reasoning efforts, retries). `planner_reasoning` and `writer_reasoning` are optional: unset, each model uses its own setting from `models`. `max_tokens` is optional: unset (the default), no limit is sent and each response may run to the model's own output limit. If set, a chapter's max tokens is at least `max_tokens`, raised to 5 tokens per word of `words_per_chapter` if that's more (real chapters use about 1.3 to 2, reasoning included), so long chapters aren't cut off.
+- `generation`: story defaults for new runs, shown in the New story form: chapters, words per chapter, temperature, min_p, max tokens, and `min_response_chars` (shorter replies are retried). `max_tokens` is optional: unset (the default), no limit is sent and each response may run to the model's own output limit. If set, a chapter's max tokens is at least `max_tokens`, raised to 5 tokens per word of `words_per_chapter` if that's more (real chapters use about 1.3 to 2, reasoning included), so long chapters aren't cut off.
+- `retries`: `content`, the attempts at a usable reply (default 5); `http`, the retries of a request that failed with a transient HTTP error (default 3); and `backoff_seconds`, the first HTTP retry's wait, doubling after (default 5).
 - `pipeline`: the ordered steps, keyed by step name. An empty value uses defaults. Each step can optionally set:
   - `prompt`: which prompt file to use (default: the step name)
   - `label`
   - `model`: this step's default model, used unless you override it in the UI
+  - `reasoning`: this step's reasoning effort, in place of the run's planner (or writer) reasoning
   - `temperature`, `min_p`, `max_tokens`, `min_response_chars`
 
   Exactly one step must have `type: chapters`. It expands into one turn per chapter.
@@ -191,6 +193,7 @@ You can edit whenever nothing is running for the run: a finished story, one paus
 
 - `editor`: the chapter editor, switched on per run in the UI.
   - `model`: the default editor model for new runs. If unset, it's the run's writer model.
+  - `reasoning`: the default editor reasoning effort for new runs. If unset, the model's own.
   - `context_steps`: the steps, before the chapters, whose outputs the editor sees. Default: none. The shipped config uses `[final_plan, characters]`.
   - `recent_chapters`: how many of the preceding chapters the editor sees (default 2).
 - `sequel`: what **➕ Sequel** carries from the story it follows (see [Sequels](#sequels)).
