@@ -774,7 +774,7 @@ class TestEditor:
         bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
         run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
         await generate_run(run_id, repo, bad)
-        repo.edit_step(run_id, 1, output="The new plan.")  # e.g. a Revise edit to the plan
+        repo.edit_step(run_id, 2, output="The new plan.")  # e.g. a Revise edit to the plan
 
         good = FakeLLM(edits=shout)
         await generate_run(run_id, repo, good)
@@ -846,6 +846,33 @@ class TestSequel:
             assert "She found the body." not in seen[prompt]  # only the last chapter
             assert "Notes and synopsis." in seen[prompt]  # the background, as ever
         assert note.endswith("She named the killer.")
+
+    async def test_its_planning_goes_to_the_planning_steps_before_its_chapters(
+        self, repo: Repository, title_workspace: Workspace
+    ):
+        llm = title_llm()
+        previous = replace(PREVIOUS, planning=(("Characters", "# Vera\n\nA tired detective."),))
+        run_id = sequel_run(repo, title_workspace, previous)
+        await generate_run(run_id, repo, llm)
+
+        full = previous_story_block(previous)
+        assert full.startswith(
+            'From the planning of the previous story, "The Last Witness":\n\n'
+            "## Characters (from its planning, before the chapters were written)\n\n"
+            "# Vera\n\nA tired detective.\n\n"
+            'The full text of the previous story, "The Last Witness":\n\n## Chapter 1'
+        )
+        seen = {last_prompt(m).splitlines()[0]: first_prompt(m) for _, m in llm.calls}
+        assert full in seen["Make the plan."]
+        assert "A tired detective." not in seen["Write chapter 1."]
+        assert previous_story_note(previous) in seen["Write chapter 1."]
+
+    def test_without_planning_the_block_is_as_before(self):
+        # older sequel runs' snapshotted prompts must still contain it, for the swap
+        assert previous_story_block(PREVIOUS) == (
+            'The full text of the previous story, "The Last Witness":\n\n'
+            "## Chapter 1\n\nShe found the body.\n\n## Chapter 2\n\nShe named the killer."
+        )
 
     async def test_writer_can_see_it_all(self, repo: Repository, title_workspace: Workspace):
         llm = title_llm()

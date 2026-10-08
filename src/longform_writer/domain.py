@@ -184,6 +184,8 @@ class PreviousStory:
     chapters: tuple[str, ...]  # a tuple: Gradio hashes it, holding it in a gr.State
     writer_sees_all: bool = False
     run_id: str | None = None  # the run it was taken from (None: unknown, from older sequels)
+    # its outputs of `sequel.context_steps` (e.g. its character sketches), as (label, text)
+    planning: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)

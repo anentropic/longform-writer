@@ -278,7 +278,11 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
     plain = repo.get_run("run1")
     assert plain is not None and plain.previous_story is None
     previous = PreviousStory(
-        "The Last Witness", ("One.", "Two."), writer_sees_all=True, run_id="run1"
+        "The Last Witness",
+        ("One.", "Two."),
+        writer_sees_all=True,
+        run_id="run1",
+        planning=(("Characters", "# Vera\n\nA detective."),),
     )
     repo.create_run(
         NewRun(

@@ -274,10 +274,17 @@ class TestEditorAndRevise:
         editor = load_workspace(REPO_ROOT / "config.yaml").config.editor
         assert (editor.context_steps, editor.recent_chapters) == (["final_plan", "characters"], 2)
 
+    def test_shipped_sequel_carries_the_characters(self):
+        sequel = load_workspace(REPO_ROOT / "config.yaml").config.sequel
+        assert sequel.context_steps == ["characters"]
+
+    @pytest.mark.parametrize("key", ["editor", "sequel"])
     @pytest.mark.parametrize("step", ["chapters", "epilogue"])
-    def test_context_steps_must_come_before_the_chapters(self, tmp_path: Path, step: str):
-        config = MINIMAL_CONFIG + f"editor:\n  context_steps: [plan, {step}]\n"
-        with pytest.raises(ConfigError, match=rf"before the chapters, found \['{step}'\]"):
+    def test_context_steps_must_come_before_the_chapters(self, tmp_path: Path, key: str, step: str):
+        config = MINIMAL_CONFIG + f"{key}:\n  context_steps: [plan, {step}]\n"
+        with pytest.raises(
+            ConfigError, match=rf"{key}.context_steps .* before the chapters, found \['{step}'\]"
+        ):
             load_workspace(write_workspace(tmp_path, config=config))
 
     @pytest.mark.parametrize("name", ["editor", "revise"])

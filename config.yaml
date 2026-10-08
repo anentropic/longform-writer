@@ -131,6 +131,13 @@ editor:
   context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
   recent_chapters: 2   # how many of the preceding chapters it sees
 
+# What ➕ Sequel carries from the story it follows, besides its chapters and Finalise notes:
+# these steps' outputs (before the chapters), read by the sequel's planning steps.
+# prompts/title.md's author's notes give the characters' arcs, not their sketches, expecting
+# `characters` here.
+sequel:
+  context_steps: [characters]
+
 # Run-wide defaults; the first five can be overridden per run in the UI.
 generation:
   n_chapters: 8
