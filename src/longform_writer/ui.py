@@ -499,8 +499,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         value=None,
                                         allow_custom_value=True,
                                         label="Editor model (chapters)",
-                                        info="The editor's, for Accept and Run editor in review "
-                                        "(and one-shot passes). Empty: each keeps its own",
+                                        info="The editor's, for Run editor; and Accept and "
+                                        "one-shot passes if the story has an editor. Empty: each "
+                                        "keeps its own",
                                     )
                                     settings_editor_reasoning = gr.Dropdown(
                                         REASONING_CHOICES,

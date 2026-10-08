@@ -779,6 +779,16 @@ class TestEditor:
         await generate_run(run_id, repo, llm)
         assert [model for model, _ in llm.editor_calls] == ["ed/model", "own/ed", "ed/model"]
 
+    async def test_a_chapters_own_editor_doesnt_edit_a_story_without_one(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        # the story's editor switches editing on; a chapter's (for Run editor) only picks it
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace)
+        repo.set_step_settings(run_id, [], editors={4: make_editor(editor_workspace)})
+        await generate_run(run_id, repo, llm)
+        assert not llm.editor_calls
+
     async def test_failing_editor_fails_the_run_and_resuming_only_edits(
         self, repo: Repository, editor_workspace: Workspace
     ):
