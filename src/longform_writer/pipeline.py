@@ -620,7 +620,7 @@ async def _process_step(
 
     steps, record = current()
     repo.start_step(run.id, index)
-    if not record.versions or record.rewrite:
+    if not record.versions or record.rewrite or _stale_draft(steps, record):
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
     if run.editor is not None and record.step.kind == "chapter" and _needs_editor(record):
@@ -643,6 +643,16 @@ def _needs_editor(record: StepRecord) -> bool:
     versions = record.versions
     drafted = max((i for i, v in enumerate(versions) if v.source == "writer"), default=-1)
     return not any(v.source == "editor" for v in versions[drafted + 1 :])
+
+
+def _stale_draft(steps: Sequence[StepRecord], record: StepRecord) -> bool:
+    """
+    Whether a step's saved draft, never reviewed, predates a change to an earlier step.
+
+    E.g. a run stopped mid-chapter whose plan was then revised: resuming from the draft would
+    promote a chapter written from the old plan. A step in review is the user's to Regenerate.
+    """
+    return record.status == "pending" and bool(changed_since_draft(steps, record))
 
 
 def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list[str]:
