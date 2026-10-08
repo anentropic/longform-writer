@@ -807,12 +807,15 @@ class Repository:
         *,
         prompts: Mapping[int, str] | None = None,
         run_settings: GenerationSettings | None = None,
+        editors: Mapping[int, EditorSettings] | None = None,
+        run_editor: EditorSettings | None = None,
     ) -> None:
         """
         Give steps (by index) a model and settings, for when they're next written.
 
         `prompts` replace steps' prompts (e.g. for another word count); `run_settings`, the
-        story's own, which Complete and Revise start from.
+        story's own, which Complete and Revise start from. `editors` are chapters' own
+        editors; `run_editor`, the story's.
         """
         with self._connect() as conn:
             for step_index, model_id, settings in models:
@@ -825,6 +828,18 @@ class Repository:
                 conn.execute(
                     "UPDATE runs SET settings_json = ? WHERE id = ?",
                     (run_settings.model_dump_json(), run_id),
+                )
+            conn.executemany(
+                "UPDATE steps SET editor_json = ? WHERE run_id = ? AND step_index = ?",
+                [
+                    (json.dumps(asdict(editor)), run_id, index)
+                    for index, editor in (editors or {}).items()
+                ],
+            )
+            if run_editor is not None:
+                conn.execute(
+                    "UPDATE runs SET editor_json = ? WHERE id = ?",
+                    (json.dumps(asdict(run_editor)), run_id),
                 )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 

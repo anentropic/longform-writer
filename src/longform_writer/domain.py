@@ -133,7 +133,7 @@ class StepRecord:
     versions: list[StepVersion] = field(default_factory=list[StepVersion])
     # reopened to be written again (e.g. Redo Finalise), though it already has versions
     rewrite: bool = False
-    # a chapter's own editor, from the last editor pass asked for in its review
+    # a chapter's own editor (from Step settings), else the story's
     editor: EditorSettings | None = None
     # accepted, once the editor's edits are decided (Accept with an editor)
     accepting: bool = False

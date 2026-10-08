@@ -747,6 +747,16 @@ class TestEditor:
         _, last = llm.calls[-1]
         assert replies(last)[2:] == ["[run/model] Write CHAPTER 1.", "[run/model] Write CHAPTER 2."]
 
+    async def test_a_chapters_own_editor_edits_it(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        editor = make_editor(editor_workspace)
+        run_id = create_run(repo, editor_workspace, editor=editor)
+        repo.set_step_settings(run_id, [], editors={4: replace(editor, model_id="own/ed")})
+        await generate_run(run_id, repo, llm)
+        assert [model for model, _ in llm.editor_calls] == ["ed/model", "own/ed", "ed/model"]
+
     async def test_failing_editor_fails_the_run_and_resuming_only_edits(
         self, repo: Repository, editor_workspace: Workspace
     ):
