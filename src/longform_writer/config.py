@@ -302,7 +302,15 @@ class AppConfig(_Strict):
 
     @model_validator(mode="after")
     def _check_efforts(self) -> Self:
-        """Refuse a default reasoning effort its model doesn't take (its `efforts`)."""
+        """
+        Refuse a default reasoning effort its model doesn't take (its `efforts`).
+
+        A pipeline step is checked with the effort it gets: its own, else its role's.
+        """
+
+        def role(step: StepConfig) -> RoleConfig:
+            return self.writer if step.type == "chapters" else self.planner
+
         defaults: list[tuple[str, str, ReasoningEffort | None]] = [
             ("planner", self.planner.model, self.planner.reasoning),
             ("writer", self.writer.model, self.writer.reasoning),
@@ -310,8 +318,8 @@ class AppConfig(_Strict):
             *(
                 (
                     f"pipeline.{name}",
-                    step.model or (self.writer if step.type == "chapters" else self.planner).model,
-                    step.reasoning,
+                    step.model or role(step).model,
+                    step.reasoning or role(step).reasoning,
                 )
                 for name, step in self.pipeline.items()
             ),
