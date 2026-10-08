@@ -1099,7 +1099,7 @@ class TestReview:
         chapters = [r for r in repo.get_steps("run1") if r.step.kind == "chapter"]
         assert {(r.editor.model_id if r.editor else None) for r in chapters} == {"other/ed"}
         assert "editor other/ed (reasoning high, max_tokens 4000)" in note
-        assert run.settings.max_tokens is None  # the story's own is apart
+        assert run.settings.max_tokens is None  # the story's own is separate
 
         # max tokens alone: 0 is no limit, kept by the other boxes left empty
         *_, note = save("run1", ALL_AHEAD, *KEEP[:8], 0)

@@ -190,6 +190,8 @@ def test_roles_and_retries_make_a_runs_defaults(tmp_path: Path):
     [
         ("planner:\n  model: test/other\n  reasoning: xhigh\n", "planner: test/other takes"),
         ("editor:\n  model: test/other\n  reasoning: max\n", "editor: test/other takes"),
+        # the plan's own model, with the planner's reasoning
+        ("planner:\n  model: test/default\n  reasoning: high\n", "pipeline.plan: test/other"),
     ],
 )
 def test_a_default_effort_its_model_doesnt_take_is_refused(

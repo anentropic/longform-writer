@@ -147,7 +147,7 @@ editor:
 sequel:
   context_steps: [characters]
 
-# Story defaults for new runs, each changeable in the New story form.
+# Story defaults for new runs, each changeable in the New story form but min_response_chars.
 generation:
   n_chapters: 8
   words_per_chapter: 1000
