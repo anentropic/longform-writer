@@ -19,7 +19,6 @@ from longform_writer.domain import (
     StepEdit,
     Usage,
 )
-from longform_writer.genres import SHIPPED_GENRES
 
 from .conftest import NOIR, create_run, finish_run, make_steps
 
@@ -228,11 +227,8 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
 
 
-def test_upgrade_adds_the_genres_genres_yaml_held(tmp_path: Path):
-    # they're what an older database was using; a new one starts with none
-    assert Repository(_old_database(tmp_path / "old.db")).list_genres() == sorted(
-        SHIPPED_GENRES, key=lambda genre: genre.name.casefold()
-    )
+def test_genres_start_empty(tmp_path: Path):
+    assert Repository(_old_database(tmp_path / "old.db")).list_genres() == []
     assert Repository(tmp_path / "new.db").list_genres() == []
 
 
@@ -242,8 +238,6 @@ class TestGenres:
         for name in ("noir", "Gothic", "Western"):
             repo.save_genre(Genre(name))
         assert [g.name for g in repo.list_genres()] == ["Gothic", "noir", "Western"]
-        found = repo.find_genre("NOIR")
-        assert found is not None and found.name == "noir"
 
     def test_a_new_genre_gets_a_uuid(self):
         first, second = Genre("Gothic"), Genre("Gothic")
@@ -257,8 +251,7 @@ class TestGenres:
         renamed = dataclasses.replace(gothic, name="Grimdark", background="")
         repo.save_genre(renamed)
         assert repo.get_genre(gothic.id) == renamed
-        assert repo.find_genre("Gothic") is None
-        assert len(repo.list_genres()) == 3  # with Noir and Plain
+        assert [g.name for g in repo.list_genres()] == ["Grimdark", "Noir", "Plain"]
 
     def test_names_are_unique_in_any_case(self, repo: Repository):
         with pytest.raises(ValueError, match="already a genre called 'Noir'"):

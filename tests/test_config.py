@@ -6,9 +6,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import ConfigError, load_workspace
-from longform_writer.genres import SHIPPED_GENRES
 from longform_writer.prompts import has_guidance_slot
-from longform_writer.ui import _guidance_slots
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -36,14 +34,6 @@ def test_shipped_workspace_loads():
     ]
     assert workspace.config.planner_model in workspace.config.models
     assert workspace.config.writer_model in workspace.config.models
-
-
-def test_shipped_genres_guide_prompts_with_a_slot():
-    # what an upgraded database gets (see db._add_shipped_genres): the Genres tab has a box
-    # for all their guidance
-    slots = {name for name, _ in _guidance_slots(load_workspace(REPO_ROOT / "config.yaml"))}
-    assert {genre.name for genre in SHIPPED_GENRES} >= {"Space Western", "Erotica"}
-    assert all(set(genre.guidance) <= slots for genre in SHIPPED_GENRES)
 
 
 def test_genres_file_is_refused(tmp_path: Path):

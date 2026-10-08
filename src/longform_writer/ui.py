@@ -1050,13 +1050,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             as background, with an empty story prompt, and the run's chapters as its previous
             story. Reusing a sequel keeps its previous story.
             """
-            # the genre it was started from, if it's still there (older runs: by name)
-            known = repo.get_genre(run.genre.id) if run.genre else repo.find_genre(run.genre_name)
-            genre_value: Any = gr.update()
-            if known is not None:
-                genre_value = known.id
-            else:
-                gr.Warning(f"Genre {run.genre_name!r} is no longer in the Genres tab")
+            # the genre it was started from, if it's still there; else none, rather than
+            # leave the form's, which would give the copy another genre's name
+            genre_value = run.genre.id if run.genre and repo.get_genre(run.genre.id) else None
+            if genre_value is None:
+                gr.Warning(
+                    f"This story's genre ({run.genre_name}) isn't in the Genres tab: choose one"
+                )
             s = run.settings
             steps = repo.get_steps(run.id)
             previous = (
