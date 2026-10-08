@@ -44,8 +44,14 @@ Private Python application (not a published library). Docs live in README.md onl
   re-renders a chapter's prompt (`pipeline.reword_prompt`, only while its prompt file still
   renders its snapshot). `repo.fork_run` copies a run, puts a done step in review and clears the
   steps after it (and their versions, the revision rounds, and a Finalise to be redone).
-  The editor reruns on a chapter whose latest writer version it hasn't edited
-  (`_needs_editor`). A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  In a one-shot run, the editor reruns on a chapter whose latest writer version it hasn't
+  edited (`_needs_editor`). In review it only proposes: `repo.request_edits` (Accept, for a
+  story with an editor, unless the latest version is the editor's; or Run editor) adds an
+  `editor` version with no text, and saves the chapter's editor (`steps.editor_json`, the
+  panel's model/reasoning) and whether to accept after (`accepting`); `_propose` fills its
+  `proposals`, and `pipeline.decide_edits` (Apply ticked / Reject all) gives it its text, the
+  UI then promoting it if `accepting`. `StepRecord.pending` is a version without text yet
+  (`pending_feedback`, `pending_edits`): the review actions wait while there is one. A `pending` step's saved draft (e.g. a stopped run's) is written again if
   an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.

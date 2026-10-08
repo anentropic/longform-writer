@@ -16,6 +16,7 @@ from longform_writer.domain import (
     NewRun,
     PlannedStep,
     PreviousStory,
+    ProposedEdit,
     RevisionEdit,
     RevisionRound,
     RoundKind,
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -90,6 +91,8 @@ CREATE TABLE IF NOT EXISTS steps (
     cache_read_tokens INTEGER,
     rewrite INTEGER NOT NULL DEFAULT 0,
     review_from INTEGER,
+    editor_json TEXT,
+    accepting INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, step_index)
 );
 CREATE TABLE IF NOT EXISTS step_versions (
@@ -107,6 +110,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     cache_read_tokens INTEGER,
     created_at TEXT NOT NULL,
     text_at TEXT,
+    proposals TEXT,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -269,6 +273,13 @@ _MIGRATIONS = {
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
     # a written step's latest version when it was put back in review, for Cancel
     15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
+    # an editor pass asked for in review: the chapter's editor, whether it's then accepted,
+    # and the edits it proposed (with what became of them)
+    16: [
+        "ALTER TABLE steps ADD COLUMN editor_json TEXT",
+        "ALTER TABLE steps ADD COLUMN accepting INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE step_versions ADD COLUMN proposals TEXT",
+    ],
 }
 
 _RUN_SELECT = """
@@ -456,7 +467,8 @@ class Repository:
             conn.execute(
                 """UPDATE steps SET status = 'pending', output = NULL, attempts = 0,
                     input_tokens = NULL, output_tokens = NULL, cache_read_tokens = NULL,
-                    started_at = NULL, finished_at = NULL, notes = '[]', rewrite = 0
+                    started_at = NULL, finished_at = NULL, notes = '[]', rewrite = 0,
+                    editor_json = NULL, accepting = 0
                 WHERE run_id = ? AND step_index > ?""",
                 (new_id, step_index),
             )
@@ -617,6 +629,86 @@ class Repository:
             _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
+    def request_edits(
+        self, run_id: str, step_index: int, editor: EditorSettings, *, accepting: bool
+    ) -> None:
+        """
+        Ask for an editor pass on a step in review: an editor version with no text yet.
+
+        `editor` becomes the chapter's own; `accepting` has it accepted once the edits are
+        decided.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
+                    created_at)
+                VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
+                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?)""",
+                (run_id, step_index, run_id, step_index, editor.model_id, now),
+            )
+            conn.execute(
+                """UPDATE steps SET editor_json = ?, accepting = ?
+                WHERE run_id = ? AND step_index = ?""",
+                (json.dumps(asdict(editor)), int(accepting), run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def propose_edits(
+        self,
+        run_id: str,
+        step_index: int,
+        version: int,
+        edits: Sequence[StepEdit],
+        *,
+        usage: Usage = _NO_USAGE,
+    ) -> None:
+        """Save the edits a pending editor version proposed, for the user to decide on."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE step_versions SET proposals = ?, input_tokens = ?, output_tokens = ?,
+                    cache_read_tokens = ?
+                WHERE run_id = ? AND step_index = ? AND version = ?""",
+                (
+                    _proposals_json([ProposedEdit(edit) for edit in edits]),
+                    *usage,
+                    run_id,
+                    step_index,
+                    version,
+                ),
+            )
+            _add_usage(conn, run_id, step_index, usage)
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def decide_edits(
+        self,
+        run_id: str,
+        step_index: int,
+        version: int,
+        *,
+        output: str,
+        proposals: Sequence[ProposedEdit],
+    ) -> None:
+        """Give a pending editor version its text: the applied `proposals` (by status)."""
+        now = _ts(_now())
+        applied = [p.edit for p in proposals if p.status == "applied"]
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE step_versions SET output = ?, edits = ?, proposals = ?, text_at = ?
+                WHERE run_id = ? AND step_index = ? AND version = ?""",
+                (
+                    output,
+                    json.dumps([asdict(edit) for edit in applied]),
+                    _proposals_json(proposals),
+                    now,
+                    run_id,
+                    step_index,
+                    version,
+                ),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
     def review_step(self, run_id: str, step_index: int, *, rewrite: bool = False) -> None:
         """
         Put a done step back in review, its text as it is, keeping the steps after it.
@@ -757,7 +849,7 @@ class Repository:
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
-                """UPDATE steps SET status = 'done', output = ?,
+                """UPDATE steps SET status = 'done', output = ?, accepting = 0,
                     started_at = COALESCE(started_at, ?), finished_at = ?
                 WHERE run_id = ? AND step_index = ?""",
                 (output, now, now, run_id, step_index),
@@ -1258,7 +1350,25 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         input_tokens=row["input_tokens"],
         output_tokens=row["output_tokens"],
         cache_read_tokens=row["cache_read_tokens"],
+        proposals=_proposals_from_json(row["proposals"]),
     )
+
+
+def _proposals_json(proposals: Sequence[ProposedEdit]) -> str:
+    return json.dumps([{**asdict(p.edit), "status": p.status} for p in proposals])
+
+
+def _proposals_from_json(value: str | None) -> list[ProposedEdit] | None:
+    if value is None:
+        return None
+    items = cast("list[dict[str, str]]", json.loads(value))
+    return [
+        ProposedEdit(
+            StepEdit(find=item["find"], replace=item["replace"], reason=item["reason"]),
+            cast("EditStatus", item["status"]),
+        )
+        for item in items
+    ]
 
 
 def _step_from_row(row: sqlite3.Row, versions: list[StepVersion]) -> StepRecord:
@@ -1286,4 +1396,6 @@ def _step_from_row(row: sqlite3.Row, versions: list[StepVersion]) -> StepRecord:
         cache_read_tokens=row["cache_read_tokens"],
         versions=versions,
         rewrite=bool(row["rewrite"]),
+        editor=_editor_from_json(row["editor_json"]),
+        accepting=bool(row["accepting"]),
     )
