@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS runs (
     previous_story_json TEXT,
     copied_from TEXT,
     published_at TEXT,
-    written_at TEXT
+    written_at TEXT,
+    genre_record_json TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -144,7 +145,8 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS genres (
-    name TEXT PRIMARY KEY COLLATE NOCASE,
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     background TEXT NOT NULL DEFAULT '',
     guidance_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
@@ -286,10 +288,13 @@ _MIGRATIONS: dict[int, list[str | Callable[[sqlite3.Connection], None]]] = {
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
     # a written step's latest version when it was put back in review, for Cancel
     15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
-    # genres moved from genres.yaml into the database, bringing the ones it held
+    # genres moved from genres.yaml into the database, bringing the ones it held; a run
+    # keeps a copy of its genre's record (older runs have none)
     16: [
+        "ALTER TABLE runs ADD COLUMN genre_record_json TEXT",
         """CREATE TABLE IF NOT EXISTS genres (
-            name TEXT PRIMARY KEY COLLATE NOCASE,
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
             background TEXT NOT NULL DEFAULT '',
             guidance_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL,
@@ -425,8 +430,8 @@ class Repository:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
                     genre_name, genre_json, story_prompt, background, settings_json, mode,
-                    editor_json, previous_story_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    editor_json, previous_story_json, genre_record_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -441,6 +446,7 @@ class Repository:
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
                     json.dumps(asdict(run.previous_story)) if run.previous_story else None,
+                    json.dumps(asdict(run.genre)) if run.genre else None,
                 ),
             )
             _insert_steps(conn, run.id, steps)
@@ -1034,44 +1040,42 @@ class Repository:
             rows = conn.execute("SELECT * FROM genres ORDER BY name").fetchall()
         return [_genre_from_row(row) for row in rows]
 
-    def get_genre(self, name: str) -> Genre | None:
+    def get_genre(self, genre_id: str) -> Genre | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM genres WHERE id = ?", (genre_id,)).fetchone()
+        return _genre_from_row(row) if row else None
+
+    def find_genre(self, name: str) -> Genre | None:
         """The genre called `name` (in any case)."""
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM genres WHERE name = ?", (name,)).fetchone()
         return _genre_from_row(row) if row else None
 
-    def save_genre(self, genre: Genre, *, replacing: str | None = None) -> None:
+    def save_genre(self, genre: Genre) -> None:
         """
-        Add `genre`, or save it over the one called `replacing` (renaming it, if it's new).
+        Add `genre`, or save it over the one with its id (renaming it, if its name is new).
 
-        Raises ValueError if another genre has its name (in any case), or `replacing` is gone.
+        Raises ValueError if another genre has its name (in any case).
         """
         if not genre.name.strip():
             raise ValueError("A genre needs a name")
         with self._connect() as conn:
-            clash = conn.execute("SELECT name FROM genres WHERE name = ?", (genre.name,)).fetchone()
-            if clash and (replacing is None or clash["name"].casefold() != replacing.casefold()):
+            clash = conn.execute(
+                "SELECT name FROM genres WHERE name = ? AND id != ?", (genre.name, genre.id)
+            ).fetchone()
+            if clash:
                 raise ValueError(f"There's already a genre called {clash['name']!r}")
-            if replacing is None:
-                _insert_genre(conn, genre)
-                return
             updated = conn.execute(
                 """UPDATE genres SET name = ?, background = ?, guidance_json = ?, updated_at = ?
-                WHERE name = ?""",
-                (
-                    genre.name,
-                    genre.background,
-                    json.dumps(genre.guidance),
-                    _ts(_now()),
-                    replacing,
-                ),
+                WHERE id = ?""",
+                (genre.name, genre.background, json.dumps(genre.guidance), _ts(_now()), genre.id),
             ).rowcount
             if not updated:
-                raise ValueError(f"Genre {replacing!r} no longer exists")
+                _insert_genre(conn, genre)
 
-    def delete_genre(self, name: str) -> None:
+    def delete_genre(self, genre_id: str) -> None:
         with self._connect() as conn:
-            conn.execute("DELETE FROM genres WHERE name = ?", (name,))
+            conn.execute("DELETE FROM genres WHERE id = ?", (genre_id,))
 
     def mark_stale_running_as_interrupted(self) -> int:
         """Mark runs left active by a previous process as interrupted; call once at startup."""
@@ -1238,18 +1242,23 @@ def _save_finalise(conn: sqlite3.Connection, run_id: str, finalise: Finalise) ->
 def _insert_genre(conn: sqlite3.Connection, genre: Genre) -> None:
     now = _ts(_now())
     conn.execute(
-        """INSERT INTO genres (name, background, guidance_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?)""",
-        (genre.name, genre.background, json.dumps(genre.guidance), now, now),
+        """INSERT INTO genres (id, name, background, guidance_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)""",
+        (genre.id, genre.name, genre.background, json.dumps(genre.guidance), now, now),
     )
 
 
 def _genre_from_row(row: sqlite3.Row) -> Genre:
     return Genre(
+        id=row["id"],
         name=row["name"],
         background=row["background"],
         guidance=cast("dict[str, str]", json.loads(row["guidance_json"])),
     )
+
+
+def _genre_from_json(value: str | None) -> Genre | None:
+    return Genre(**json.loads(value)) if value else None
 
 
 def _run_from_row(row: sqlite3.Row) -> RunRecord:
@@ -1284,6 +1293,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         published_at=_parse_ts(row["published_at"]),
         edited_at=_parse_ts(row["edited_at"]),
         written_at=_parse_ts(row["written_at"]),
+        genre=_genre_from_json(row["genre_record_json"]),
     )
 
 

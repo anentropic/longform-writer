@@ -72,8 +72,9 @@ NOIR = Genre(
     background="The city never forgets.",
     guidance={"brainstorm": "Rain and regret.", "chapter_last": "End badly."},
 )
+PLAIN = Genre("Plain")
 # the `repo` fixture's genres
-GENRES = {genre.name: genre for genre in (NOIR, Genre("Plain"))}
+GENRES = {genre.name: genre for genre in (NOIR, PLAIN)}
 
 
 def write_workspace(
@@ -135,6 +136,7 @@ def create_run(
             settings=workspace.config.generation,
             mode=mode,
             editor=editor,
+            genre=NOIR,
         ),
         steps,
     )

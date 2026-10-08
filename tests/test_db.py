@@ -2,6 +2,7 @@
 
 import dataclasses
 import sqlite3
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -222,6 +223,7 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     assert run is not None
     assert (run.status, run.title, run.teaser) == ("completed", None, None)
     assert (run.background, run.synopsis, run.author_notes) == ("", None, None)
+    assert run.genre is None  # from before runs kept a copy of their genre
     step = repo.get_steps("old")[0]
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
 
@@ -240,29 +242,48 @@ class TestGenres:
         for name in ("noir", "Gothic", "Western"):
             repo.save_genre(Genre(name))
         assert [g.name for g in repo.list_genres()] == ["Gothic", "noir", "Western"]
-        assert repo.get_genre("NOIR") == Genre("noir")
+        found = repo.find_genre("NOIR")
+        assert found is not None and found.name == "noir"
 
-    def test_round_trip_and_save_over(self, repo: Repository):
+    def test_a_new_genre_gets_a_uuid(self):
+        first, second = Genre("Gothic"), Genre("Gothic")
+        assert first.id != second.id
+        assert uuid.UUID(first.id).version == 4
+
+    def test_saved_by_id_so_renaming_keeps_it(self, repo: Repository):
         gothic = Genre("Gothic", background="An abbey.", guidance={"plan": "Dread."})
         repo.save_genre(gothic)
-        assert repo.get_genre("Gothic") == gothic
-        repo.save_genre(Genre("Grimdark"), replacing="gothic")
-        assert repo.get_genre("Gothic") is None
-        assert repo.get_genre("Grimdark") == Genre("Grimdark")
+        assert repo.get_genre(gothic.id) == gothic
+        renamed = dataclasses.replace(gothic, name="Grimdark", background="")
+        repo.save_genre(renamed)
+        assert repo.get_genre(gothic.id) == renamed
+        assert repo.find_genre("Gothic") is None
+        assert len(repo.list_genres()) == 3  # with Noir and Plain
 
     def test_names_are_unique_in_any_case(self, repo: Repository):
         with pytest.raises(ValueError, match="already a genre called 'Noir'"):
             repo.save_genre(Genre("NOIR"))
         with pytest.raises(ValueError, match="already a genre called 'Plain'"):
-            repo.save_genre(Genre("plain"), replacing="Noir")
+            repo.save_genre(dataclasses.replace(NOIR, name="plain"))
         with pytest.raises(ValueError, match="needs a name"):
             repo.save_genre(Genre(" "))
-        with pytest.raises(ValueError, match="no longer exists"):
-            repo.save_genre(Genre("Gone"), replacing="Gone")
+        repo.save_genre(dataclasses.replace(NOIR, name="NOIR"))  # its own name, in a new case
+        assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
 
     def test_delete(self, repo: Repository):
-        repo.delete_genre("noir")
+        repo.delete_genre(NOIR.id)
         assert [g.name for g in repo.list_genres()] == ["Plain"]
+
+    def test_a_run_keeps_a_copy_of_its_genre(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace)
+        repo.save_genre(dataclasses.replace(NOIR, name="Neo-noir", guidance={}))
+        repo.copy_run("run1", "copy1")
+        repo.delete_genre(NOIR.id)
+        for run_id in ("run1", "copy1"):
+            run = repo.get_run(run_id)
+            assert run is not None
+            assert run.genre == NOIR  # id, name, background and guidance as they were
+            assert (run.genre_name, run.genre_guidance) == ("Noir", NOIR.guidance)
 
 
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -716,6 +737,8 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
         conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")
         conn.execute("ALTER TABLE steps DROP COLUMN review_from")
+        conn.execute("ALTER TABLE runs DROP COLUMN genre_record_json")
+        conn.execute("DROP TABLE genres")
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
@@ -809,6 +832,8 @@ class TestPublished:
             )
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
+            conn.execute("ALTER TABLE runs DROP COLUMN genre_record_json")
+            conn.execute("DROP TABLE genres")
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -837,6 +862,8 @@ class TestPublished:
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
+            conn.execute("ALTER TABLE runs DROP COLUMN genre_record_json")
+            conn.execute("DROP TABLE genres")
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 

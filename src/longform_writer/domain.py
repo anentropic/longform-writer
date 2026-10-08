@@ -1,5 +1,6 @@
 """Records shared by the pipeline, persistence, export and UI layers."""
 
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -188,13 +189,17 @@ class PreviousStory:
     planning: tuple[tuple[str, str], ...] = ()
 
 
+def new_genre_id() -> str:
+    return uuid.uuid4().hex
+
+
 @dataclass(frozen=True)
 class Genre:
     """
     A genre in the catalogue (the Genres tab): what the New story form pre-fills.
 
-    A run snapshots its genre's name and guidance (as edited on the form), so changing or
-    deleting a genre leaves the runs written with it alone.
+    A run keeps a copy of its genre as it was when the run was created (`RunRecord.genre`),
+    so changing or deleting a genre leaves the runs written with it alone.
     """
 
     name: str
@@ -202,6 +207,8 @@ class Genre:
     """Pre-fills the background context, which goes before the story prompt."""
     guidance: dict[str, str] = field(default_factory=dict[str, str])
     """Prompt name -> guidance for that prompt's {genre_guidance} slot."""
+    id: str = field(default_factory=new_genre_id)
+    """A new one's is made here; saving a genre with an existing id saves over that one."""
 
 
 @dataclass(frozen=True)
@@ -211,6 +218,7 @@ class NewRun:
     # the chapters
     planner_model: str
     writer_model: str
+    # the genre's name and guidance as the run uses them (the guidance as edited on the form)
     genre_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
@@ -219,6 +227,7 @@ class NewRun:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None
     previous_story: PreviousStory | None = None  # a sequel's
+    genre: Genre | None = None  # a copy of the genre the run was started from
 
 
 @dataclass(frozen=True)
@@ -243,6 +252,8 @@ class RunRecord:
     editor: EditorSettings | None = None  # None: chapters aren't edited
     previous_story: PreviousStory | None = None  # a sequel's
     copied_from: str | None = None  # the run this one is a copy of (Revise's Apply to a copy)
+    # a copy of the genre as it was when the run was created (None: before genres had ids)
+    genre: Genre | None = None
     published_at: datetime | None = None  # when it was put in the Library (None: it isn't)
     # when a step last got new text (its latest version's; None: no versions)
     edited_at: datetime | None = None

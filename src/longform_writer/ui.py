@@ -22,6 +22,7 @@ from longform_writer.domain import (
     NewRun,
     PreviousStory,
     RunMode,
+    new_genre_id,
 )
 from longform_writer.export import (
     delete_exports,
@@ -180,7 +181,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     model_choices = list(config.models)
     guidance_slots = _guidance_slots(workspace)
     genres = repo.list_genres()
-    genre_names = [g.name for g in genres]
+    # genre dropdowns' choices: (name, id)
+    genre_choices = _genre_choices(genres)
     # the New story form starts with the first genre's text (refreshed on load: see load_genres)
     first_genre = genres[0] if genres else Genre("")
     gen = config.generation
@@ -250,8 +252,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 f"{TOKENS_PER_WORD} per word if that's more",
                             )
                     genre = gr.Dropdown(
-                        genre_names,
-                        value=genre_names[0] if genre_names else None,
+                        genre_choices,
+                        value=genres[0].id if genres else None,
                         label="Genre",
                         info="Add and edit genres in the Genres tab",
                     )
@@ -611,10 +613,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     "A story keeps what it was written with, so changing or deleting a genre "
                     "here leaves it alone."
                 )
-                # the genre the form is editing, by its saved name (None: a new one)
+                # the id of the genre the form is editing (None: a new one)
                 editing_genre = gr.State(None)
                 with gr.Row(equal_height=True):
-                    genre_pick = gr.Dropdown(genre_names, value=None, label="Edit genre", scale=3)
+                    genre_pick = gr.Dropdown(genre_choices, value=None, label="Edit genre", scale=3)
                     new_genre_btn = gr.Button("New genre", scale=1)
                 with gr.Row():
                     with gr.Column(scale=3):
@@ -647,11 +649,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         # --- New story ---
 
         def change_genre(
-            name: str | None, current_background: str | None, *current: str | None
+            genre_id: str | None, current_background: str | None, *current: str | None
         ) -> list[Any]:
             """Swap in the new genre's background and guidance, keeping anything the user wrote."""
             catalogue = repo.list_genres()
-            chosen = next((g for g in catalogue if g.name == name), Genre(""))
+            chosen = next((g for g in catalogue if g.id == genre_id), Genre(""))
             # every genre's text, to tell a genre's from the user's
             backgrounds = {g.background for g in catalogue}
 
@@ -693,7 +695,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def start_run(
             planner_id: str | None,
             writer_id: str | None,
-            genre_name: str | None,
+            genre_id: str | None,
             context: str | None,
             prompt: str | None,
             chapters: float,
@@ -716,8 +718,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             planner_id, writer_id = (planner_id or "").strip(), (writer_id or "").strip()
             if not planner_id or not writer_id:
                 raise gr.Error("Choose or enter a planner and a writer model")
-            if not genre_name or repo.get_genre(genre_name) is None:
+            # the run keeps a copy of it: nothing about the run reads the genre again
+            chosen = repo.get_genre(genre_id) if genre_id else None
+            if chosen is None:
                 raise gr.Error("Choose a genre (add one in the Genres tab)")
+            genre_name = chosen.name
             if not prompt or not prompt.strip():
                 raise gr.Error("Enter a story prompt")
             try:
@@ -793,6 +798,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     mode=run_mode or "one-shot",
                     editor=editor,
                     previous_story=previous_story,
+                    genre=chosen,
                 ),
                 steps,
             )
@@ -1044,12 +1050,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             as background, with an empty story prompt, and the run's chapters as its previous
             story. Reusing a sequel keeps its previous story.
             """
-            genre_value: Any = run.genre_name
-            if (known := repo.get_genre(run.genre_name)) is not None:
-                genre_value = known.name  # as it's spelt now
+            # the genre it was started from, if it's still there (older runs: by name)
+            known = repo.get_genre(run.genre.id) if run.genre else repo.find_genre(run.genre_name)
+            genre_value: Any = gr.update()
+            if known is not None:
+                genre_value = known.id
             else:
                 gr.Warning(f"Genre {run.genre_name!r} is no longer in the Genres tab")
-                genre_value = gr.update()
             s = run.settings
             steps = repo.get_steps(run.id)
             previous = (
@@ -1687,13 +1694,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def load_genres() -> list[Any]:
             """Both tabs' genre choices afresh, the New story form showing the first genre."""
             catalogue = repo.list_genres()
-            names = [g.name for g in catalogue]
+            choices = _genre_choices(catalogue)
             first = catalogue[0] if catalogue else Genre("")
             return [
-                gr.Dropdown(choices=names, value=names[0] if names else None),
+                gr.Dropdown(choices=choices, value=catalogue[0].id if catalogue else None),
                 first.background,
                 *[first.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
-                gr.Dropdown(choices=names, value=None),
+                gr.Dropdown(choices=choices, value=None),
                 *genre_form(None),
             ]
 
@@ -1701,7 +1708,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """The Genres tab's form showing `chosen` (None: blank, for a new genre)."""
             shown = chosen or Genre("")
             return [
-                chosen.name if chosen else None,
+                chosen.id if chosen else None,
                 shown.name,
                 shown.background,
                 *[shown.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
@@ -1710,10 +1717,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(visible=False),
             ]
 
-        def pick_genre(name: str | None) -> list[Any]:
-            chosen = repo.get_genre(name) if name else None
-            if name and chosen is None:
-                gr.Warning(f"Genre {name!r} no longer exists")
+        def pick_genre(genre_id: str | None) -> list[Any]:
+            chosen = repo.get_genre(genre_id) if genre_id else None
+            if genre_id and chosen is None:
+                gr.Warning("That genre no longer exists")
             return genre_form(chosen)
 
         def new_genre() -> list[Any]:
@@ -1732,13 +1739,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error("Give the genre a name")
             previous = repo.get_genre(editing) if editing else None
             if editing and previous is None:
-                raise gr.Error(f"Genre {editing!r} no longer exists")
+                raise gr.Error("The genre you were editing no longer exists")
             # keep guidance for prompts the form has no box for (see _unused_guidance_note)
             slots = {prompt_name for prompt_name, _ in guidance_slots}
             kept = {
                 k: v for k, v in (previous.guidance if previous else {}).items() if k not in slots
             }
             saved = Genre(
+                id=previous.id if previous else new_genre_id(),
                 name=name,
                 background=(context or "").strip(),
                 guidance={
@@ -1751,15 +1759,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 },
             )
             try:
-                repo.save_genre(saved, replacing=editing)
+                repo.save_genre(saved)
             except ValueError as e:
                 raise gr.Error(str(e)) from e
             gr.Info(f"Saved {name}")
-            names = [g.name for g in repo.list_genres()]
-            renamed = editing is not None and new_story_genre == editing
+            choices = _genre_choices(repo.list_genres())
+            # by id, so the New story form's choice survives a rename
             return [
-                gr.Dropdown(choices=names, value=name),
-                gr.Dropdown(choices=names, value=name if renamed else new_story_genre),
+                gr.Dropdown(choices=choices, value=saved.id),
+                gr.Dropdown(choices=choices, value=new_story_genre),
                 *genre_form(saved),
             ]
 
@@ -1767,14 +1775,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return gr.Button(visible=False), gr.Button(visible=True)
 
         def delete_genre(editing: str | None, new_story_genre: str | None) -> list[Any]:
-            if editing:
+            if editing and (gone := repo.get_genre(editing)) is not None:
                 repo.delete_genre(editing)
-                gr.Info(f"Deleted {editing}")
-            names = [g.name for g in repo.list_genres()]
+                gr.Info(f"Deleted {gone.name}")
+            choices = _genre_choices(repo.list_genres())
             return [
-                gr.Dropdown(choices=names, value=None),
+                gr.Dropdown(choices=choices, value=None),
                 gr.Dropdown(
-                    choices=names, value=None if new_story_genre == editing else new_story_genre
+                    choices=choices, value=None if new_story_genre == editing else new_story_genre
                 ),
                 *genre_form(None),
             ]
@@ -1980,6 +1988,11 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
     if has_guidance_slot(workspace.prompts.get(REVISE_STORY_PROMPT, "")):
         slots.setdefault(REVISE_STORY_PROMPT, "Revise chat")
     return list(slots.items())
+
+
+def _genre_choices(genres: Iterable[Genre]) -> list[tuple[str, str]]:
+    """A genre dropdown's choices: each genre's name, for its id."""
+    return [(genre.name, genre.id) for genre in genres]
 
 
 def _unused_guidance_note(genre: Genre, slots: Sequence[tuple[str, str]]) -> str:

@@ -239,7 +239,7 @@ Genres live in the database, and the **Genres** tab is where you add, edit, rena
 - **Background context**, which pre-fills the New story form's.
 - **Guidance** for each prompt with a `{genre_guidance}` slot (one box each, labelled like the New story form's). It pre-fills that form's guidance boxes, and goes into that prompt's slot. Guidance can target any stage, including individual chapter prompts, the editor, the Revise chat and prompts you add yourself. Guidance for a prompt that no longer has a slot is kept, but not used, and the tab says so.
 
-A story keeps the genre name, background and guidance it was started with, so changing or deleting a genre doesn't change stories already written. **↩ Reuse** on a story whose genre is gone keeps its background and guidance but leaves the genre for you to choose.
+Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps a copy of the genre as it was (its id, name, background and guidance, also in the bundle's `metadata.json` as `genre_record`), along with the background and guidance it actually uses (as you edited them on the New story form). Changing or deleting a genre doesn't change stories already written. **↩ Reuse** pre-selects the story's genre if it still exists, even renamed. If it's gone, Reuse keeps the story's background and guidance but leaves the genre for you to choose.
 
 Genres used to be in `genres.yaml`. Upgrading an existing database adds the genres it held (without their example story prompts); a new database starts with none. `config.yaml` no longer takes `genres_file`.
 
