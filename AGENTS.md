@@ -24,17 +24,17 @@ Private Python application (not a published library). Docs live in README.md onl
   Regenerate
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - Genres (`domain.Genre`: a uuid `id`, name, background, guidance per prompt) are in the
-  database's `genres` table (`repo.list_genres`/`get_genre`/`find_genre`/`save_genre`, which
-  saves over the genre with its id, `delete_genre`), edited in the Genres tab; names are unique in
-  any case (`COLLATE NOCASE`). Genre dropdowns' values are ids (`ui._genre_choices`). A run is
+  database's `genres` table (`repo.list_genres`/`get_genre`/`save_genre`, which saves over the
+  genre with its id, `delete_genre`), edited in the Genres tab. Names are unique in any case
+  (`COLLATE NOCASE`), but only as a nicety: nothing finds a genre by name, only by id. Genre
+  dropdowns' values are ids (`ui._genre_choices`). A run is
   independent of the genre once created: it keeps a copy of the record as it was
   (`RunRecord.genre`, `runs.genre_record_json`; None for runs from before) beside the name,
   background and guidance it uses (`genre_name`, `background`, `genre_guidance`, as edited on
   the New story form), and nothing about a run reads `genres`. Reuse looks the genre up by the
-  copy's id (by name for older runs) only to pre-select it. The tab has a guidance box per
-  `ui._guidance_slots` and keeps guidance for other prompts (`_unused_guidance_note`).
-  `genres.SHIPPED_GENRES` is what the old genres.yaml held: migration 16 adds them to an upgraded
-  database (a migration step can be a function of the connection, for data SQL can't express)
+  copy's id only to pre-select it (no copy, or gone: none, for the user to choose). The tab has
+  a guidance box per `ui._guidance_slots` and keeps guidance for other prompts
+  (`_unused_guidance_note`). The genres table starts empty, upgraded or new
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);

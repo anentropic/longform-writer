@@ -1,6 +1,8 @@
 """Smoke tests for the Gradio UI."""
 
 import asyncio
+import dataclasses
+import sqlite3
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -276,8 +278,7 @@ class TestGenresTab:
         pick, new_story, *values = save_genre(
             None, NOIR.id, "  Gothic ", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
         )
-        gothic = repo.find_genre("Gothic")
-        assert gothic == Genre(
+        assert repo.get_genre(pick.value) == Genre(
             "Gothic",
             background="A crumbling abbey.",
             guidance={"brainstorm": "Dread."},
@@ -292,8 +293,8 @@ class TestGenresTab:
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         pick, new_story, *_ = save_genre(NOIR.id, NOIR.id, "Neo-noir", "", *NOIR_GUIDANCE)
-        assert repo.find_genre("Noir") is None
         assert repo.get_genre(NOIR.id) == Genre("Neo-noir", guidance=NOIR.guidance, id=NOIR.id)
+        assert [g.name for g in repo.list_genres()] == ["Neo-noir", "Plain"]
         # the New story form's choice is the same genre, by id, now with its new name
         assert (pick.value, new_story.value) == (NOIR.id, NOIR.id)
         assert ("Neo-noir", NOIR.id) in new_story.choices
@@ -343,9 +344,9 @@ class TestGenresTab:
         assert (run.genre_name, run.genre_guidance) == ("Noir", NOIR.guidance)
 
         # reusing one of them leaves the form's genre as it is
-        with pytest.warns(UserWarning, match="'Noir' is no longer in the Genres tab"):
+        with pytest.warns(UserWarning, match=r"genre \(Noir\) isn't in the Genres tab"):
             form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 0)))
-        assert form["genre"] == gr.update()
+        assert form["genre"] is None  # not the form's: the copy would get its name
         assert form["guidance"] == NOIR_GUIDANCE
 
 
@@ -419,6 +420,7 @@ def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManag
             story_prompt="My own premise.",
             settings=settings,
             background="Part one ended in fire.",
+            genre=NOIR,
         ),
         steps,
     )
@@ -505,13 +507,39 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     assert form["selected"] == gr.update()  # reusing doesn't change the Workspace selection
     assert form["tabs"].selected == "new"
     assert (form["planner"], form["writer"]) == ("run/model", "run/model")
-    assert form["genre"] == NOIR.id  # found by name: the run has no copy of its genre
+    assert form["genre"] == NOIR.id
     assert form["background"] == "Part one ended in fire."
     assert form["prompt"] == "My own premise."
     assert (form["n_chapters"], form["temperature"]) == (4, 1.1)
     # brainstorm, plan, chapters: plan used its config default, so it shows "(default)"
     assert form["step_models"] == ["ui/override", "(default)", "ui/chapters"]
     # guidance comes from what the run used (here, Noir's from genres.yaml)
+    assert form["guidance"] == NOIR_GUIDANCE
+
+
+def test_reuse_finds_the_genre_by_id_not_name(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = app_with_finished_run(repo, workspace, jobs)
+    # its genre renamed, and another taking its old name
+    repo.save_genre(dataclasses.replace(NOIR, name="Neo-noir"))
+    repo.save_genre(Genre("Noir"))
+    form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 0)))
+    assert form["genre"] == NOIR.id
+
+
+def test_reuse_of_a_story_from_before_genre_ids_leaves_the_genre_to_choose(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = app_with_finished_run(repo, workspace, jobs)
+    with sqlite3.connect(repo.path) as conn:
+        conn.execute("UPDATE runs SET genre_record_json = NULL")
+    # even with a genre of its name: names don't identify genres
+    with pytest.warns(UserWarning, match=r"genre \(Noir\) isn't in the Genres tab"):
+        form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 0)))
+    assert form["genre"] is None
+    # the rest comes from the story itself
+    assert form["background"] == "Part one ended in fire."
     assert form["guidance"] == NOIR_GUIDANCE
 
 

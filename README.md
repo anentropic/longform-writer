@@ -235,13 +235,13 @@ Unknown placeholders and missing prompt files are reported at startup.
 
 Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. Choose a genre under **Edit genre** to change it, or click **New genre**, then **Save genre**. A genre has:
 
-- a **Name**, unique whatever its case. It fills the prompts' `{genre_name}`.
+- a **Name**, which fills the prompts' `{genre_name}`. Two genres can't share a name (whatever its case), to keep the dropdowns clear.
 - **Background context**, which pre-fills the New story form's.
 - **Guidance** for each prompt with a `{genre_guidance}` slot (one box each, labelled like the New story form's). It pre-fills that form's guidance boxes, and goes into that prompt's slot. Guidance can target any stage, including individual chapter prompts, the editor, the Revise chat and prompts you add yourself. Guidance for a prompt that no longer has a slot is kept, but not used, and the tab says so.
 
-Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps a copy of the genre as it was (its id, name, background and guidance, also in the bundle's `metadata.json` as `genre_record`), along with the background and guidance it actually uses (as you edited them on the New story form). Changing or deleting a genre doesn't change stories already written. **↩ Reuse** pre-selects the story's genre if it still exists, even renamed. If it's gone, Reuse keeps the story's background and guidance but leaves the genre for you to choose.
+Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps a copy of the genre as it was (its id, name, background and guidance, also in the bundle's `metadata.json` as `genre_record`), along with the background and guidance it actually uses (as you edited them on the New story form). Changing or deleting a genre doesn't change stories already written. **↩ Reuse** pre-selects the story's genre if it still exists, even renamed. If it's gone, or the story is from before genres had ids, Reuse keeps the story's background and guidance but leaves the genre for you to choose.
 
-Genres used to be in `genres.yaml`. Upgrading an existing database adds the genres it held (without their example story prompts); a new database starts with none. `config.yaml` no longer takes `genres_file`.
+Genres used to be in `genres.yaml`. The database starts with no genres, whether it's new or upgraded, so add them in the Genres tab before starting a story. Stories written before keep working as they were: each has its own genre name, background and guidance. `config.yaml` no longer takes `genres_file`.
 
 ## Development
 

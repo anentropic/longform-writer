@@ -33,10 +33,9 @@ from longform_writer.domain import (
     Usage,
     VersionSource,
 )
-from longform_writer.genres import SHIPPED_GENRES
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Mapping, Sequence
+    from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -156,19 +155,12 @@ CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
 
 
-def _add_shipped_genres(conn: sqlite3.Connection) -> None:
-    """Add the genres genres.yaml held (migration 16): an older database was using them."""
-    for genre in SHIPPED_GENRES:
-        _insert_genre(conn, genre)
-
-
-# Schema version -> statements upgrading the previous version to it (or a function, for a
-# data change SQL can't express). `_SCHEMA` always
+# Schema version -> statements upgrading the previous version to it. `_SCHEMA` always
 # describes the latest version: when adding a migration, update it to match (the
 # tests check a migrated database ends up identical to a fresh one). A new table must be
 # created by its migration too (IF NOT EXISTS), since `_SCHEMA` only runs after all of
 # them: later migrations may alter or read it.
-_MIGRATIONS: dict[int, list[str | Callable[[sqlite3.Connection], None]]] = {
+_MIGRATIONS = {
     2: ["ALTER TABLE steps ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'"],
     3: ["ALTER TABLE runs ADD COLUMN title TEXT", "ALTER TABLE runs ADD COLUMN teaser TEXT"],
     4: [
@@ -288,8 +280,8 @@ _MIGRATIONS: dict[int, list[str | Callable[[sqlite3.Connection], None]]] = {
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
     # a written step's latest version when it was put back in review, for Cancel
     15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
-    # genres moved from genres.yaml into the database, bringing the ones it held; a run
-    # keeps a copy of its genre's record (older runs have none)
+    # genres moved from genres.yaml into the database, which starts with none; a run keeps a
+    # copy of its genre's record (older runs have none)
     16: [
         "ALTER TABLE runs ADD COLUMN genre_record_json TEXT",
         """CREATE TABLE IF NOT EXISTS genres (
@@ -300,7 +292,6 @@ _MIGRATIONS: dict[int, list[str | Callable[[sqlite3.Connection], None]]] = {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )""",
-        _add_shipped_genres,
     ],
 }
 
@@ -398,10 +389,7 @@ class Repository:
                 if not is_new:
                     for target in range(version + 1, SCHEMA_VERSION + 1):
                         for statement in _MIGRATIONS.get(target, []):
-                            if isinstance(statement, str):
-                                conn.execute(statement)
-                            else:
-                                statement(conn)
+                            conn.execute(statement)
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
                         conn.execute(statement)
@@ -1043,12 +1031,6 @@ class Repository:
     def get_genre(self, genre_id: str) -> Genre | None:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM genres WHERE id = ?", (genre_id,)).fetchone()
-        return _genre_from_row(row) if row else None
-
-    def find_genre(self, name: str) -> Genre | None:
-        """The genre called `name` (in any case)."""
-        with self._connect() as conn:
-            row = conn.execute("SELECT * FROM genres WHERE name = ?", (name,)).fetchone()
         return _genre_from_row(row) if row else None
 
     def save_genre(self, genre: Genre) -> None:
