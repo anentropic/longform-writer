@@ -305,21 +305,17 @@ def backup_path(path: Path, version: int) -> Path:
     return path.with_name(f"{path.stem}.v{version}.bak{path.suffix}")
 
 
-def _backup(conn: sqlite3.Connection, path: Path) -> Path | None:
+def _backup(path: Path, version: int) -> Path:
     """
-    Copy an existing database about to be upgraded to `backup_path`, replacing any there.
+    Copy the database at schema `version` to `backup_path`, replacing any copy there.
 
-    Returns the copy, or None if there's nothing to upgrade (or the database is new).
+    Called holding the migration's write lock, before it has changed anything, so the copy
+    is the database as it was. It reads through a connection of its own: SQLite can't back
+    up from one in a write transaction, and in WAL mode a reader doesn't wait for the lock.
     """
-    version: int = conn.execute("PRAGMA user_version").fetchone()[0]
-    (tables,) = conn.execute(
-        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
-    ).fetchone()
-    if not tables or version >= SCHEMA_VERSION:
-        return None
     target = backup_path(path, version)
-    with closing(sqlite3.connect(target)) as copy:
-        conn.backup(copy)
+    with closing(sqlite3.connect(path)) as source, closing(sqlite3.connect(target)) as copy:
+        source.backup(copy)
     logger.info("Backed up %s (schema version %d) to %s before upgrading it", path, version, target)
     return target
 
@@ -343,13 +339,13 @@ class Repository:
         Create or upgrade the schema in one transaction, so a failure changes nothing.
 
         An existing database is backed up beside it before it's upgraded (`_backup`), since
-        an older app refuses it once it has the newer schema.
+        an older app refuses it once it has the newer schema. The copy is taken holding the
+        write lock, so nothing can be written in between.
         """
         # autocommit mode, so the transaction is ours: sqlite3 won't commit around the DDL
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         try:
             conn.execute("PRAGMA journal_mode = WAL")  # can't be changed inside a transaction
-            _backup(conn, self.path)
             conn.execute("BEGIN IMMEDIATE")  # take the write lock before reading the version
             try:
                 version: int = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -364,6 +360,8 @@ class Repository:
                     ).fetchone()[0]
                     == 0
                 )
+                if not is_new and version < SCHEMA_VERSION:
+                    _backup(self.path, version)
                 if not is_new:
                     for target in range(version + 1, SCHEMA_VERSION + 1):
                         for statement in _MIGRATIONS.get(target, []):

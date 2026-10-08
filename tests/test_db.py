@@ -266,6 +266,30 @@ class TestBackup:
         with sqlite3.connect(path) as conn:
             assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION + 1
 
+    def test_taken_holding_the_write_lock(
+        self, tmp_path: Path, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+    ):
+        path = tmp_path / "longform.db"
+        create_run(Repository(path), workspace)
+        monkeypatch.setattr(db, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
+        backup = db._backup
+        locked: list[bool] = []
+
+        def check_lock(at: Path, version: int) -> Path:
+            other = sqlite3.connect(at, timeout=0, isolation_level=None)
+            try:
+                other.execute("BEGIN IMMEDIATE")  # another writer, mid-backup
+            except sqlite3.OperationalError as e:
+                locked.append("locked" in str(e))
+            finally:
+                other.close()
+            return backup(at, version)
+
+        monkeypatch.setattr(db, "_backup", check_lock)
+        Repository(path)
+        assert locked == [True]
+        assert db.backup_path(path, SCHEMA_VERSION).exists()
+
     def test_none_for_a_new_or_current_database(self, tmp_path: Path):
         path = tmp_path / "longform.db"
         Repository(path)
