@@ -450,6 +450,7 @@ async def editor_pass(
             settings=run.settings,
             genre_guidance=run.genre_guidance,
             background=run.background,
+            max_tokens=workspace.config.editor.max_tokens,
         )
         model = model_factory(editor.model_id)
         settings = make_model_settings(editor.settings)

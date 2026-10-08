@@ -1,7 +1,9 @@
 """Tests for step planning, history replay and the generation loop."""
 
 import asyncio
-from dataclasses import replace
+import json
+import sqlite3
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -32,9 +34,11 @@ from longform_writer.pipeline import (
     build_history,
     changed_since_draft,
     clean_output,
+    decide_edits,
     generate_run,
     parse_finalise,
     plan_completion,
+    plan_editor,
     plan_steps,
     promote,
     revise_prompt,
@@ -83,7 +87,7 @@ class TestPlanSteps:
 
     def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace):
         def max_tokens(words: int, limit: int | None = 8000) -> list[int | None]:
-            settings = workspace.config.generation.model_copy(
+            settings = workspace.config.run_defaults.model_copy(
                 update={"words_per_chapter": words, "max_tokens": limit}
             )
             steps = plan_steps(
@@ -153,7 +157,7 @@ class TestPlanSteps:
             story_prompt="A prompt.",
             planner_model="planner/model",
             writer_model="writer/model",
-            settings=title_workspace.config.generation,
+            settings=title_workspace.config.run_defaults,
         )
         assert [(s.label, s.model_id) for s in steps] == [
             ("Brainstorm", "planner/model"),
@@ -163,6 +167,25 @@ class TestPlanSteps:
             ("Chapter 3", "writer/model"),
             ("Title", "planner/model"),
         ]
+
+    def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path):
+        config = MINIMAL_CONFIG.replace(
+            "    temperature: 0.3\n", "    temperature: 0.3\n    reasoning: high\n"
+        )
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        settings = workspace.config.run_defaults.model_copy(
+            update={"planner_reasoning": "low", "writer_reasoning": "none"}
+        )
+        steps = plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="A prompt.",
+            planner_model="planner/model",
+            writer_model="writer/model",
+            settings=settings,
+        )
+        # the plan's own, from step config; the rest, their role's (the run's)
+        assert [s.settings.reasoning for s in steps] == ["low", "high", "none", "none", "none"]
 
     def test_override_applies_to_all_chapters(self, workspace: Workspace):
         steps = make_steps(workspace, overrides={"plan": "ui/plan", "chapters": "ui/chapters"})
@@ -178,7 +201,7 @@ class TestPlanSteps:
         assert brainstorm.settings.extras == {}
 
     def test_run_reasoning_efforts_by_role(self, workspace: Workspace):
-        settings = workspace.config.generation.model_copy(
+        settings = workspace.config.run_defaults.model_copy(
             update={"planner_reasoning": "high", "writer_reasoning": "none"}
         )
         steps = plan_steps(
@@ -609,7 +632,7 @@ class TestPlanCompletion:
                 genre_name="Gone",  # no longer in genres.yaml
                 genre_guidance={"title": "Make it punchy."},
                 story_prompt="A prompt.",
-                settings=workspace.config.generation,
+                settings=workspace.config.run_defaults,
             ),
             make_steps(workspace),
         )
@@ -746,6 +769,26 @@ class TestEditor:
         _, last = llm.calls[-1]
         assert replies(last)[2:] == ["[run/model] Write CHAPTER 1.", "[run/model] Write CHAPTER 2."]
 
+    async def test_a_chapters_own_editor_edits_it(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        editor = make_editor(editor_workspace)
+        run_id = create_run(repo, editor_workspace, editor=editor)
+        repo.set_step_settings(run_id, [], editors={4: replace(editor, model_id="own/ed")})
+        await generate_run(run_id, repo, llm)
+        assert [model for model, _ in llm.editor_calls] == ["ed/model", "own/ed", "ed/model"]
+
+    async def test_a_chapters_own_editor_doesnt_edit_a_story_without_one(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        # the story's editor switches editing on; a chapter's (for Run editor) only picks it
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace)
+        repo.set_step_settings(run_id, [], editors={4: make_editor(editor_workspace)})
+        await generate_run(run_id, repo, llm)
+        assert not llm.editor_calls
+
     async def test_failing_editor_fails_the_run_and_resuming_only_edits(
         self, repo: Repository, editor_workspace: Workspace
     ):
@@ -801,7 +844,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
         story_prompt="What came next.",
         planner_model="planner/model",
         writer_model="writer/model",
-        settings=workspace.config.generation,
+        settings=workspace.config.run_defaults,
         background="Notes and synopsis.",
         previous_story=previous,
     )
@@ -813,7 +856,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
             genre_name="Noir",
             genre_guidance={},
             story_prompt="What came next.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             background="Notes and synopsis.",
             previous_story=previous,
         ),
@@ -1032,28 +1075,129 @@ class TestInteractive:
         run = repo.get_run(run_id)
         assert run is not None and (run.status, run.steps_done) == ("completed", 5)
 
-    async def test_editor_runs_before_review_and_not_after_feedback(
+    async def test_editor_waits_for_accept_then_its_edits_for_a_decision(
         self, repo: Repository, editor_workspace: Workspace
     ):
-        llm = FakeLLM(edits=shout)
+        def two(_message: str) -> Edits:
+            return [
+                {"find": "Revise", "replace": "REVISE", "reason": "Loud."},
+                {"find": "it", "replace": "IT", "reason": "R."},
+            ]
+
+        llm = FakeLLM(edits=two)
         editor = make_editor(editor_workspace)
         run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
         await generate_run(run_id, repo, llm)
         for _ in range(2):  # brainstorm and plan
             await accept_current(repo, run_id, llm)
 
+        # not on the first draft, nor on a revision
         chapter1 = repo.get_steps(run_id)[2]
-        assert chapter1.status == "review"
-        assert [v.source for v in chapter1.versions] == ["writer", "editor"]
+        assert [v.source for v in chapter1.versions] == ["writer"]
         feedback(repo, editor_workspace, run_id, 3, "Longer.")
         await generate_run(run_id, repo, llm)
-        # the revision starts from the edited chapter, and isn't edited again
-        _, messages = llm.calls[-1]
-        assert replies(messages)[-1] == "[run/model] Write CHAPTER 1."
-        assert len(llm.editor_calls) == 1
-        assert repo.get_steps(run_id)[2].versions[-1].output == "[run/model] Revise it: Longer."
+        assert not llm.editor_calls
 
-    async def test_regenerated_step_is_written_and_edited_again_on_its_new_model(
+        # Accept asks for an editor pass, on the editor it's given: the pass's own
+        other = replace(editor, model_id="other/ed")
+        repo.request_edits(run_id, 3, other, accepting=True)
+        await generate_run(run_id, repo, llm)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "awaiting_review"
+        chapter1 = repo.get_steps(run_id)[2]
+        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", None, True)
+        pending = chapter1.pending_edits
+        assert pending is not None and pending.proposals is not None
+        assert pending.editor == other
+        assert [p.status for p in pending.proposals] == ["proposed", "proposed"]
+        model, messages = llm.editor_calls[0]
+        assert model == "other/ed"
+        assert user_prompts(messages)[-1].endswith("[run/model] Revise it: Longer.")
+
+        decided = decide_edits(repo, run_id, 3, [2])
+        assert [p.status for p in decided] == ["rejected", "applied"]
+        chapter1 = repo.get_steps(run_id)[2]
+        latest = chapter1.versions[-1]
+        assert latest.output == "[run/model] Revise IT: Longer."
+        assert latest.edits == [decided[1].edit] and latest.proposals == decided
+        await accept_current(repo, run_id, llm)  # as Apply ticked does, once accepting
+        assert repo.get_steps(run_id)[2].output == "[run/model] Revise IT: Longer."
+
+    async def test_editor_proposing_nothing_accepts_at_once(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM()
+        editor = make_editor(editor_workspace)
+        run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):
+            await accept_current(repo, run_id, llm)
+        repo.request_edits(run_id, 3, editor, accepting=True)
+        await generate_run(run_id, repo, llm)
+
+        steps = repo.get_steps(run_id)
+        assert steps[2].status == "done" and not steps[2].accepting
+        assert steps[2].versions[-1].proposals == []
+        assert steps[3].status == "review"  # on to chapter 2, in the same job
+
+    async def test_editor_asked_for_in_review_leaves_it_in_review(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace, mode="interactive")  # no editor of its own
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):
+            await accept_current(repo, run_id, llm)
+        repo.request_edits(run_id, 3, make_editor(editor_workspace), accepting=False)
+        await generate_run(run_id, repo, llm)
+        decide_edits(repo, run_id, 3, [1])
+
+        chapter1 = repo.get_steps(run_id)[2]
+        assert chapter1.status == "review" and chapter1.pending is None
+        assert chapter1.versions[-1].output == "[run/model] Write CHAPTER 1."
+
+    async def test_editor_pass_asked_for_before_v17_uses_the_chapters_editor(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace, mode="interactive")
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):
+            await accept_current(repo, run_id, llm)
+        editor = replace(make_editor(editor_workspace), model_id="old/ed")
+        repo.request_edits(run_id, 3, editor, accepting=False)
+        # as a version 16 database kept it: on the step, not the version
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("UPDATE step_versions SET editor_json = NULL WHERE run_id = ?", (run_id,))
+            conn.execute(
+                "UPDATE steps SET editor_json = ? WHERE run_id = ? AND step_index = 3",
+                (json.dumps(asdict(editor)), run_id),
+            )
+        await generate_run(run_id, repo, llm)
+        assert [model for model, _ in llm.editor_calls] == ["old/ed"]
+
+    async def test_failing_editor_in_review_is_retried_on_resuming(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        good = FakeLLM()
+        run_id = create_run(repo, editor_workspace, mode="interactive")
+        await generate_run(run_id, repo, good)
+        for _ in range(2):
+            await accept_current(repo, run_id, good)
+        repo.request_edits(run_id, 3, make_editor(editor_workspace), accepting=True)
+        bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
+        await generate_run(run_id, repo, bad)
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed"
+        chapter1 = repo.get_steps(run_id)[2]
+        assert chapter1.pending_edits is not None and chapter1.accepting
+
+        await generate_run(run_id, repo, FakeLLM(edits=shout))
+        chapter1 = repo.get_steps(run_id)[2]
+        pending = chapter1.pending_edits
+        assert pending is not None and pending.proposals is not None
+
+    async def test_regenerated_step_is_written_again_on_its_new_model(
         self, repo: Repository, editor_workspace: Workspace
     ):
         llm = FakeLLM(edits=shout)
@@ -1074,9 +1218,9 @@ class TestInteractive:
         assert (chapter1.status, chapter1.rewrite) == ("review", False)
         assert (chapter1.step.model_id, chapter1.step.settings) == ("other/model", settings)
         sources = [(v.source, v.model_id) for v in chapter1.versions]
-        assert sources[3:] == [("writer", "other/model"), ("editor", "ed/model")]
-        assert chapter1.versions[-1].output == "[other/model] Write CHAPTER 1."
-        assert len(llm.editor_calls) == 2
+        assert sources[2:] == [("writer", "other/model")]
+        assert chapter1.versions[-1].output == "[other/model] Write chapter 1."
+        assert not llm.editor_calls  # the editor waits for Accept
         # written from scratch: the earlier drafts and feedback aren't replayed to it
         model, messages = llm.calls[-1]
         assert model == "other/model"
@@ -1166,3 +1310,21 @@ async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, t
     assert (len(title.versions), title.attempts, title.rewrite) == (2, 2, False)
     assert after == epilogue  # untouched, not rerun
     assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 2
+
+
+def test_the_editors_max_tokens_is_its_own(workspace: Workspace):
+    settings = workspace.config.run_defaults.model_copy(update={"max_tokens": 5000})
+
+    def editor_max_tokens(max_tokens: int | None) -> int | None:
+        editor = plan_editor(
+            workspace,
+            model_id="ed/model",
+            genre_name="Noir",
+            story_prompt="A detective who is also the victim.",
+            settings=settings,
+            max_tokens=max_tokens,
+        )
+        return editor.settings.max_tokens
+
+    assert editor_max_tokens(None) is None  # not the story's 5000
+    assert editor_max_tokens(3000) == 3000

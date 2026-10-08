@@ -54,7 +54,12 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
 
 
 class GenerationSettings(_Strict):
-    """Run-wide generation defaults; the effective values are snapshotted on each run."""
+    """
+    A run's own settings, snapshotted on it: from the config's defaults (`run_defaults`).
+
+    Its fields come from `generation`, the roles' `reasoning` and `retries`; it's stored as
+    is on each run, so its shape stays put when the config's changes.
+    """
 
     n_chapters: int = Field(default=8, ge=2)
     words_per_chapter: int = Field(default=1000, gt=0)
@@ -70,6 +75,37 @@ class GenerationSettings(_Strict):
     content_retries: int = Field(default=5, ge=1)
     http_retries: int = Field(default=3, ge=0)
     retry_backoff_seconds: float = Field(default=5, ge=0)
+
+
+class GenerationDefaults(_Strict):
+    """Story defaults the New story form starts from (the config's `generation`)."""
+
+    n_chapters: int = Field(default=8, ge=2)
+    words_per_chapter: int = Field(default=1000, gt=0)
+    temperature: float = Field(default=0.7, ge=0)
+    min_p: float = Field(default=0.1, ge=0, le=1)
+    max_tokens: int | None = Field(default=None, gt=0)
+    """Per response, reasoning included; None leaves it to the model's own output limit."""
+    min_response_chars: int = Field(default=500, ge=0)
+
+
+class RetrySettings(_Strict):
+    """How often a step's model call is tried again."""
+
+    content: int = Field(default=5, ge=1)
+    """Attempts at a usable reply (not cut off, long enough, well formed)."""
+    http: int = Field(default=3, ge=0)
+    """Retries of a request that failed with a transient HTTP error."""
+    backoff_seconds: float = Field(default=5, ge=0)
+    """The first HTTP retry's wait, doubling for each after."""
+
+
+class RoleConfig(_Strict):
+    """A model role's defaults for new runs (the planner's, the writer's)."""
+
+    model: str
+    reasoning: ReasoningEffort | None = None
+    """Replaces the model's own reasoning effort (from `models`); None: the model's own."""
 
 
 class ChapterPrompts(_Strict):
@@ -90,6 +126,8 @@ class StepConfig(_Strict):
     min_p: float | None = Field(default=None, ge=0, le=1)
     max_tokens: int | None = Field(default=None, gt=0)
     min_response_chars: int | None = Field(default=None, ge=0)
+    reasoning: ReasoningEffort | None = None
+    """Replaces the run's planner (or, for chapters, writer) reasoning for this step."""
     prompts: ChapterPrompts | None = None
 
     @model_validator(mode="after")
@@ -106,6 +144,10 @@ class EditorConfig(_Strict):
 
     model: str | None = None
     """Default editor model for new runs; unset means the run's writer model."""
+    reasoning: ReasoningEffort | None = None
+    """Default editor reasoning for new runs; None: the model's own (`models`)."""
+    max_tokens: int | None = Field(default=None, gt=0)
+    """Default per editor reply, reasoning included; None: no limit but the model's own."""
     context_steps: list[str] = []
     """Pipeline steps (before the chapters) whose outputs the editor sees, e.g. the plan."""
     recent_chapters: int = Field(default=2, ge=0)
@@ -157,24 +199,47 @@ class AppConfig(_Strict):
     """Each model's settings, sent with its requests (but its `efforts`: `model_efforts`)."""
     model_efforts: dict[str, tuple[ReasoningEffort, ...]] = {}
     """The reasoning efforts a model takes, from its `efforts` in `models`; unlisted: any."""
-    planner_model: str
-    """Default model for every step except the chapters (planning, Finalise)."""
-    writer_model: str
-    """Default model for the chapters."""
-    generation: GenerationSettings = GenerationSettings()
-    pipeline: dict[str, StepConfig] = Field(min_length=1)
+    planner: RoleConfig
+    """Defaults for every step except the chapters (planning, Finalise)."""
+    writer: RoleConfig
+    """Defaults for the chapters."""
     editor: EditorConfig = EditorConfig()
     sequel: SequelConfig = SequelConfig()
+    generation: GenerationDefaults = GenerationDefaults()
+    retries: RetrySettings = RetrySettings()
+    pipeline: dict[str, StepConfig] = Field(min_length=1)
 
     @model_validator(mode="before")
     @classmethod
-    def _renamed_default_model(cls, data: object) -> object:
-        if isinstance(data, dict) and "default_model" in data:
-            raise ValueError(
-                "`default_model` is now two settings: `planner_model` (every step but the "
-                "chapters) and `writer_model` (the chapters); replace it with both"
+    def _moved_keys(cls, data: object) -> object:
+        """Say where settings from older configs have moved to."""
+        if not isinstance(data, dict):
+            return data
+        raw = cast("dict[str, object]", data)
+        generation = raw.get("generation")
+        nested = cast("dict[str, object]", generation) if isinstance(generation, dict) else {}
+        moved = [
+            f"`{old}` -> `{new}`"
+            for old, new, present in (
+                ("default_model", "planner.model and writer.model", "default_model" in raw),
+                ("planner_model", "planner.model", "planner_model" in raw),
+                ("writer_model", "writer.model", "writer_model" in raw),
+                *(
+                    (f"generation.{old}", new, old in nested)
+                    for old, new in (
+                        ("planner_reasoning", "planner.reasoning"),
+                        ("writer_reasoning", "writer.reasoning"),
+                        ("content_retries", "retries.content"),
+                        ("http_retries", "retries.http"),
+                        ("retry_backoff_seconds", "retries.backoff_seconds"),
+                    )
+                ),
             )
-        return cast("object", data)  # (isinstance narrowed it to a partly unknown dict)
+            if present
+        ]
+        if moved:
+            raise ValueError("settings have moved: " + ", ".join(moved))
+        return raw
 
     @model_validator(mode="before")
     @classmethod
@@ -235,9 +300,62 @@ class AppConfig(_Strict):
                 )
         return self
 
+    @model_validator(mode="after")
+    def _check_efforts(self) -> Self:
+        """
+        Refuse a default reasoning effort its model doesn't take (its `efforts`).
+
+        A pipeline step is checked with the effort it gets: its own, else its role's.
+        """
+
+        def role(step: StepConfig) -> RoleConfig:
+            return self.writer if step.type == "chapters" else self.planner
+
+        defaults: list[tuple[str, str, ReasoningEffort | None]] = [
+            ("planner", self.planner.model, self.planner.reasoning),
+            ("writer", self.writer.model, self.writer.reasoning),
+            ("editor", self.editor.model or self.writer.model, self.editor.reasoning),
+            *(
+                (
+                    f"pipeline.{name}",
+                    step.model or role(step).model,
+                    step.reasoning or role(step).reasoning,
+                )
+                for name, step in self.pipeline.items()
+            ),
+        ]
+        problems = [
+            f"{key}: {problem}"
+            for key, model_id, effort in defaults
+            if (problem := self.effort_problem(model_id, effort))
+        ]
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
+
     @property
     def steps(self) -> list[PipelineStep]:
         return [PipelineStep(name, step) for name, step in self.pipeline.items()]
+
+    @property
+    def planner_model(self) -> str:
+        return self.planner.model
+
+    @property
+    def writer_model(self) -> str:
+        return self.writer.model
+
+    @property
+    def run_defaults(self) -> GenerationSettings:
+        """A new run's settings, before the New story form changes any."""
+        return GenerationSettings(
+            **self.generation.model_dump(),
+            planner_reasoning=self.planner.reasoning,
+            writer_reasoning=self.writer.reasoning,
+            content_retries=self.retries.content,
+            http_retries=self.retries.http,
+            retry_backoff_seconds=self.retries.backoff_seconds,
+        )
 
     def effort_problem(self, model_id: str, effort: ReasoningEffort | None) -> str | None:
         """Why `model_id` can't be given reasoning `effort`, if its `efforts` don't list it."""
