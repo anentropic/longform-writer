@@ -793,7 +793,7 @@ async def _propose(
 
     If it proposes none, the pass is decided at once, leaving the text as it was.
     """
-    editor = record.editor
+    editor = pending.editor or record.editor  # the step's: a pass asked for before v17
     chapter = record.latest_text
     if editor is None or chapter is None:
         raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")

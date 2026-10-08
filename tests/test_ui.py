@@ -865,10 +865,28 @@ class TestReview:
             chat = review_view(app)["chat"]
             assert chat[-2]["metadata"]["title"] == "Editor (ed/model): 0 of 2 edits applied"
 
+            # Run editor's own choices are for that pass only, and reset
+            reset = handler(app, "run_review_editor")("run1", " pass/ed ", "high", 2500)
+            assert reset == (None, None, None)
+            jobs.wait("run1", timeout=10)
+            chapter2 = repo.get_steps("run1")[3]
+            pending = chapter2.pending_edits
+            assert pending is not None and pending.editor is not None
+            assert (
+                pending.editor.model_id,
+                pending.editor.settings.reasoning,
+                pending.editor.settings.max_tokens,
+            ) == ("pass/ed", "high", 2500)
+            assert llm.editor_calls[-1][0] == "pass/ed"
+            assert chapter2.editor is None  # the chapter's stays the story's
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert view["note"].startswith("Editor: ed/model")
+            handler(app, "reject_review_edits")("run1", view["key"])
+
             # Accept doesn't run it again over its own version
             handler(app, "accept_review")("run1")
             jobs.wait("run1", timeout=10)
-            assert len(llm.editor_calls) == 2
+            assert len(llm.editor_calls) == 3
             assert repo.get_steps("run1")[3].status == "done"
         finally:
             jobs.shutdown()
@@ -1139,7 +1157,7 @@ class TestReview:
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, Regenerate's model, the settings and note
-        assert clear() == (None, None, "(same model)", *KEEP, "")
+        assert clear() == (None, None, "(same model)", *KEEP, "", None, None, None)
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
