@@ -1,8 +1,9 @@
 """SQLite persistence for runs and their steps."""
 
 import json
+import logging
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -35,6 +36,8 @@ from longform_writer.domain import (
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 SCHEMA_VERSION = 15
 
@@ -297,6 +300,30 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def backup_path(path: Path, version: int) -> Path:
+    """Where a database at schema `version` is backed up before an upgrade."""
+    return path.with_name(f"{path.stem}.v{version}.bak{path.suffix}")
+
+
+def _backup(conn: sqlite3.Connection, path: Path) -> Path | None:
+    """
+    Copy an existing database about to be upgraded to `backup_path`, replacing any there.
+
+    Returns the copy, or None if there's nothing to upgrade (or the database is new).
+    """
+    version: int = conn.execute("PRAGMA user_version").fetchone()[0]
+    (tables,) = conn.execute(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'runs'"
+    ).fetchone()
+    if not tables or version >= SCHEMA_VERSION:
+        return None
+    target = backup_path(path, version)
+    with closing(sqlite3.connect(target)) as copy:
+        conn.backup(copy)
+    logger.info("Backed up %s (schema version %d) to %s before upgrading it", path, version, target)
+    return target
+
+
 def _ts(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
 
@@ -312,11 +339,17 @@ class Repository:
         self._migrate()
 
     def _migrate(self) -> None:
-        """Create or upgrade the schema in one transaction, so a failure changes nothing."""
+        """
+        Create or upgrade the schema in one transaction, so a failure changes nothing.
+
+        An existing database is backed up beside it before it's upgraded (`_backup`), since
+        an older app refuses it once it has the newer schema.
+        """
         # autocommit mode, so the transaction is ours: sqlite3 won't commit around the DDL
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
         try:
             conn.execute("PRAGMA journal_mode = WAL")  # can't be changed inside a transaction
+            _backup(conn, self.path)
             conn.execute("BEGIN IMMEDIATE")  # take the write lock before reading the version
             try:
                 version: int = conn.execute("PRAGMA user_version").fetchone()[0]
