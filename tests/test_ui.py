@@ -36,6 +36,7 @@ from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
     NOIR,
+    PLAIN,
     TITLE_REPLY,
     FakeLLM,
     Reply,
@@ -184,12 +185,13 @@ def test_new_story_form_refreshes_genres_on_load(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
-    repo.save_genre(Genre("Gothic", background="A crumbling abbey.", guidance={"plan": "Dread."}))
+    gothic = Genre("Gothic", background="A crumbling abbey.", guidance={"plan": "Dread."})
+    repo.save_genre(gothic)
     choices, background, *guidance_and_genres_tab = handler(app, "load_genres")()
     guidance, (pick, *_genres_form) = guidance_and_genres_tab[:5], guidance_and_genres_tab[5:]
     # by name: Gothic comes first now
     assert [name for name, _ in choices.choices] == ["Gothic", "Noir", "Plain"]
-    assert choices.value == "Gothic"
+    assert choices.value == gothic.id
     assert (background, guidance) == ("A crumbling abbey.", ["", "Dread.", "", "", ""])
     assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
 
@@ -217,12 +219,12 @@ def test_changing_genre_swaps_untouched_values_only(
     change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
 
     # untouched background and guidance: swapped for the new genre's (all empty for Plain)
-    assert change_genre("Plain", NOIR_BACKGROUND, *NOIR_GUIDANCE) == ["", *NO_GUIDANCE]
+    assert change_genre(PLAIN.id, NOIR_BACKGROUND, *NOIR_GUIDANCE) == ["", *NO_GUIDANCE]
     # empty fields are filled
-    assert change_genre("Noir", "", *NO_GUIDANCE) == [NOIR_BACKGROUND, *NOIR_GUIDANCE]
+    assert change_genre(NOIR.id, "", *NO_GUIDANCE) == [NOIR_BACKGROUND, *NOIR_GUIDANCE]
     # anything the user wrote is left alone
     edited = ["My brainstorm notes.", "", "", "", "End badly."]
-    background, brainstorm, *_rest, last = change_genre("Plain", "My own world.", *edited)
+    background, brainstorm, *_rest, last = change_genre(PLAIN.id, "My own world.", *edited)
     assert (background, brainstorm) == (gr.update(), gr.update())
     assert last == ""  # untouched genre guidance still swaps
 
@@ -248,9 +250,9 @@ class TestGenresTab:
     def test_picking_a_genre_shows_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
-        form = self.form(handler(build_app(workspace, repo, jobs), "pick_genre")("Noir"))
+        form = self.form(handler(build_app(workspace, repo, jobs), "pick_genre")(NOIR.id))
         assert form == {
-            "editing": "Noir",
+            "editing": NOIR.id,
             "name": "Noir",
             "background": NOIR_BACKGROUND,
             "guidance": NOIR_GUIDANCE,
@@ -272,51 +274,57 @@ class TestGenresTab:
     def test_saving_a_new_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         pick, new_story, *values = save_genre(
-            None, "Noir", "  Gothic ", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
+            None, NOIR.id, "  Gothic ", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
         )
-        assert repo.get_genre("Gothic") == Genre(
-            "Gothic", background="A crumbling abbey.", guidance={"brainstorm": "Dread."}
+        gothic = repo.find_genre("Gothic")
+        assert gothic == Genre(
+            "Gothic",
+            background="A crumbling abbey.",
+            guidance={"brainstorm": "Dread."},
+            id=pick.value,
         )
         assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
-        assert pick.value == "Gothic"
-        assert new_story.value == "Noir"  # the New story form keeps its choice
-        assert self.form(values)["editing"] == "Gothic"  # saving again saves over it
+        assert new_story.value == NOIR.id  # the New story form keeps its choice
+        assert self.form(values)["editing"] == pick.value  # saving again saves over it
 
     def test_saving_over_a_genre_can_rename_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
-        pick, new_story, *_ = save_genre("Noir", "Noir", "Neo-noir", "", *NOIR_GUIDANCE)
-        assert repo.get_genre("Noir") is None
-        assert repo.get_genre("Neo-noir") == Genre(
-            "Neo-noir", guidance={"brainstorm": "Rain and regret.", "chapter_last": "End badly."}
-        )
-        assert (pick.value, new_story.value) == ("Neo-noir", "Neo-noir")  # it follows the rename
+        pick, new_story, *_ = save_genre(NOIR.id, NOIR.id, "Neo-noir", "", *NOIR_GUIDANCE)
+        assert repo.find_genre("Noir") is None
+        assert repo.get_genre(NOIR.id) == Genre("Neo-noir", guidance=NOIR.guidance, id=NOIR.id)
+        # the New story form's choice is the same genre, by id, now with its new name
+        assert (pick.value, new_story.value) == (NOIR.id, NOIR.id)
+        assert ("Neo-noir", NOIR.id) in new_story.choices
 
     def test_saving_needs_a_new_name(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         with pytest.raises(gr.Error, match="Give the genre a name"):
-            save_genre(None, "Noir", "  ", "", *NO_GUIDANCE)
+            save_genre(None, NOIR.id, "  ", "", *NO_GUIDANCE)
         with pytest.raises(gr.Error, match="already a genre called 'Noir'"):
-            save_genre(None, "Noir", "noir", "", *NO_GUIDANCE)
+            save_genre(None, NOIR.id, "noir", "", *NO_GUIDANCE)
         with pytest.raises(gr.Error, match="already a genre called 'Plain'"):
-            save_genre("Noir", "Noir", "Plain", "", *NO_GUIDANCE)
-        save_genre("Noir", "Noir", "NOIR", "", *NO_GUIDANCE)  # its own name, in another case
+            save_genre(NOIR.id, NOIR.id, "Plain", "", *NO_GUIDANCE)
+        save_genre(NOIR.id, NOIR.id, "NOIR", "", *NO_GUIDANCE)  # its own name, in another case
         assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
 
     def test_guidance_for_prompts_without_a_box_is_kept(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
-        repo.save_genre(Genre("Old", guidance={"epilogue": "Tie it up.", "plan": "Be bleak."}))
+        old = Genre("Old", guidance={"epilogue": "Tie it up.", "plan": "Be bleak."})
+        repo.save_genre(old)
         app = build_app(workspace, repo, jobs)
-        form = self.form(handler(app, "pick_genre")("Old"))
+        form = self.form(handler(app, "pick_genre")(old.id))
         assert form["guidance"] == ["", "Be bleak.", "", "", ""]
         assert "guidance for `epilogue`, which no prompt in the pipeline takes now" in form["note"]
 
-        handler(app, "save_genre")("Old", None, "Old", "", *NO_GUIDANCE)
-        assert repo.get_genre("Old") == Genre("Old", guidance={"epilogue": "Tie it up."})
+        handler(app, "save_genre")(old.id, None, "Old", "", *NO_GUIDANCE)
+        assert repo.get_genre(old.id) == Genre(
+            "Old", guidance={"epilogue": "Tie it up."}, id=old.id
+        )
 
     def test_deleting_a_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
         create_run(repo, workspace)
@@ -324,7 +332,7 @@ class TestGenresTab:
         delete, confirm = handler(app, "confirm_delete_genre")()
         assert (delete.visible, confirm.visible) == (False, True)
 
-        pick, new_story, *values = handler(app, "delete_genre")("Noir", "Noir")
+        pick, new_story, *values = handler(app, "delete_genre")(NOIR.id, NOIR.id)
         assert [g.name for g in repo.list_genres()] == ["Plain"]
         assert ([name for name, _ in pick.choices], pick.value) == (["Plain"], None)
         assert new_story.value is None
@@ -349,7 +357,7 @@ def test_generate_uses_edited_guidance_and_background(
     tabs, run_id, _ = start_run(
         "run/model",  # planner
         "run/model",  # writer
-        "Noir",
+        NOIR.id,
         "  Part one ended in fire.\n",
         NOIR_PROMPT,
         3,
@@ -376,6 +384,7 @@ def test_generate_uses_edited_guidance_and_background(
     run = repo.get_run(run_id)
     assert run is not None
     assert run.genre_guidance == {"brainstorm": "Fog, not rain.", "chapter_last": "End badly."}
+    assert run.genre == NOIR  # a copy of the genre as it was, guidance unedited
     assert run.background == "Part one ended in fire."
     assert run.settings.max_tokens is None  # 0: no limit
     brainstorm = repo.get_steps(run_id)[0].step.prompt
@@ -431,7 +440,7 @@ def test_separate_planner_and_writer_models(
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.generation
     _tabs, run_id, _ = handler(app, "start_run")(
-        "planner/model", "writer/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
+        "planner/model", "writer/model", NOIR.id, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
         None, False, *["(default)"] * 6, *NOIR_GUIDANCE,
     )  # fmt: skip
@@ -496,7 +505,7 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
     assert form["selected"] == gr.update()  # reusing doesn't change the Workspace selection
     assert form["tabs"].selected == "new"
     assert (form["planner"], form["writer"]) == ("run/model", "run/model")
-    assert form["genre"] == "Noir"
+    assert form["genre"] == NOIR.id  # found by name: the run has no copy of its genre
     assert form["background"] == "Part one ended in fire."
     assert form["prompt"] == "My own premise."
     assert (form["n_chapters"], form["temperature"]) == (4, 1.1)
@@ -523,7 +532,7 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
 
     form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 1)))
     assert form["tabs"].selected == "new"
-    assert (form["writer"], form["genre"], form["prompt"]) == ("run/model", "Noir", "")
+    assert (form["writer"], form["genre"], form["prompt"]) == ("run/model", NOIR.id, "")
     assert form["background"] == (
         'This story is a sequel to "The Last Witness". '
         "The previous story's author's notes and synopsis follow.\n\n"
@@ -735,7 +744,7 @@ def test_generate_with_interactive_mode_and_editor(
     ids: list[str] = []
     for editor_choice in ("(default)", "ed/model"):
         _tabs, run_id, _ = start_run(
-            "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
+            "run/model", "run/model", NOIR.id, "", NOIR_PROMPT, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False,
             *["(default)"] * 6, *NOIR_GUIDANCE,
@@ -767,7 +776,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.generation
     _tabs, run_id, _ = handler(app, "start_run")(
-        "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
+        "run/model", "run/model", NOIR.id, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
         None, False, "high", "(default)", "none", *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
@@ -789,7 +798,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
 
     with pytest.raises(gr.Error, match="Unknown reasoning effort"):
         handler(app, "start_run")(
-            "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
+            "run/model", "run/model", NOIR.id, "", NOIR_PROMPT, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
             None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
             *NOIR_GUIDANCE,
@@ -806,7 +815,7 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
         # the plan is written by test/other
         with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
             handler(app, "start_run")(
-                "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
+                "run/model", "run/model", NOIR.id, "", NOIR_PROMPT, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
                 None, False, "high", "(default)", "(default)", *["(default)"] * 3,
                 *NOIR_GUIDANCE,
