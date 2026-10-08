@@ -19,7 +19,6 @@ from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
     REVIEWING,
-    SAME_EDITOR,
     _apply_box,
     _comment_box,
     _fingerprint,
@@ -723,20 +722,20 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
 
 def editor_view(values: list[Any]) -> dict[str, Any]:
     """The review panel's editor parts of a render."""
-    key, ticked, apply, reject, group, model, run_editor = values[42:49]
+    key, ticked, apply, reject, group, note, run_editor = values[42:49]
     return {
         "key": key,
         "ticked": ticked,
         "apply": apply,
         "reject": reject,
         "group": group,
-        "model": model,
+        "note": note,
         "run_editor": run_editor,
     }
 
 
 # Step settings' model and settings, empty: each step keeps its own
-KEEP = (None, None, None, None, None, None)
+KEEP = (None,) * 8  # with the editor's model and reasoning
 
 
 class TestReview:
@@ -815,11 +814,13 @@ class TestReview:
             assert not llm.editor_calls  # nor on chapter 1's draft
             view = editor_view(handler(app, "force_render")("run1"))
             assert view["group"].visible and not view["apply"].visible
-            assert "(chapter's editor): ed/model" in view["model"].info
+            assert view["note"].startswith("Editor: ed/model, reasoning")
 
-            # Accept, with another editor model for this chapter
-            reset = handler(app, "accept_review")("run1", "other/ed", SAME_EDITOR)
-            assert reset == (SAME_EDITOR, SAME_EDITOR)
+            # another editor model for this chapter (Step settings), then Accept
+            save = handler(app, "save_settings")
+            save("run1", REVIEWING, *KEEP[:6], "other/ed", None)
+            assert "Editor: other/ed" in editor_view(handler(app, "force_render")("run1"))["note"]
+            handler(app, "accept_review")("run1")
             jobs.wait("run1", timeout=10)
             values = handler(app, "force_render")("run1")
             view = editor_view(values)
@@ -841,8 +842,8 @@ class TestReview:
 
             # the next chapter starts from the story's editor; Run editor, then Reject all
             view = editor_view(handler(app, "force_render")("run1"))
-            assert "(chapter's editor): ed/model" in view["model"].info
-            handler(app, "run_review_editor")("run1", SAME_EDITOR, SAME_EDITOR)
+            assert view["note"].startswith("Editor: ed/model")
+            handler(app, "run_review_editor")("run1")
             jobs.wait("run1", timeout=10)
             key = editor_view(handler(app, "force_render")("run1"))["key"]
             handler(app, "reject_review_edits")("run1", key)
@@ -1040,6 +1041,27 @@ class TestReview:
         save("run1", ALL_AHEAD, None, None, None, None, None, "none")
         assert {r.step.settings.reasoning for r in repo.get_steps("run1")[1:]} == {"none"}
 
+    def test_editor_settings_for_every_chapter_ahead_and_the_story(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm in review
+        app = build_app(workspace, repo, jobs)
+        save = handler(app, "save_settings")
+        with pytest.raises(gr.Error, match="editor's settings are for chapters"):
+            save("run1", REVIEWING, *KEEP[:6], "other/ed", None)
+
+        *_, note = save("run1", ALL_AHEAD, *KEEP[:6], "other/ed", "high")
+        run = repo.get_run("run1")
+        assert run is not None and run.editor is not None
+        assert (run.editor.model_id, run.editor.settings.reasoning) == ("other/ed", "high")
+        chapters = [r for r in repo.get_steps("run1") if r.step.kind == "chapter"]
+        assert {(r.editor.model_id if r.editor else None) for r in chapters} == {"other/ed"}
+        assert "editor other/ed (reasoning high)" in note
+        # the writers' models and settings are as they were
+        assert {r.step.model_id for r in chapters} == {"run/model"}
+
     def test_settings_for_every_step_ahead_and_the_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -1087,8 +1109,7 @@ class TestReview:
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, Regenerate's model, the settings and note
-        # and the review panel's editor choices
-        assert clear() == (None, None, "(same model)", *KEEP, "", SAME_EDITOR, SAME_EDITOR)
+        assert clear() == (None, None, "(same model)", *KEEP, "")
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager

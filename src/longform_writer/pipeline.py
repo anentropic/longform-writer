@@ -639,7 +639,7 @@ async def _process_step(
         and record.status != "review"
         and _needs_editor(record)
     ):
-        await _edit(repo, run, run.editor, steps, record, model_factory, sleep)
+        await _edit(repo, run, record.editor or run.editor, steps, record, model_factory, sleep)
         steps, record = current()
     if (pending := record.pending_edits) is not None and pending.proposals is None:
         await _propose(repo, run, steps, record, pending, model_factory, sleep)
