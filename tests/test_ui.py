@@ -67,6 +67,12 @@ def handler(app: gr.Blocks, name: str) -> Callable[..., Any]:
     return fn
 
 
+def settings_note(app: gr.Blocks) -> Callable[[str, str | None], str]:
+    """Step settings' note on the steps chosen."""
+    choose = handler(app, "choose_settings_steps")
+    return lambda run_id, target: choose(run_id, target)[0]
+
+
 def test_build_app_has_a_model_row_per_pipeline_step(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
@@ -957,7 +963,7 @@ class TestReview:
         try:
             create_run(repo, workspace, mode="interactive")
             app = build_app(workspace, repo, jobs)
-            save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
+            save, describe = handler(app, "save_settings"), settings_note(app)
             regenerate = handler(app, "regenerate")
             jobs.submit("run1")
             jobs.wait("run1", timeout=10)
@@ -1021,7 +1027,7 @@ class TestReview:
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)  # brainstorm in review
         app = build_app(workspace, repo, jobs)
-        save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
+        save, describe = handler(app, "save_settings"), settings_note(app)
 
         *cleared, note = save("run1", REVIEWING, None, None, None, None, None, "high")
         assert tuple(cleared) == KEEP
@@ -1051,6 +1057,12 @@ class TestReview:
         save = handler(app, "save_settings")
         with pytest.raises(gr.Error, match="editor's settings are for chapters"):
             save("run1", REVIEWING, *KEEP[:6], "other/ed", None)
+        # the editor's boxes show only for steps with chapters: else emptied
+        choose = handler(app, "choose_settings_steps")
+        for target, shown in ((None, False), (REVIEWING, False), (ALL_AHEAD, True)):
+            _note, row, *boxes = choose("run1", target)
+            assert row.visible is shown
+            assert boxes == ([{"__type__": "update"}] * 2 if shown else [None, None])
 
         *_, note = save("run1", ALL_AHEAD, *KEEP[:6], "other/ed", "high")
         run = repo.get_run("run1")
@@ -1082,7 +1094,7 @@ class TestReview:
             assert (record.step.model_id, record.step.settings.max_tokens) == ("test/other", None)
             assert record.step.settings.extras == workspace.config.models["test/other"]
             assert record.step.settings.words_per_chapter == 1200
-        note = handler(app, "describe_settings")("run1", ALL_AHEAD)
+        note = settings_note(app)("run1", ALL_AHEAD)
         assert note == (
             "*Chapters 1–3* now: test/other · ~1200 words · temperature 0.7 · min_p 0.1 · "
             "max_tokens unlimited · reasoning low (config.yaml). The story's: temperature 0.7 · "

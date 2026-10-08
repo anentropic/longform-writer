@@ -420,7 +420,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         value=None,
                                         label="Steps",
                                         info="Saved for when they're written; the step in "
-                                        "review's are for its feedback and Regenerate",
+                                        "review's are for its feedback and Regenerate. With "
+                                        "chapters, the editor's boxes show too",
                                         scale=2,
                                     )
                                     settings_model = gr.Dropdown(
@@ -461,7 +462,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         label="Reasoning",
                                         info=f"Empty: each step keeps its own. {REASONING_INFO}",
                                     )
-                                with gr.Row():
+                                # shown once the steps chosen include chapters
+                                with gr.Row(visible=False) as settings_editor:
                                     settings_editor_model = gr.Dropdown(
                                         model_choices,
                                         value=None,
@@ -1506,6 +1508,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(f"Saved for {_settings_label(records)}")
             return *[None] * len(settings_values), saved
 
+        def choose_settings_steps(run_id: str | None, target: str | None) -> tuple[Any, ...]:
+            """
+            Describe the chosen steps; the editor's boxes show only if they include chapters.
+
+            Hidden, the boxes are emptied, so a save doesn't send what they held.
+            """
+            run = repo.get_run(run_id) if run_id else None
+            records = _settings_targets(repo.get_steps(run.id), target) if run and target else []
+            chapters = any(r.step.kind == "chapter" for r in records)
+            empty: list[Any] = [gr.update()] * 2 if chapters else [None, None]
+            return describe_settings(run_id, target), gr.Row(visible=chapters), *empty
+
         def describe_settings(run_id: str | None, target: str | None) -> str:
             """The chosen steps' models and settings now."""
             run = repo.get_run(run_id) if run_id else None
@@ -1917,7 +1931,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[*settings_values, settings_note],
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         settings_steps.change(
-            describe_settings, inputs=[selected_run, settings_steps], outputs=settings_note
+            choose_settings_steps,
+            inputs=[selected_run, settings_steps],
+            outputs=[
+                settings_note,
+                settings_editor,
+                settings_editor_model,
+                settings_editor_reasoning,
+            ],
         )
         review_again_btn.click(review_again, inputs=[selected_run, rework_step]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
