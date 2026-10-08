@@ -63,9 +63,10 @@ def previous_story_line(previous: PreviousStory) -> str:
         if previous.writer_sees_all
         else ("the planning steps", "the chapters and Finalise")
     )
+    planning = "".join(f" and {label}" for label, _ in previous.planning)
     return (
-        f'*Sequel to "{previous.title}": its full text ({len(previous.chapters)} chapters) went '
-        f"to {full}; {last} saw only its last chapter.*"
+        f'*Sequel to "{previous.title}": its full text ({len(previous.chapters)} chapters)'
+        f"{planning} went to {full}; {last} saw only its last chapter.*"
     )
 
 
@@ -193,6 +194,7 @@ def metadata(
             "title": run.previous_story.title,
             "run_id": run.previous_story.run_id,
             "chapters": len(run.previous_story.chapters),
+            "planning": [label for label, _ in run.previous_story.planning],
             "writer_sees_all": run.previous_story.writer_sees_all,
         }
         if run.previous_story

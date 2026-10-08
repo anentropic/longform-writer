@@ -59,7 +59,9 @@ Private Python application (not a published library). Docs live in README.md onl
   `previous_story_note` (a note and its last chapter) in the prompts it replays, as
   `step_prompt` does in a step's own prompt, except for steps before the chapters, and the
   chapters with `writer_sees_all` (`sees_full_previous_story`); keep the block deterministic
-  so the swap finds it
+  so the swap finds it, and unchanged for a `PreviousStory` with no `planning` (the outputs of
+  `sequel.context_steps`, e.g. the character sketches, put before its chapters).
+  `prompts/title.md` has the author's notes give the characters' arcs, not their sketches
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits in
   sync with it

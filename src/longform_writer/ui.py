@@ -1018,6 +1018,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         r.output for r in steps if r.step.kind == "chapter" and r.output
                     ),
                     run_id=run.id,
+                    planning=tuple(
+                        (r.step.label, r.output)
+                        for r in steps
+                        if r.step.name in config.sequel.context_steps and r.output
+                    ),
                 )
                 if sequel
                 else run.previous_story
@@ -2453,8 +2458,10 @@ def _has_sequel_background(run: RunRecord) -> bool:
 
 def _sequel_note(previous: PreviousStory) -> str:
     chars = sum(len(text) for text in previous.chapters)
+    chars += sum(len(text) for _, text in previous.planning)
+    planning = "".join(f" and {label}" for label, _ in previous.planning)
     return (
-        f'**Sequel to "{previous.title}"**: the planning steps read its full text '
+        f'**Sequel to "{previous.title}"**: the planning steps read its full text{planning} '
         f"({len(previous.chapters)} chapters, ~{max(1, round(chars / 4400))}K tokens)."
     )
 
