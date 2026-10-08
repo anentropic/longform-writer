@@ -224,6 +224,7 @@ def metadata(
             "model": run.editor.model_id,
             "context_steps": run.editor.context_steps,
             "recent_chapters": run.editor.recent_chapters,
+            "settings": asdict(run.editor.settings),
         }
         if run.editor
         else None,

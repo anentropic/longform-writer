@@ -115,6 +115,8 @@ class StepVersion:
     cache_read_tokens: int | None = None
     # an editor version in review: the edits it proposed, numbered from 1 (else None)
     proposals: list[ProposedEdit] | None = None
+    # an editor version in review: the editor asked for (None: before the database kept it)
+    editor: EditorSettings | None = None
 
 
 @dataclass(frozen=True)
