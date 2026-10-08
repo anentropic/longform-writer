@@ -1207,6 +1207,7 @@ def _previous_story_from_json(value: str | None) -> PreviousStory | None:
         chapters=tuple(data["chapters"]),
         writer_sees_all=data["writer_sees_all"],
         run_id=data.get("run_id"),
+        planning=tuple((label, text) for label, text in data.get("planning", ())),
     )
 
 

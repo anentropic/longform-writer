@@ -85,9 +85,21 @@ def background_block(background: str | None) -> str:
 
 
 def previous_story_block(previous: PreviousStory) -> str:
-    """A sequel's previous story in full, as the steps before the chapters see it."""
+    """
+    A sequel's previous story in full, as the steps before the chapters see it.
+
+    Its planning (e.g. character sketches) comes first, labelled as written before its chapters.
+    """
+    planning = [
+        f"## {label} (from its planning, before the chapters were written)\n\n{text.strip()}"
+        for label, text in previous.planning
+    ]
+    if planning:
+        planning.insert(0, f'From the planning of the previous story, "{previous.title}":')
     chapters = (f"## Chapter {n}\n\n{text.strip()}" for n, text in enumerate(previous.chapters, 1))
-    text = "\n\n".join([f'The full text of the previous story, "{previous.title}":', *chapters])
+    text = "\n\n".join(
+        [*planning, f'The full text of the previous story, "{previous.title}":', *chapters]
+    )
     # as render_prompt leaves it, so a replay can find it in the rendered prompt
     return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
 

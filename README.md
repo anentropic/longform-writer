@@ -43,11 +43,13 @@ Runs execute in the background, and each step is saved to SQLite (`data/longform
 
 ### Sequels
 
-**➕ Sequel** fills the New story form from a finished story: the author's notes and synopsis become the background context, and the story itself, all its chapters as they are now, becomes the new story's *previous story*. A note under the background says so; **Not a sequel** drops the previous story and keeps the background.
+**➕ Sequel** fills the New story form from a finished story: the author's notes and synopsis become the background context, and the story itself, all its chapters as they are now, becomes the new story's *previous story*, along with the outputs of the steps named in `sequel.context_steps` (by default its character sketches, as accepted). A note under the background says so; **Not a sequel** drops the previous story and keeps the background.
+
+The sketches come from the planning, before the chapters were written, so they're labelled as such. What happened to the characters after that is in the author's notes: `prompts/title.md` asks Finalise for each main character's arc (where they started, what changed them, where they stand at the end) rather than repeating their sketch, and for a full description of anyone important who first appeared in the chapters. If you take `characters` out of `sequel.context_steps`, change that instruction too, or the sequel loses the sketches.
 
 Background context goes into the brainstorm prompt, and every step replays the conversation, so it reaches every step. A whole story is much bigger (a 16-chapter story is about 27K tokens), so a sequel handles it differently:
 
-- The steps before the chapters (brainstorm to characters, on the planner model) read the previous story in full, to plan what comes next.
+- The steps before the chapters (brainstorm to characters, on the planner model) read the previous story in full, after its character sketches, to plan what comes next. The sketches add about 2–4K tokens to each.
 - The chapters and Finalise see the author's notes and synopsis as usual, plus a note that the planning had the full text, and the previous story's last chapter for continuity. The plan and characters carry the rest.
 - Tick **Writer sees the full previous story** to have every chapter re-read it too. That adds about the story's size to every chapter's input (over 400K tokens for 16 chapters, though it caches well), and the writer may echo its prose. It can be worth it for a short previous story or close stylistic continuity.
 
@@ -188,6 +190,8 @@ You can edit whenever nothing is running for the run: a finished story, one paus
   - `model`: the default editor model for new runs. If unset, it's the run's writer model.
   - `context_steps`: the steps, before the chapters, whose outputs the editor sees. Default: none. The shipped config uses `[final_plan, characters]`.
   - `recent_chapters`: how many of the preceding chapters the editor sees (default 2).
+- `sequel`: what **➕ Sequel** carries from the story it follows (see [Sequels](#sequels)).
+  - `context_steps`: the steps, before the chapters, whose outputs a sequel's planning steps read before the previous story's text. Default: none. The shipped config uses `[characters]`.
 
 A run snapshots its editor's model, instructions and context settings when it's created, like its steps.
 

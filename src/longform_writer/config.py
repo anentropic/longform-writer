@@ -112,6 +112,13 @@ class EditorConfig(_Strict):
     """How many of the chapters before the one being edited the editor sees."""
 
 
+class SequelConfig(_Strict):
+    """What a sequel carries from the story it follows, besides its text and Finalise notes."""
+
+    context_steps: list[str] = []
+    """Pipeline steps (before the chapters) whose outputs it carries, e.g. the characters."""
+
+
 @dataclass(frozen=True)
 class PipelineStep:
     """A pipeline entry with its defaults resolved."""
@@ -157,6 +164,7 @@ class AppConfig(_Strict):
     generation: GenerationSettings = GenerationSettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
     editor: EditorConfig = EditorConfig()
+    sequel: SequelConfig = SequelConfig()
 
     @model_validator(mode="before")
     @classmethod
@@ -217,10 +225,14 @@ class AppConfig(_Strict):
         if title_steps and names.index(title_steps[0]) < names.index(chapter_steps[0]):
             raise ValueError("the `type: title` step must come after the chapters step")
         before_chapters = names[: names.index(chapter_steps[0])]
-        if bad := [name for name in self.editor.context_steps if name not in before_chapters]:
-            raise ValueError(
-                f"editor.context_steps must name pipeline steps before the chapters, found {bad}"
-            )
+        for key, steps in (
+            ("editor", self.editor.context_steps),
+            ("sequel", self.sequel.context_steps),
+        ):
+            if bad := [name for name in steps if name not in before_chapters]:
+                raise ValueError(
+                    f"{key}.context_steps must name pipeline steps before the chapters, found {bad}"
+                )
         return self
 
     @property
