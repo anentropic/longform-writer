@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -21,12 +21,20 @@ from longform_writer.domain import (
     EditorSettings,
     Finalise,
     PlannedStep,
+    ProposedEdit,
+    StepEdit,
     StepKind,
     StepRecord,
     StepSettings,
     Usage,
 )
-from longform_writer.editor import apply_edits, editor_agent, editor_message, step_edits
+from longform_writer.editor import (
+    apply_edits,
+    check_edits,
+    editor_agent,
+    editor_message,
+    step_edits,
+)
 from longform_writer.llm import make_model_settings, writer_agent
 from longform_writer.prompts import (
     EDITOR_PROMPT,
@@ -204,10 +212,11 @@ def plan_steps(
                         step_config.min_response_chars, settings.min_response_chars
                     ),
                     extras=dict(config.models.get(model_id, {})),
-                    reasoning=(
+                    reasoning=_first(
+                        step_config.reasoning,
                         settings.writer_reasoning
                         if kind == "chapter"
-                        else settings.planner_reasoning
+                        else settings.planner_reasoning,
                     ),
                 ),
             )
@@ -329,11 +338,13 @@ def plan_editor(
     genre_guidance: Mapping[str, str] | None = None,
     background: str = "",
     reasoning: ReasoningEffort | None = None,
+    max_tokens: int | None = None,
 ) -> EditorSettings:
     """
     The chapter editor's settings for a new run, with its instructions rendered.
 
-    `reasoning` replaces the model's own reasoning effort (from config.yaml).
+    `reasoning` replaces the model's own reasoning effort (from config.yaml); `max_tokens`
+    (None: no limit but the model's) is the editor's own, not the story's.
     """
     config = workspace.config
     model_id = model_id.strip()
@@ -353,7 +364,7 @@ def plan_editor(
         settings=StepSettings(
             temperature=settings.temperature,
             min_p=settings.min_p,
-            max_tokens=settings.max_tokens,
+            max_tokens=max_tokens,
             min_response_chars=0,  # an empty list of edits is a fine reply
             extras=dict(config.models.get(model_id, {})),
             reasoning=reasoning,
@@ -623,12 +634,25 @@ async def _process_step(
     if not record.versions or record.rewrite or _stale_draft(steps, record):
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
-    if run.editor is not None and record.step.kind == "chapter" and _needs_editor(record):
-        await _edit(repo, run, run.editor, steps, record, model_factory, sleep)
+    # in review, the editor only proposes edits, when asked (`request_edits`, e.g. by Accept)
+    if (
+        run.editor is not None
+        and record.step.kind == "chapter"
+        and run.mode == "one-shot"
+        and record.status != "review"
+        and _needs_editor(record)
+    ):
+        await _edit(repo, run, record.editor or run.editor, steps, record, model_factory, sleep)
+        steps, record = current()
+    if (pending := record.pending_edits) is not None and pending.proposals is None:
+        await _propose(repo, run, steps, record, pending, model_factory, sleep)
         steps, record = current()
     if (pending := record.pending_feedback) is not None:
         await _revise(repo, run, steps, record, pending, model_factory, sleep)
         steps, record = current()
+    if record.accepting and record.pending is None:  # the editor proposed nothing
+        promote(repo, run.id, record)
+        return False
     # a step put back in review (`review_step`) is reviewed in a one-shot run too
     if run.mode == "interactive" or record.status == "review":
         if record.status != "review":
@@ -738,8 +762,86 @@ async def _edit(
     model_factory: ModelFactory,
     sleep: Sleep,
 ) -> None:
+    """Have the editor edit the chapter's latest draft, applying its edits (one-shot runs)."""
     chapter = record.versions[-1].output
     assert chapter is not None
+    edits, usage = await _run_editor(
+        repo, run, editor, steps, record, chapter, model_factory, sleep
+    )
+    repo.add_version(
+        run.id,
+        record.step.index,
+        source="editor",
+        model_id=editor.model_id,
+        output=apply_edits(chapter, edits),
+        usage=usage,
+        edits=edits,
+    )
+
+
+async def _propose(
+    repo: Repository,
+    run: RunRecord,
+    steps: list[StepRecord],
+    record: StepRecord,
+    pending: StepVersion,
+    model_factory: ModelFactory,
+    sleep: Sleep,
+) -> None:
+    """
+    Have the chapter's editor propose edits to its text in review, for the user to decide on.
+
+    If it proposes none, the pass is decided at once, leaving the text as it was.
+    """
+    editor = pending.editor or record.editor  # the step's: a pass asked for before v17
+    chapter = record.latest_text
+    if editor is None or chapter is None:
+        raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")
+    edits, usage = await _run_editor(
+        repo, run, editor, steps, record, chapter, model_factory, sleep
+    )
+    repo.propose_edits(run.id, record.step.index, pending.version, edits, usage=usage)
+    if not edits:
+        repo.decide_edits(run.id, record.step.index, pending.version, output=chapter, proposals=[])
+
+
+def decide_edits(
+    repo: Repository, run_id: str, step_index: int, ticked: Collection[int]
+) -> list[ProposedEdit]:
+    """
+    Apply the ticked edits (by number, from 1) the editor proposed in review; reject the rest.
+
+    A ticked edit that doesn't fit the text (overlapping another, say) is marked stale.
+    Returns every proposal with its outcome.
+    """
+    record = next((r for r in repo.get_steps(run_id) if r.step.index == step_index), None)
+    pending = record.pending_edits if record else None
+    if record is None or pending is None or pending.proposals is None:
+        raise ValueError(f"Step {step_index} has no editor's edits waiting for a decision")
+    text = record.latest_text or ""
+    chosen = [n for n in range(1, len(pending.proposals) + 1) if n in ticked]
+    problems = check_edits(text, [pending.proposals[n - 1].edit for n in chosen])
+    stale = {n for i, n in enumerate(chosen) if i in problems}
+    decided = [
+        ProposedEdit(p.edit, ("stale" if n in stale else "applied") if n in chosen else "rejected")
+        for n, p in enumerate(pending.proposals, 1)
+    ]
+    output = apply_edits(text, [p.edit for p in decided if p.status == "applied"])
+    repo.decide_edits(run_id, step_index, pending.version, output=output, proposals=decided)
+    return decided
+
+
+async def _run_editor(
+    repo: Repository,
+    run: RunRecord,
+    editor: EditorSettings,
+    steps: list[StepRecord],
+    record: StepRecord,
+    chapter: str,
+    model_factory: ModelFactory,
+    sleep: Sleep,
+) -> tuple[list[StepEdit], Usage]:
+    """The editor's edits to `chapter` (validated against it), retried as a writer's are."""
     message = editor_message(steps, record, chapter, editor)
     model = model_factory(editor.model_id)
     model_settings = make_model_settings(editor.settings)
@@ -764,16 +866,7 @@ async def _edit(
             else None
         ),
     )
-    edits = step_edits(result.output)
-    repo.add_version(
-        run.id,
-        record.step.index,
-        source="editor",
-        model_id=editor.model_id,
-        output=apply_edits(chapter, edits),
-        usage=usage,
-        edits=edits,
-    )
+    return step_edits(result.output), usage
 
 
 async def _revise(

@@ -1,5 +1,6 @@
 """Tests for config, prompt and genre loading and cross-validation."""
 
+import re
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -153,12 +154,56 @@ def test_pipeline_requires_exactly_one_chapters_step(tmp_path: Path, pipeline: s
         load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_old_default_model_says_what_replaced_it(tmp_path: Path):
-    config = MINIMAL_CONFIG.replace(
-        "planner_model: test/default\nwriter_model: test/default", "default_model: test/default"
-    )
-    with pytest.raises(ConfigError, match="`default_model` is now two settings"):
+@pytest.mark.parametrize(
+    ("old", "moved"),
+    [
+        ("default_model: test/default\n", "`default_model` -> `planner.model and writer.model`"),
+        ("planner_model: test/default\n", "`planner_model` -> `planner.model`"),
+        ("writer_model: test/default\n", "`writer_model` -> `writer.model`"),
+        ("generation:\n  writer_reasoning: none\n", "`generation.writer_reasoning` -> "),
+        ("generation:\n  http_retries: 1\n", "`generation.http_retries` -> `retries.http`"),
+    ],
+)
+def test_old_keys_say_where_they_moved(tmp_path: Path, old: str, moved: str):
+    # a generation key goes in the existing block; the others, at the top
+    if old.startswith("generation:"):
+        config = MINIMAL_CONFIG.replace("generation:\n", old)
+    else:
+        config = old + MINIMAL_CONFIG
+    with pytest.raises(ConfigError, match="settings have moved: " + re.escape(moved)):
         load_workspace(write_workspace(tmp_path, config=config))
+
+
+def test_roles_and_retries_make_a_runs_defaults(tmp_path: Path):
+    config = MINIMAL_CONFIG.replace(
+        "writer:\n  model: test/default\n", "writer:\n  model: test/default\n  reasoning: none\n"
+    )
+    defaults = load_workspace(write_workspace(tmp_path, config=config)).config.run_defaults
+    assert (defaults.planner_reasoning, defaults.writer_reasoning) == (None, "none")
+    assert (defaults.n_chapters, defaults.min_response_chars) == (3, 5)
+    assert (defaults.content_retries, defaults.http_retries) == (3, 2)
+    assert defaults.retry_backoff_seconds == 1
+
+
+@pytest.mark.parametrize(
+    ("addition", "problem"),
+    [
+        ("planner:\n  model: test/other\n  reasoning: xhigh\n", "planner: test/other takes"),
+        ("editor:\n  model: test/other\n  reasoning: max\n", "editor: test/other takes"),
+        # the plan's own model, with the planner's reasoning
+        ("planner:\n  model: test/default\n  reasoning: high\n", "pipeline.plan: test/other"),
+    ],
+)
+def test_a_default_effort_its_model_doesnt_take_is_refused(
+    tmp_path: Path, addition: str, problem: str
+):
+    config = MINIMAL_CONFIG.replace(
+        "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
+    ).replace("planner:\n  model: test/default\n", "")
+    if not addition.startswith("planner"):
+        config = "planner:\n  model: test/default\n" + config
+    with pytest.raises(ConfigError, match=re.escape(problem)):
+        load_workspace(write_workspace(tmp_path, config=addition + config))
 
 
 def test_unknown_step_key_is_rejected(tmp_path: Path):

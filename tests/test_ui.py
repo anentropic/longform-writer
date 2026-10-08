@@ -35,6 +35,7 @@ from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
     TITLE_REPLY,
+    Edits,
     FakeLLM,
     Reply,
     create_run,
@@ -64,6 +65,12 @@ def handler(app: gr.Blocks, name: str) -> Callable[..., Any]:
     fn = cast("Callable[..., Any] | None", block_fn.fn)
     assert fn is not None
     return fn
+
+
+def settings_note(app: gr.Blocks) -> Callable[[str, str | None], str]:
+    """Step settings' note on the steps chosen."""
+    choose = handler(app, "choose_settings_steps")
+    return lambda run_id, target: choose(run_id, target)[0]
 
 
 def test_build_app_has_a_model_row_per_pipeline_step(
@@ -210,7 +217,7 @@ def test_generate_uses_edited_guidance_and_background(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     tabs, run_id, _ = start_run(
         "run/model",  # planner
         "run/model",  # writer
@@ -228,6 +235,7 @@ def test_generate_uses_edited_guidance_and_background(
         None,  # not a sequel
         False,
         *["(default)"] * 3,  # reasoning: planner, writer, editor
+        0,  # editor max tokens: an empty box
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -255,7 +263,9 @@ def select(row: int, col: int) -> gr.SelectData:
 
 def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManager) -> gr.Blocks:
     """An app whose workspace has one run, with a background and the title step's fields."""
-    settings = workspace.config.generation.model_copy(update={"n_chapters": 4, "temperature": 1.1})
+    settings = workspace.config.run_defaults.model_copy(
+        update={"n_chapters": 4, "temperature": 1.1}
+    )
     steps = plan_steps(
         workspace,
         genre_name="Noir",
@@ -294,11 +304,11 @@ def test_separate_planner_and_writer_models(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, *["(default)"] * 6, *NOIR_GUIDANCE,
+        None, False, *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -330,9 +340,10 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
     _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *rest = rest
-    planner_reasoning, writer_reasoning, editor_reasoning, *per_step = rest
+    planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
+        "editor_max_tokens": editor_max_tokens,
         "mode": mode,
         "use_editor": use_editor,
         "editor_model": editor_model,
@@ -596,14 +607,14 @@ def test_generate_with_interactive_mode_and_editor(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     ids: list[str] = []
     for editor_choice in ("(default)", "ed/model"):
         _tabs, run_id, _ = start_run(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False,
-            *["(default)"] * 6, *NOIR_GUIDANCE,
+            *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
         ids.append(run_id)
@@ -630,11 +641,11 @@ def test_generate_with_interactive_mode_and_editor(
 
 def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
-        None, False, "high", "(default)", "none", *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -642,6 +653,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     assert run is not None and run.editor is not None
     assert (run.settings.planner_reasoning, run.settings.writer_reasoning) == ("high", None)
     assert run.editor.settings.reasoning == "none"
+    assert run.editor.settings.max_tokens == 3000  # its own, not the story's
     assert {(r.step.kind, r.step.settings.reasoning) for r in repo.get_steps(run_id)} == {
         ("prompt", "high"),
         ("chapter", None),
@@ -651,12 +663,13 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     # reusing the run brings them back
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
     assert form["reasoning"] == ("high", "(default)", "none")
+    assert form["editor_max_tokens"] == 3000
 
     with pytest.raises(gr.Error, match="Unknown reasoning effort"):
         handler(app, "start_run")(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-            None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
+            None, False, "extreme", "(default)", "(default)", None, *["(default)"] * 3,
             *NOIR_GUIDANCE,
         )  # fmt: skip
 
@@ -667,13 +680,13 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
     app = build_app(workspace, repo, jobs)
     try:
-        gen = workspace.config.generation
+        gen = workspace.config.run_defaults
         # the plan is written by test/other
         with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
             handler(app, "start_run")(
                 "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-                None, False, "high", "(default)", "(default)", *["(default)"] * 3,
+                None, False, "high", "(default)", "(default)", None, *["(default)"] * 3,
                 *NOIR_GUIDANCE,
             )  # fmt: skip
         assert repo.list_runs() == []
@@ -719,8 +732,22 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     }
 
 
+def editor_view(values: list[Any]) -> dict[str, Any]:
+    """The review panel's editor parts of a render."""
+    key, ticked, apply, reject, group, note, run_editor = values[42:49]
+    return {
+        "key": key,
+        "ticked": ticked,
+        "apply": apply,
+        "reject": reject,
+        "group": group,
+        "note": note,
+        "run_editor": run_editor,
+    }
+
+
 # Step settings' model and settings, empty: each step keeps its own
-KEEP = (None, None, None, None, None, None)
+KEEP = (None,) * 9  # with the editor's model, reasoning and max tokens
 
 
 class TestReview:
@@ -776,6 +803,93 @@ class TestReview:
         assert not review_view(app)["panel"].visible
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "accept_review")("run1")
+
+    def test_accept_has_the_editor_propose_edits_to_decide_on(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def edits(_message: str) -> Edits:
+            return [
+                {"find": "Write", "replace": "Wrote", "reason": "Tense."},
+                {"find": "chapter", "replace": "CHAPTER", "reason": "Loud."},
+            ]
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):  # brainstorm and plan: no editor
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            assert not llm.editor_calls  # nor on chapter 1's draft
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert view["group"].visible and not view["apply"].visible
+            assert view["note"].startswith("Editor: ed/model, reasoning")
+
+            # another editor model for this chapter (Step settings), then Accept
+            save = handler(app, "save_settings")
+            save("run1", REVIEWING, *KEEP[:6], "other/ed", None)
+            assert "Editor: other/ed" in editor_view(handler(app, "force_render")("run1"))["note"]
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            values = handler(app, "force_render")("run1")
+            view = editor_view(values)
+            assert (view["key"], view["ticked"]) == ("run1:3:2", [1, 2])
+            assert view["apply"].visible and view["apply"].value == "Apply ticked & accept"
+            assert not values[13].interactive  # Accept waits for the decision
+            assert "The editor's edits to *Chapter 1*" in values[10]
+            assert [model for model, _ in llm.editor_calls] == ["other/ed"]
+
+            with pytest.raises(gr.Error, match="decided since"):  # e.g. from a stale tab
+                handler(app, "apply_review_edits")("run1", "run1:3:1", [2])
+            handler(app, "apply_review_edits")("run1", "run1:3:2", [2])
+            jobs.wait("run1", timeout=10)
+            chapter1, chapter2 = repo.get_steps("run1")[2:4]
+            assert (chapter1.status, chapter1.output) == ("done", "[run/model] Write CHAPTER 1.")
+            proposals = chapter1.versions[-1].proposals
+            assert [p.status for p in proposals or []] == ["rejected", "applied"]
+            assert chapter2.status == "review"
+
+            # the next chapter starts from the story's editor; Run editor, then Reject all
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert view["note"].startswith("Editor: ed/model")
+            handler(app, "run_review_editor")("run1")
+            jobs.wait("run1", timeout=10)
+            key = editor_view(handler(app, "force_render")("run1"))["key"]
+            handler(app, "reject_review_edits")("run1", key)
+            chapter2 = repo.get_steps("run1")[3]
+            assert chapter2.status == "review"  # not asked to accept
+            assert chapter2.versions[-1].output == "[run/model] Write chapter 2."
+            chat = review_view(app)["chat"]
+            assert chat[-2]["metadata"]["title"] == "Editor (ed/model): 0 of 2 edits applied"
+
+            # Run editor's own choices are for that pass only, and reset
+            reset = handler(app, "run_review_editor")("run1", " pass/ed ", "high", 2500)
+            assert reset == (None, None, None)
+            jobs.wait("run1", timeout=10)
+            chapter2 = repo.get_steps("run1")[3]
+            pending = chapter2.pending_edits
+            assert pending is not None and pending.editor is not None
+            assert (
+                pending.editor.model_id,
+                pending.editor.settings.reasoning,
+                pending.editor.settings.max_tokens,
+            ) == ("pass/ed", "high", 2500)
+            assert llm.editor_calls[-1][0] == "pass/ed"
+            assert chapter2.editor is None  # the chapter's stays the story's
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert view["note"].startswith("Editor: ed/model")
+            handler(app, "reject_review_edits")("run1", view["key"])
+
+            # Accept doesn't run it again over its own version
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            assert len(llm.editor_calls) == 3
+            assert repo.get_steps("run1")[3].status == "done"
+        finally:
+            jobs.shutdown()
 
     def test_accept_during_feedback_is_rejected(
         self,
@@ -873,7 +987,7 @@ class TestReview:
         try:
             create_run(repo, workspace, mode="interactive")
             app = build_app(workspace, repo, jobs)
-            save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
+            save, describe = handler(app, "save_settings"), settings_note(app)
             regenerate = handler(app, "regenerate")
             jobs.submit("run1")
             jobs.wait("run1", timeout=10)
@@ -937,7 +1051,7 @@ class TestReview:
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)  # brainstorm in review
         app = build_app(workspace, repo, jobs)
-        save, describe = handler(app, "save_settings"), handler(app, "describe_settings")
+        save, describe = handler(app, "save_settings"), settings_note(app)
 
         *cleared, note = save("run1", REVIEWING, None, None, None, None, None, "high")
         assert tuple(cleared) == KEEP
@@ -956,6 +1070,45 @@ class TestReview:
 
         save("run1", ALL_AHEAD, None, None, None, None, None, "none")
         assert {r.step.settings.reasoning for r in repo.get_steps("run1")[1:]} == {"none"}
+
+    def test_editor_settings_for_every_chapter_ahead_and_the_story(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm in review
+        app = build_app(workspace, repo, jobs)
+        save = handler(app, "save_settings")
+        with pytest.raises(gr.Error, match="editor's settings are for chapters"):
+            save("run1", REVIEWING, *KEEP[:6], "other/ed", None)
+        # the editor's boxes show only for steps with chapters: else emptied
+        choose = handler(app, "choose_settings_steps")
+        for target, shown in ((None, False), (REVIEWING, False), (ALL_AHEAD, True)):
+            _note, row, *boxes = choose("run1", target)
+            assert row.visible is shown
+            assert boxes == ([{"__type__": "update"}] * 3 if shown else [None] * 3)
+
+        *_, note = save("run1", ALL_AHEAD, *KEEP[:6], "other/ed", "high", 4000)
+        run = repo.get_run("run1")
+        assert run is not None and run.editor is not None
+        assert (
+            run.editor.model_id,
+            run.editor.settings.reasoning,
+            run.editor.settings.max_tokens,
+        ) == ("other/ed", "high", 4000)
+        chapters = [r for r in repo.get_steps("run1") if r.step.kind == "chapter"]
+        assert {(r.editor.model_id if r.editor else None) for r in chapters} == {"other/ed"}
+        assert "editor other/ed (reasoning high, max_tokens 4000)" in note
+        assert run.settings.max_tokens is None  # the story's own is separate
+
+        # max tokens alone: 0 is no limit, kept by the other boxes left empty
+        *_, note = save("run1", ALL_AHEAD, *KEEP[:8], 0)
+        run = repo.get_run("run1")
+        assert run is not None and run.editor is not None
+        assert (run.editor.model_id, run.editor.settings.max_tokens) == ("other/ed", None)
+        assert "editor other/ed (reasoning high, max_tokens unlimited)" in note
+        # the writers' models and settings are as they were
+        assert {r.step.model_id for r in chapters} == {"run/model"}
 
     def test_settings_for_every_step_ahead_and_the_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -977,7 +1130,7 @@ class TestReview:
             assert (record.step.model_id, record.step.settings.max_tokens) == ("test/other", None)
             assert record.step.settings.extras == workspace.config.models["test/other"]
             assert record.step.settings.words_per_chapter == 1200
-        note = handler(app, "describe_settings")("run1", ALL_AHEAD)
+        note = settings_note(app)("run1", ALL_AHEAD)
         assert note == (
             "*Chapters 1–3* now: test/other · ~1200 words · temperature 0.7 · min_p 0.1 · "
             "max_tokens unlimited · reasoning low (config.yaml). The story's: temperature 0.7 · "
@@ -1004,7 +1157,7 @@ class TestReview:
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, Regenerate's model, the settings and note
-        assert clear() == (None, None, "(same model)", *KEEP, "")
+        assert clear() == (None, None, "(same model)", *KEEP, "", None, None, None)
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
