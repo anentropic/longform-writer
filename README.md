@@ -239,9 +239,11 @@ Genres live in the database, and the **Genres** tab is where you add, edit, rena
 - **Background context**, which pre-fills the New story form's.
 - **Guidance** for each prompt with a `{genre_guidance}` slot (one box each, labelled like the New story form's). It pre-fills that form's guidance boxes, and goes into that prompt's slot. Guidance can target any stage, including individual chapter prompts, the editor, the Revise chat and prompts you add yourself. Guidance for a prompt that no longer has a slot is kept, but not used, and the tab says so.
 
-Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps a copy of the genre as it was (its id, name, background and guidance, also in the bundle's `metadata.json` as `genre_record`), along with the background and guidance it actually uses (as you edited them on the New story form). Changing or deleting a genre doesn't change stories already written. **↩ Reuse** pre-selects the story's genre if it still exists, even renamed. If it's gone, or the story is from before genres had ids, Reuse keeps the story's background and guidance but leaves the genre for you to choose.
+Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps its own copy of the genre's id and name (the id is in the bundle's `metadata.json` as `genre_id`), and of the background and guidance as you edited them on the New story form. Changing or deleting a genre doesn't change stories already written.
 
-Genres used to be in `genres.yaml`. The database starts with no genres, whether it's new or upgraded, so add them in the Genres tab before starting a story. Stories written before keep working as they were: each has its own genre name, background and guidance. `config.yaml` no longer takes `genres_file`.
+**↩ Reuse** and **➕ Sequel** carry the story's own genre over, not the Genres tab's: the form's genre shows as *<name> (from the story)*, with the story's guidance, and the new story gets the same genre id and name, even if the genre has since been renamed, changed or deleted. Pick another genre to switch to it, or back to the story's.
+
+Genres used to be in `genres.yaml`. The database starts with no genres, whether it's new or upgraded, so add them in the Genres tab before starting a story. Stories written before keep working as they were: each has its own genre name, background and guidance (they have no genre id). `config.yaml` no longer takes `genres_file`.
 
 ## Development
 

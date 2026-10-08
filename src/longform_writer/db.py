@@ -49,7 +49,6 @@ CREATE TABLE IF NOT EXISTS runs (
     updated_at TEXT NOT NULL,
     writer_model TEXT NOT NULL,
     genre_name TEXT NOT NULL,
-    genre_json TEXT NOT NULL,
     story_prompt TEXT NOT NULL,
     settings_json TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -68,7 +67,7 @@ CREATE TABLE IF NOT EXISTS runs (
     copied_from TEXT,
     published_at TEXT,
     written_at TEXT,
-    genre_record_json TEXT
+    genre_id TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -143,13 +142,24 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     PRIMARY KEY (run_id, round, number),
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS run_guidance (
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    prompt_name TEXT NOT NULL,
+    guidance TEXT NOT NULL,
+    PRIMARY KEY (run_id, prompt_name)
+);
 CREATE TABLE IF NOT EXISTS genres (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
     background TEXT NOT NULL DEFAULT '',
-    guidance_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS genre_guidance (
+    genre_id TEXT NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+    prompt_name TEXT NOT NULL,
+    guidance TEXT NOT NULL,
+    PRIMARY KEY (genre_id, prompt_name)
 );
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
@@ -280,17 +290,32 @@ _MIGRATIONS = {
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
     # a written step's latest version when it was put back in review, for Cancel
     15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
-    # genres moved from genres.yaml into the database, which starts with none; a run keeps a
-    # copy of its genre's record (older runs have none)
+    # genres moved from genres.yaml into the database, which starts with none. A run keeps
+    # its genre's id (none for older runs), and its guidance moves into a table of its own
     16: [
-        "ALTER TABLE runs ADD COLUMN genre_record_json TEXT",
+        "ALTER TABLE runs ADD COLUMN genre_id TEXT",
+        """CREATE TABLE IF NOT EXISTS run_guidance (
+            run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+            prompt_name TEXT NOT NULL,
+            guidance TEXT NOT NULL,
+            PRIMARY KEY (run_id, prompt_name)
+        )""",
+        """INSERT INTO run_guidance (run_id, prompt_name, guidance)
+        SELECT runs.id, j.key, j.value FROM runs, json_each(runs.genre_json) AS j
+        ORDER BY runs.id, j.id""",
+        "ALTER TABLE runs DROP COLUMN genre_json",
         """CREATE TABLE IF NOT EXISTS genres (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL UNIQUE COLLATE NOCASE,
             background TEXT NOT NULL DEFAULT '',
-            guidance_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
+        )""",
+        """CREATE TABLE IF NOT EXISTS genre_guidance (
+            genre_id TEXT NOT NULL REFERENCES genres(id) ON DELETE CASCADE,
+            prompt_name TEXT NOT NULL,
+            guidance TEXT NOT NULL,
+            PRIMARY KEY (genre_id, prompt_name)
         )""",
     ],
 }
@@ -300,8 +325,21 @@ SELECT runs.*,
     (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id AND steps.status = 'done')
         AS steps_done,
     (SELECT COUNT(*) FROM steps WHERE steps.run_id = runs.id) AS steps_total,
-    (SELECT MAX(v.text_at) FROM step_versions v WHERE v.run_id = runs.id) AS edited_at
+    (SELECT MAX(v.text_at) FROM step_versions v WHERE v.run_id = runs.id) AS edited_at,
+    (SELECT json_group_object(prompt_name, guidance) FROM (
+        SELECT prompt_name, guidance FROM run_guidance g WHERE g.run_id = runs.id ORDER BY g.rowid
+    )) AS guidance
 FROM runs
+"""
+
+# a genre's guidance as an object, in the order it was saved
+_GENRE_SELECT = """
+SELECT genres.*,
+    (SELECT json_group_object(prompt_name, guidance) FROM (
+        SELECT prompt_name, guidance FROM genre_guidance g
+        WHERE g.genre_id = genres.id ORDER BY g.rowid
+    )) AS guidance
+FROM genres
 """
 
 # every table holding a run's data, and the column naming the run: `copy_run` copies them all
@@ -311,6 +349,7 @@ _RUN_TABLES = (
     ("step_versions", "run_id"),
     ("revision_rounds", "run_id"),
     ("revision_edits", "run_id"),
+    ("run_guidance", "run_id"),
 )
 
 _NO_USAGE = Usage()
@@ -417,25 +456,28 @@ class Repository:
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
-                    genre_name, genre_json, story_prompt, background, settings_json, mode,
-                    editor_json, previous_story_json, genre_record_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    genre_id, genre_name, story_prompt, background, settings_json, mode,
+                    editor_json, previous_story_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
                     now,
                     run.planner_model,
                     run.writer_model,
+                    run.genre_id,
                     run.genre_name,
-                    json.dumps(run.genre_guidance),
                     run.story_prompt,
                     run.background,
                     run.settings.model_dump_json(),
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
                     json.dumps(asdict(run.previous_story)) if run.previous_story else None,
-                    json.dumps(asdict(run.genre)) if run.genre else None,
                 ),
+            )
+            conn.executemany(
+                "INSERT INTO run_guidance (run_id, prompt_name, guidance) VALUES (?, ?, ?)",
+                [(run.id, name, text) for name, text in run.genre_guidance.items()],
             )
             _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
@@ -1025,12 +1067,12 @@ class Repository:
     def list_genres(self) -> list[Genre]:
         """The genre catalogue, by name."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM genres ORDER BY name").fetchall()
+            rows = conn.execute(f"{_GENRE_SELECT} ORDER BY name").fetchall()
         return [_genre_from_row(row) for row in rows]
 
     def get_genre(self, genre_id: str) -> Genre | None:
         with self._connect() as conn:
-            row = conn.execute("SELECT * FROM genres WHERE id = ?", (genre_id,)).fetchone()
+            row = conn.execute(f"{_GENRE_SELECT} WHERE id = ?", (genre_id,)).fetchone()
         return _genre_from_row(row) if row else None
 
     def save_genre(self, genre: Genre) -> None:
@@ -1041,21 +1083,29 @@ class Repository:
         """
         if not genre.name.strip():
             raise ValueError("A genre needs a name")
+        now = _ts(_now())
         with self._connect() as conn:
             clash = conn.execute(
                 "SELECT name FROM genres WHERE name = ? AND id != ?", (genre.name, genre.id)
             ).fetchone()
             if clash:
                 raise ValueError(f"There's already a genre called {clash['name']!r}")
-            updated = conn.execute(
-                """UPDATE genres SET name = ?, background = ?, guidance_json = ?, updated_at = ?
-                WHERE id = ?""",
-                (genre.name, genre.background, json.dumps(genre.guidance), _ts(_now()), genre.id),
-            ).rowcount
-            if not updated:
-                _insert_genre(conn, genre)
+            conn.execute(
+                """INSERT INTO genres (id, name, background, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET
+                    name = excluded.name, background = excluded.background,
+                    updated_at = excluded.updated_at""",
+                (genre.id, genre.name, genre.background, now, now),
+            )
+            conn.execute("DELETE FROM genre_guidance WHERE genre_id = ?", (genre.id,))
+            conn.executemany(
+                "INSERT INTO genre_guidance (genre_id, prompt_name, guidance) VALUES (?, ?, ?)",
+                [(genre.id, name, text) for name, text in genre.guidance.items()],
+            )
 
     def delete_genre(self, genre_id: str) -> None:
+        """Delete the genre (and its guidance). Runs keep their own copies of what they used."""
         with self._connect() as conn:
             conn.execute("DELETE FROM genres WHERE id = ?", (genre_id,))
 
@@ -1221,26 +1271,13 @@ def _save_finalise(conn: sqlite3.Connection, run_id: str, finalise: Finalise) ->
     )
 
 
-def _insert_genre(conn: sqlite3.Connection, genre: Genre) -> None:
-    now = _ts(_now())
-    conn.execute(
-        """INSERT INTO genres (id, name, background, guidance_json, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?)""",
-        (genre.id, genre.name, genre.background, json.dumps(genre.guidance), now, now),
-    )
-
-
 def _genre_from_row(row: sqlite3.Row) -> Genre:
     return Genre(
         id=row["id"],
         name=row["name"],
         background=row["background"],
-        guidance=cast("dict[str, str]", json.loads(row["guidance_json"])),
+        guidance=cast("dict[str, str]", json.loads(row["guidance"])),
     )
-
-
-def _genre_from_json(value: str | None) -> Genre | None:
-    return Genre(**json.loads(value)) if value else None
 
 
 def _run_from_row(row: sqlite3.Row) -> RunRecord:
@@ -1253,8 +1290,9 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         updated_at=updated_at,
         planner_model=row["planner_model"],
         writer_model=row["writer_model"],
+        genre_id=row["genre_id"],
         genre_name=row["genre_name"],
-        genre_guidance=cast("dict[str, str]", json.loads(row["genre_json"])),
+        genre_guidance=cast("dict[str, str]", json.loads(row["guidance"])),
         story_prompt=row["story_prompt"],
         settings=GenerationSettings.model_validate_json(row["settings_json"]),
         status=cast("RunStatus", row["status"]),
@@ -1275,7 +1313,6 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         published_at=_parse_ts(row["published_at"]),
         edited_at=_parse_ts(row["edited_at"]),
         written_at=_parse_ts(row["written_at"]),
-        genre=_genre_from_json(row["genre_record_json"]),
     )
 
 

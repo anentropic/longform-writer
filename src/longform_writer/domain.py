@@ -198,8 +198,9 @@ class Genre:
     """
     A genre in the catalogue (the Genres tab): what the New story form pre-fills.
 
-    A run keeps a copy of its genre as it was when the run was created (`RunRecord.genre`),
-    so changing or deleting a genre leaves the runs written with it alone.
+    A run keeps its own copy of what it took from its genre (its id and name, and the
+    background and guidance as edited on the New story form), so changing or deleting a genre
+    leaves the runs written with it alone.
     """
 
     name: str
@@ -218,7 +219,8 @@ class NewRun:
     # the chapters
     planner_model: str
     writer_model: str
-    # the genre's name and guidance as the run uses them (the guidance as edited on the form)
+    # the genre's name, and its guidance (prompt name -> text) as the run uses it, edited on
+    # the form: copies, as is `genre_id`, not references to the genre
     genre_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
@@ -227,7 +229,7 @@ class NewRun:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None
     previous_story: PreviousStory | None = None  # a sequel's
-    genre: Genre | None = None  # a copy of the genre the run was started from
+    genre_id: str | None = None  # None: unknown (e.g. reused from a run from before genre ids)
 
 
 @dataclass(frozen=True)
@@ -252,8 +254,7 @@ class RunRecord:
     editor: EditorSettings | None = None  # None: chapters aren't edited
     previous_story: PreviousStory | None = None  # a sequel's
     copied_from: str | None = None  # the run this one is a copy of (Revise's Apply to a copy)
-    # a copy of the genre as it was when the run was created (None: before genres had ids)
-    genre: Genre | None = None
+    genre_id: str | None = None  # its genre's (None: from before genres had ids)
     published_at: datetime | None = None  # when it was put in the Library (None: it isn't)
     # when a step last got new text (its latest version's; None: no versions)
     edited_at: datetime | None = None
