@@ -23,7 +23,8 @@ Private Python application (not a published library). Docs live in README.md onl
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate
 - Config (`config.AppConfig`) mirrors `config.yaml`: `planner`/`writer` (`RoleConfig`:
-  model, reasoning), `editor`, `generation` (story defaults), `retries`. A run's settings
+  model, reasoning), `editor` (its `max_tokens` is the editor's own, not the story's),
+  `generation` (story defaults), `retries`. A run's settings
   are a `GenerationSettings` snapshot, assembled by `AppConfig.run_defaults` and stored as
   is, so its shape doesn't follow the config's. Moved keys fail with where they went
   (`_moved_keys`)

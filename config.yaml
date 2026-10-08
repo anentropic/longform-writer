@@ -136,6 +136,7 @@ writer:
 editor:
   model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
   # reasoning: low
+  # max_tokens: 16000   # per reply, reasoning included; unset: no limit but the model's
   context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
   recent_chapters: 2   # how many of the preceding chapters it sees
 
