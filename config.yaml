@@ -59,11 +59,9 @@ models:
     efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
-  anthropic/claude-haiku-4.5:
-    # optional, and set as a token budget: OpenRouter would make an effort a share of
-    # max_tokens, which most steps leave unset. Only none (off) replaces it
-    efforts: [none]
-    openrouter_reasoning: {max_tokens: 2048}
+  anthropic/claude-haiku-5.5:
+    efforts: [none, low, medium, high, xhigh, max]
+    openrouter_reasoning: {effort: low}   # optional, on by default at medium
     openrouter_cache_messages: true
   openai/gpt-6-luna:                      # no 6.1 release of luna yet
     efforts: [none, low, medium, high, xhigh, max]
@@ -81,6 +79,9 @@ models:
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
   meta/muse-spark-1.3:
+    efforts: [minimal, low, medium, high, xhigh, max]
+    openrouter_reasoning: {effort: low}   # mandatory, default medium
+  meta/muse-spark-1.3-contributor:       # cheap tier of muse-spark-1.3
     efforts: [minimal, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
   moonshotai/kimi-k3:
