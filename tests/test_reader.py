@@ -33,7 +33,7 @@ def write_story(
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A detective who is also the victim.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             previous_story=previous,
         ),
         make_steps(workspace),

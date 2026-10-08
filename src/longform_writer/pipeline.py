@@ -212,10 +212,11 @@ def plan_steps(
                         step_config.min_response_chars, settings.min_response_chars
                     ),
                     extras=dict(config.models.get(model_id, {})),
-                    reasoning=(
+                    reasoning=_first(
+                        step_config.reasoning,
                         settings.writer_reasoning
                         if kind == "chapter"
-                        else settings.planner_reasoning
+                        else settings.planner_reasoning,
                     ),
                 ),
             )
@@ -337,11 +338,13 @@ def plan_editor(
     genre_guidance: Mapping[str, str] | None = None,
     background: str = "",
     reasoning: ReasoningEffort | None = None,
+    max_tokens: int | None = None,
 ) -> EditorSettings:
     """
     The chapter editor's settings for a new run, with its instructions rendered.
 
-    `reasoning` replaces the model's own reasoning effort (from config.yaml).
+    `reasoning` replaces the model's own reasoning effort (from config.yaml); `max_tokens`
+    (None: no limit but the model's) is the editor's own, not the story's.
     """
     config = workspace.config
     model_id = model_id.strip()
@@ -361,7 +364,7 @@ def plan_editor(
         settings=StepSettings(
             temperature=settings.temperature,
             min_p=settings.min_p,
-            max_tokens=settings.max_tokens,
+            max_tokens=max_tokens,
             min_response_chars=0,  # an empty list of edits is a fine reply
             extras=dict(config.models.get(model_id, {})),
             reasoning=reasoning,
@@ -790,7 +793,7 @@ async def _propose(
 
     If it proposes none, the pass is decided at once, leaving the text as it was.
     """
-    editor = record.editor
+    editor = pending.editor or record.editor  # the step's: a pass asked for before v17
     chapter = record.latest_text
     if editor is None or chapter is None:
         raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")

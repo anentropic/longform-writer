@@ -1,7 +1,9 @@
 """Tests for step planning, history replay and the generation loop."""
 
 import asyncio
-from dataclasses import replace
+import json
+import sqlite3
+from dataclasses import asdict, replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -36,6 +38,7 @@ from longform_writer.pipeline import (
     generate_run,
     parse_finalise,
     plan_completion,
+    plan_editor,
     plan_steps,
     promote,
     revise_prompt,
@@ -84,7 +87,7 @@ class TestPlanSteps:
 
     def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace):
         def max_tokens(words: int, limit: int | None = 8000) -> list[int | None]:
-            settings = workspace.config.generation.model_copy(
+            settings = workspace.config.run_defaults.model_copy(
                 update={"words_per_chapter": words, "max_tokens": limit}
             )
             steps = plan_steps(
@@ -154,7 +157,7 @@ class TestPlanSteps:
             story_prompt="A prompt.",
             planner_model="planner/model",
             writer_model="writer/model",
-            settings=title_workspace.config.generation,
+            settings=title_workspace.config.run_defaults,
         )
         assert [(s.label, s.model_id) for s in steps] == [
             ("Brainstorm", "planner/model"),
@@ -164,6 +167,25 @@ class TestPlanSteps:
             ("Chapter 3", "writer/model"),
             ("Title", "planner/model"),
         ]
+
+    def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path):
+        config = MINIMAL_CONFIG.replace(
+            "    temperature: 0.3\n", "    temperature: 0.3\n    reasoning: high\n"
+        )
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        settings = workspace.config.run_defaults.model_copy(
+            update={"planner_reasoning": "low", "writer_reasoning": "none"}
+        )
+        steps = plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="A prompt.",
+            planner_model="planner/model",
+            writer_model="writer/model",
+            settings=settings,
+        )
+        # the plan's own, from step config; the rest, their role's (the run's)
+        assert [s.settings.reasoning for s in steps] == ["low", "high", "none", "none", "none"]
 
     def test_override_applies_to_all_chapters(self, workspace: Workspace):
         steps = make_steps(workspace, overrides={"plan": "ui/plan", "chapters": "ui/chapters"})
@@ -179,7 +201,7 @@ class TestPlanSteps:
         assert brainstorm.settings.extras == {}
 
     def test_run_reasoning_efforts_by_role(self, workspace: Workspace):
-        settings = workspace.config.generation.model_copy(
+        settings = workspace.config.run_defaults.model_copy(
             update={"planner_reasoning": "high", "writer_reasoning": "none"}
         )
         steps = plan_steps(
@@ -610,7 +632,7 @@ class TestPlanCompletion:
                 genre_name="Gone",  # no longer in genres.yaml
                 genre_guidance={"title": "Make it punchy."},
                 story_prompt="A prompt.",
-                settings=workspace.config.generation,
+                settings=workspace.config.run_defaults,
             ),
             make_steps(workspace),
         )
@@ -812,7 +834,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
         story_prompt="What came next.",
         planner_model="planner/model",
         writer_model="writer/model",
-        settings=workspace.config.generation,
+        settings=workspace.config.run_defaults,
         background="Notes and synopsis.",
         previous_story=previous,
     )
@@ -824,7 +846,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
             genre_name="Noir",
             genre_guidance={},
             story_prompt="What came next.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             background="Notes and synopsis.",
             previous_story=previous,
         ),
@@ -1066,16 +1088,17 @@ class TestInteractive:
         await generate_run(run_id, repo, llm)
         assert not llm.editor_calls
 
-        # Accept asks for an editor pass, on the chapter's own editor
+        # Accept asks for an editor pass, on the editor it's given: the pass's own
         other = replace(editor, model_id="other/ed")
         repo.request_edits(run_id, 3, other, accepting=True)
         await generate_run(run_id, repo, llm)
         run = repo.get_run(run_id)
         assert run is not None and run.status == "awaiting_review"
         chapter1 = repo.get_steps(run_id)[2]
-        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", other, True)
+        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", None, True)
         pending = chapter1.pending_edits
         assert pending is not None and pending.proposals is not None
+        assert pending.editor == other
         assert [p.status for p in pending.proposals] == ["proposed", "proposed"]
         model, messages = llm.editor_calls[0]
         assert model == "other/ed"
@@ -1122,6 +1145,26 @@ class TestInteractive:
         chapter1 = repo.get_steps(run_id)[2]
         assert chapter1.status == "review" and chapter1.pending is None
         assert chapter1.versions[-1].output == "[run/model] Write CHAPTER 1."
+
+    async def test_editor_pass_asked_for_before_v17_uses_the_chapters_editor(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(repo, editor_workspace, mode="interactive")
+        await generate_run(run_id, repo, llm)
+        for _ in range(2):
+            await accept_current(repo, run_id, llm)
+        editor = replace(make_editor(editor_workspace), model_id="old/ed")
+        repo.request_edits(run_id, 3, editor, accepting=False)
+        # as a version 16 database kept it: on the step, not the version
+        with sqlite3.connect(repo.path) as conn:
+            conn.execute("UPDATE step_versions SET editor_json = NULL WHERE run_id = ?", (run_id,))
+            conn.execute(
+                "UPDATE steps SET editor_json = ? WHERE run_id = ? AND step_index = 3",
+                (json.dumps(asdict(editor)), run_id),
+            )
+        await generate_run(run_id, repo, llm)
+        assert [model for model, _ in llm.editor_calls] == ["old/ed"]
 
     async def test_failing_editor_in_review_is_retried_on_resuming(
         self, repo: Repository, editor_workspace: Workspace
@@ -1257,3 +1300,21 @@ async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, t
     assert (len(title.versions), title.attempts, title.rewrite) == (2, 2, False)
     assert after == epilogue  # untouched, not rerun
     assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 2
+
+
+def test_the_editors_max_tokens_is_its_own(workspace: Workspace):
+    settings = workspace.config.run_defaults.model_copy(update={"max_tokens": 5000})
+
+    def editor_max_tokens(max_tokens: int | None) -> int | None:
+        editor = plan_editor(
+            workspace,
+            model_id="ed/model",
+            genre_name="Noir",
+            story_prompt="A detective who is also the victim.",
+            settings=settings,
+            max_tokens=max_tokens,
+        )
+        return editor.settings.max_tokens
+
+    assert editor_max_tokens(None) is None  # not the story's 5000
+    assert editor_max_tokens(3000) == 3000

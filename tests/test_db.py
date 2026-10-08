@@ -33,7 +33,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     assert run is not None
     assert (run.status, run.genre_name, run.writer_model) == ("pending", "Noir", "run/model")
     assert run.genre_guidance == workspace.genres["Noir"].steps
-    assert run.settings == workspace.config.generation
+    assert run.settings == workspace.config.run_defaults
     assert (run.steps_done, run.steps_total) == (0, 5)
 
     records = repo.get_steps("run1")
@@ -351,7 +351,7 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             previous_story=previous,
         ),
         make_steps(workspace),
@@ -370,7 +370,7 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             background="Part one ended in fire.",
         ),
         make_steps(workspace),
@@ -568,7 +568,7 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             mode="interactive",
             editor=editor,
         ),
@@ -666,6 +666,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
         conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
         conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
         # and the runs table as it was before version 8
@@ -756,7 +757,7 @@ class TestPublished:
                     genre_name="Noir",
                     genre_guidance={},
                     story_prompt="A prompt.",
-                    settings=workspace.config.generation,
+                    settings=workspace.config.run_defaults,
                     previous_story=PreviousStory(title, ("One.",)),
                 ),
                 make_steps(workspace),
@@ -764,6 +765,7 @@ class TestPublished:
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
             conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE runs DROP COLUMN published_at")
@@ -799,6 +801,7 @@ class TestPublished:
         # back to how a version 12 database stored them
         with sqlite3.connect(repo.path) as conn:
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
             conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
