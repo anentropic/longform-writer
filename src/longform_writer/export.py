@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         RunRecord,
         StepEdit,
         StepRecord,
+        StepVersion,
         VersionSource,
     )
 
@@ -142,12 +143,19 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
             parts.append(f"### {v.version}. {_SOURCE_LABELS[v.source]}\n\n*{v.model_id}{tokens}*")
             if v.feedback:
                 parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
-            if v.source in ("editor", "revision"):
+            declined = [p for p in v.proposals or [] if p.status != "applied"]
+            if v.proposals and v.output is not None:
+                parts.append(
+                    f"*Proposed {len(v.proposals)}, applied {len(v.proposals) - len(declined)}*"
+                )
+            if v.source in ("editor", "revision") and v.output is not None:
                 parts.append(edits_markdown(v.edits) if v.edits else "*No edits.*")
+            if v.output is not None and declined:
+                parts.append("**Not applied:**\n\n" + edits_markdown([p.edit for p in declined]))
             parts.append(
                 f"<details><summary>Output</summary>\n\n{v.output}\n\n</details>"
                 if v.output is not None
-                else "*Revising…*"
+                else _pending_text(v)
             )
         sections.append("\n\n".join(parts))
     if not sections:
@@ -156,6 +164,16 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
             "feedback changes it.*\n"
         )
     return "\n\n".join(sections) + "\n"
+
+
+def _pending_text(version: StepVersion) -> str:
+    if version.source != "editor":
+        return "*Revising…*"
+    if version.proposals is None:
+        return "*Editing…*"
+    return "*Its edits await your decision.*\n\n" + edits_markdown(
+        [p.edit for p in version.proposals]
+    )
 
 
 def edits_markdown(edits: Sequence[StepEdit]) -> str:
@@ -233,6 +251,10 @@ def metadata(
                         "model": v.model_id,
                         "feedback": v.feedback,
                         "edits": [asdict(edit) for edit in v.edits],
+                        # an editor pass in review: everything it proposed, and the outcome
+                        "proposals": None
+                        if v.proposals is None
+                        else [{**asdict(p.edit), "status": p.status} for p in v.proposals],
                         "input_tokens": v.input_tokens,
                         "output_tokens": v.output_tokens,
                         "cache_read_tokens": v.cache_read_tokens,

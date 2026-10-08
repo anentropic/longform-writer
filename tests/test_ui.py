@@ -19,6 +19,7 @@ from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
     REVIEWING,
+    SAME_EDITOR,
     _apply_box,
     _comment_box,
     _fingerprint,
@@ -35,6 +36,7 @@ from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
     TITLE_REPLY,
+    Edits,
     FakeLLM,
     Reply,
     create_run,
@@ -719,6 +721,20 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     }
 
 
+def editor_view(values: list[Any]) -> dict[str, Any]:
+    """The review panel's editor parts of a render."""
+    key, ticked, apply, reject, group, model, run_editor = values[42:49]
+    return {
+        "key": key,
+        "ticked": ticked,
+        "apply": apply,
+        "reject": reject,
+        "group": group,
+        "model": model,
+        "run_editor": run_editor,
+    }
+
+
 # Step settings' model and settings, empty: each step keeps its own
 KEEP = (None, None, None, None, None, None)
 
@@ -776,6 +792,70 @@ class TestReview:
         assert not review_view(app)["panel"].visible
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "accept_review")("run1")
+
+    def test_accept_has_the_editor_propose_edits_to_decide_on(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def edits(_message: str) -> Edits:
+            return [
+                {"find": "Write", "replace": "Wrote", "reason": "Tense."},
+                {"find": "chapter", "replace": "CHAPTER", "reason": "Loud."},
+            ]
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):  # brainstorm and plan: no editor
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            assert not llm.editor_calls  # nor on chapter 1's draft
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert view["group"].visible and not view["apply"].visible
+            assert "(chapter's editor): ed/model" in view["model"].info
+
+            # Accept, with another editor model for this chapter
+            reset = handler(app, "accept_review")("run1", "other/ed", SAME_EDITOR)
+            assert reset == (SAME_EDITOR, SAME_EDITOR)
+            jobs.wait("run1", timeout=10)
+            values = handler(app, "force_render")("run1")
+            view = editor_view(values)
+            assert (view["key"], view["ticked"]) == ("run1:3:2", [1, 2])
+            assert view["apply"].visible and view["apply"].value == "Apply ticked & accept"
+            assert not values[13].interactive  # Accept waits for the decision
+            assert "The editor's edits to *Chapter 1*" in values[10]
+            assert [model for model, _ in llm.editor_calls] == ["other/ed"]
+
+            handler(app, "apply_review_edits")("run1", [2])
+            jobs.wait("run1", timeout=10)
+            chapter1, chapter2 = repo.get_steps("run1")[2:4]
+            assert (chapter1.status, chapter1.output) == ("done", "[run/model] Write CHAPTER 1.")
+            proposals = chapter1.versions[-1].proposals
+            assert [p.status for p in proposals or []] == ["rejected", "applied"]
+            assert chapter2.status == "review"
+
+            # the next chapter starts from the story's editor; Run editor, then Reject all
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert "(chapter's editor): ed/model" in view["model"].info
+            handler(app, "run_review_editor")("run1", SAME_EDITOR, SAME_EDITOR)
+            jobs.wait("run1", timeout=10)
+            handler(app, "reject_review_edits")("run1")
+            chapter2 = repo.get_steps("run1")[3]
+            assert chapter2.status == "review"  # not asked to accept
+            assert chapter2.versions[-1].output == "[run/model] Write chapter 2."
+            chat = review_view(app)["chat"]
+            assert chat[-2]["metadata"]["title"] == "Editor (ed/model): 0 of 2 edits applied"
+
+            # Accept doesn't run it again over its own version
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            assert len(llm.editor_calls) == 2
+            assert repo.get_steps("run1")[3].status == "done"
+        finally:
+            jobs.shutdown()
 
     def test_accept_during_feedback_is_rejected(
         self,

@@ -85,17 +85,27 @@ class StepEdit:
 
 
 @dataclass(frozen=True)
+class ProposedEdit:
+    """An edit the editor proposed for a chapter in review, and what the user made of it."""
+
+    edit: StepEdit
+    status: EditStatus = "proposed"  # then applied, rejected, or stale (no longer fitting)
+
+
+@dataclass(frozen=True)
 class StepVersion:
     """
     One output a step went through: the writer's, the editor's, or a revision on feedback.
 
-    The step's promoted output is its latest version's.
+    The step's promoted output is its latest version's. An editor version asked for in
+    review has no output at first: the editor is working (`proposals` None), then its edits
+    await the user's decision (`proposals`), which gives it its text and `edits`.
     """
 
     version: int
     source: VersionSource
     model_id: str
-    output: str | None  # None while a feedback revision is pending
+    output: str | None  # None while a feedback revision, or an editor's in review, is pending
     created_at: datetime
     feedback: str | None = None  # the user's message (feedback versions)
     prompt: str | None = None  # the rendered revise prompt sent for it (feedback versions)
@@ -103,6 +113,8 @@ class StepVersion:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cache_read_tokens: int | None = None
+    # an editor version in review: the edits it proposed, numbered from 1 (else None)
+    proposals: list[ProposedEdit] | None = None
 
 
 @dataclass(frozen=True)
@@ -121,13 +133,35 @@ class StepRecord:
     versions: list[StepVersion] = field(default_factory=list[StepVersion])
     # reopened to be written again (e.g. Redo Finalise), though it already has versions
     rewrite: bool = False
+    # a chapter's own editor, from the last editor pass asked for in its review
+    editor: EditorSettings | None = None
+    # accepted, once the editor's edits are decided (Accept with an editor)
+    accepting: bool = False
+
+    @property
+    def pending(self) -> StepVersion | None:
+        """Its latest version, while it has no text yet: a pending revision or editor pass."""
+        if self.versions and self.versions[-1].output is None:
+            return self.versions[-1]
+        return None
 
     @property
     def pending_feedback(self) -> StepVersion | None:
         """The feedback version still waiting for its revision, if any."""
-        if self.versions and self.versions[-1].output is None:
-            return self.versions[-1]
-        return None
+        pending = self.pending
+        return pending if pending is not None and pending.source == "feedback" else None
+
+    @property
+    def pending_edits(self) -> StepVersion | None:
+        """The editor version asked for in review, while it's working or awaits a decision."""
+        pending = self.pending
+        return pending if pending is not None and pending.source == "editor" else None
+
+    @property
+    def latest_text(self) -> str | None:
+        """Its latest version's text (a pending one's is still to come), else its output."""
+        texts = [v.output for v in self.versions if v.output is not None]
+        return texts[-1] if texts else self.output
 
 
 @dataclass(frozen=True)
