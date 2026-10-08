@@ -212,10 +212,11 @@ def plan_steps(
                         step_config.min_response_chars, settings.min_response_chars
                     ),
                     extras=dict(config.models.get(model_id, {})),
-                    reasoning=(
+                    reasoning=_first(
+                        step_config.reasoning,
                         settings.writer_reasoning
                         if kind == "chapter"
-                        else settings.planner_reasoning
+                        else settings.planner_reasoning,
                     ),
                 ),
             )

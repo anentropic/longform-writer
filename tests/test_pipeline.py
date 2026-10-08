@@ -84,7 +84,7 @@ class TestPlanSteps:
 
     def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace):
         def max_tokens(words: int, limit: int | None = 8000) -> list[int | None]:
-            settings = workspace.config.generation.model_copy(
+            settings = workspace.config.run_defaults.model_copy(
                 update={"words_per_chapter": words, "max_tokens": limit}
             )
             steps = plan_steps(
@@ -154,7 +154,7 @@ class TestPlanSteps:
             story_prompt="A prompt.",
             planner_model="planner/model",
             writer_model="writer/model",
-            settings=title_workspace.config.generation,
+            settings=title_workspace.config.run_defaults,
         )
         assert [(s.label, s.model_id) for s in steps] == [
             ("Brainstorm", "planner/model"),
@@ -164,6 +164,25 @@ class TestPlanSteps:
             ("Chapter 3", "writer/model"),
             ("Title", "planner/model"),
         ]
+
+    def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path):
+        config = MINIMAL_CONFIG.replace(
+            "    temperature: 0.3\n", "    temperature: 0.3\n    reasoning: high\n"
+        )
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        settings = workspace.config.run_defaults.model_copy(
+            update={"planner_reasoning": "low", "writer_reasoning": "none"}
+        )
+        steps = plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="A prompt.",
+            planner_model="planner/model",
+            writer_model="writer/model",
+            settings=settings,
+        )
+        # the plan's own, from step config; the rest, their role's (the run's)
+        assert [s.settings.reasoning for s in steps] == ["low", "high", "none", "none", "none"]
 
     def test_override_applies_to_all_chapters(self, workspace: Workspace):
         steps = make_steps(workspace, overrides={"plan": "ui/plan", "chapters": "ui/chapters"})
@@ -179,7 +198,7 @@ class TestPlanSteps:
         assert brainstorm.settings.extras == {}
 
     def test_run_reasoning_efforts_by_role(self, workspace: Workspace):
-        settings = workspace.config.generation.model_copy(
+        settings = workspace.config.run_defaults.model_copy(
             update={"planner_reasoning": "high", "writer_reasoning": "none"}
         )
         steps = plan_steps(
@@ -610,7 +629,7 @@ class TestPlanCompletion:
                 genre_name="Gone",  # no longer in genres.yaml
                 genre_guidance={"title": "Make it punchy."},
                 story_prompt="A prompt.",
-                settings=workspace.config.generation,
+                settings=workspace.config.run_defaults,
             ),
             make_steps(workspace),
         )
@@ -812,7 +831,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
         story_prompt="What came next.",
         planner_model="planner/model",
         writer_model="writer/model",
-        settings=workspace.config.generation,
+        settings=workspace.config.run_defaults,
         background="Notes and synopsis.",
         previous_story=previous,
     )
@@ -824,7 +843,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
             genre_name="Noir",
             genre_guidance={},
             story_prompt="What came next.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             background="Notes and synopsis.",
             previous_story=previous,
         ),

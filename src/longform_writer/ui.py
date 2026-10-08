@@ -172,7 +172,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     model_choices = list(config.models)
     genre_names = list(workspace.genres)
     guidance_slots = _guidance_slots(workspace)
-    gen = config.generation
+    gen = config.run_defaults
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
     # review and revise actions check the run's state, then act on it: one at a time, so
@@ -295,7 +295,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         )
                         editor_reasoning = gr.Dropdown(
                             REASONING_CHOICES,
-                            value=DEFAULT_CHOICE,
+                            value=config.editor.reasoning or DEFAULT_CHOICE,
                             label="Editor reasoning",
                             info=REASONING_INFO,
                         )

@@ -33,7 +33,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     assert run is not None
     assert (run.status, run.genre_name, run.writer_model) == ("pending", "Noir", "run/model")
     assert run.genre_guidance == workspace.genres["Noir"].steps
-    assert run.settings == workspace.config.generation
+    assert run.settings == workspace.config.run_defaults
     assert (run.steps_done, run.steps_total) == (0, 5)
 
     records = repo.get_steps("run1")
@@ -351,7 +351,7 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             previous_story=previous,
         ),
         make_steps(workspace),
@@ -370,7 +370,7 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             background="Part one ended in fire.",
         ),
         make_steps(workspace),
@@ -568,7 +568,7 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
             genre_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             mode="interactive",
             editor=editor,
         ),
@@ -756,7 +756,7 @@ class TestPublished:
                     genre_name="Noir",
                     genre_guidance={},
                     story_prompt="A prompt.",
-                    settings=workspace.config.generation,
+                    settings=workspace.config.run_defaults,
                     previous_story=PreviousStory(title, ("One.",)),
                 ),
                 make_steps(workspace),

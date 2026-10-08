@@ -217,7 +217,7 @@ def test_generate_uses_edited_guidance_and_background(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     tabs, run_id, _ = start_run(
         "run/model",  # planner
         "run/model",  # writer
@@ -262,7 +262,9 @@ def select(row: int, col: int) -> gr.SelectData:
 
 def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManager) -> gr.Blocks:
     """An app whose workspace has one run, with a background and the title step's fields."""
-    settings = workspace.config.generation.model_copy(update={"n_chapters": 4, "temperature": 1.1})
+    settings = workspace.config.run_defaults.model_copy(
+        update={"n_chapters": 4, "temperature": 1.1}
+    )
     steps = plan_steps(
         workspace,
         genre_name="Noir",
@@ -301,7 +303,7 @@ def test_separate_planner_and_writer_models(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
@@ -603,7 +605,7 @@ def test_generate_with_interactive_mode_and_editor(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     ids: list[str] = []
     for editor_choice in ("(default)", "ed/model"):
         _tabs, run_id, _ = start_run(
@@ -637,7 +639,7 @@ def test_generate_with_interactive_mode_and_editor(
 
 def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace, jobs: JobManager):
     app = build_app(workspace, repo, jobs)
-    gen = workspace.config.generation
+    gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
@@ -674,7 +676,7 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
     app = build_app(workspace, repo, jobs)
     try:
-        gen = workspace.config.generation
+        gen = workspace.config.run_defaults
         # the plan is written by test/other
         with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
             handler(app, "start_run")(

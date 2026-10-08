@@ -38,14 +38,17 @@ models:
   test/default:
   test/other:
     openrouter_reasoning: {effort: low}
-planner_model: test/default
-writer_model: test/default
+planner:
+  model: test/default
+writer:
+  model: test/default
 generation:
   n_chapters: 3
   min_response_chars: 5
-  content_retries: 3
-  http_retries: 2
-  retry_backoff_seconds: 1
+retries:
+  content: 3
+  http: 2
+  backoff_seconds: 1
 pipeline:
   brainstorm:
   plan:
@@ -103,7 +106,7 @@ def make_steps(
     n_chapters: int | None = None,
     background: str = "",
 ) -> list[PlannedStep]:
-    settings = workspace.config.generation
+    settings = workspace.config.run_defaults
     if n_chapters is not None:
         settings = settings.model_copy(update={"n_chapters": n_chapters})
     return plan_steps(
@@ -135,7 +138,7 @@ def create_run(
             genre_name="Noir",
             genre_guidance=workspace.genres["Noir"].steps,
             story_prompt="A detective who is also the victim.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             mode=mode,
             editor=editor,
         ),
@@ -150,7 +153,7 @@ def make_editor(workspace: Workspace, model_id: str = "ed/model") -> EditorSetti
         model_id=model_id,
         genre_name="Noir",
         story_prompt="A detective who is also the victim.",
-        settings=workspace.config.generation,
+        settings=workspace.config.run_defaults,
     )
 
 
