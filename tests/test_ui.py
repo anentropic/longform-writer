@@ -12,7 +12,8 @@ from pydantic_ai import ModelMessage, ModelResponse, TextPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Finalise, NewRun, PreviousStory, StepEdit
+from longform_writer.db import Repository
+from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory, StepEdit
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import build_history, plan_steps
 from longform_writer.reader import page_html
@@ -34,6 +35,7 @@ from .conftest import (
     CAPPED_CONFIG,
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
+    NOIR,
     TITLE_REPLY,
     FakeLLM,
     Reply,
@@ -49,7 +51,6 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
     from longform_writer.config import Workspace
-    from longform_writer.db import Repository
 
 
 @pytest.fixture
@@ -161,7 +162,7 @@ def textbox(app: gr.Blocks, label: str) -> gr.Textbox:
     return next(b for b in app.blocks.values() if isinstance(b, gr.Textbox) and b.label == label)
 
 
-NOIR_EXAMPLE = "A detective who is also the victim."
+NOIR_PROMPT = "A detective who is also the victim."
 NOIR_BACKGROUND = "The city never forgets."
 # guidance boxes in pipeline order: brainstorm, plan, chapter_first, chapter, chapter_last
 NOIR_GUIDANCE = ["Rain and regret.", "", "", "", "End badly."]
@@ -172,11 +173,42 @@ def test_new_story_form_prefilled_from_first_genre(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
-    assert textbox(app, "Story prompt").value == NOIR_EXAMPLE
+    assert not textbox(app, "Story prompt").value
     assert textbox(app, "Background context").value == NOIR_BACKGROUND
     assert textbox(app, "Brainstorm").value == "Rain and regret."
     assert textbox(app, "Plan").value == ""
     assert textbox(app, "Chapters: last chapter (chapter_last)").value == "End badly."
+
+
+def test_new_story_form_refreshes_genres_on_load(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    repo.save_genre(Genre("Gothic", background="A crumbling abbey.", guidance={"plan": "Dread."}))
+    choices, background, *guidance_and_genres_tab = handler(app, "load_genres")()
+    guidance, (pick, *_genres_form) = guidance_and_genres_tab[:5], guidance_and_genres_tab[5:]
+    # by name: Gothic comes first now
+    assert [name for name, _ in choices.choices] == ["Gothic", "Noir", "Plain"]
+    assert choices.value == "Gothic"
+    assert (background, guidance) == ("A crumbling abbey.", ["", "Dread.", "", "", ""])
+    assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
+
+
+def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
+    empty = Repository(tmp_path / "empty.db")
+    jobs = JobManager(empty, FakeLLM(), max_concurrent=1)
+    try:
+        app = build_app(workspace, empty, jobs)
+        assert textbox(app, "Background context").value == ""
+        gen = workspace.config.generation
+        with pytest.raises(gr.Error, match="Choose a genre"):
+            handler(app, "start_run")(
+                "run/model", "run/model", None, "", "A prompt.", 3, gen.words_per_chapter,
+                gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False,
+                *["(default)"] * 6, *NO_GUIDANCE,
+            )  # fmt: skip
+    finally:
+        jobs.shutdown()
 
 
 def test_changing_genre_swaps_untouched_values_only(
@@ -184,26 +216,129 @@ def test_changing_genre_swaps_untouched_values_only(
 ):
     change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
 
-    # untouched background, example and guidance: swapped for the new genre's (all empty
-    # for Plain)
-    assert change_genre("Plain", NOIR_BACKGROUND, NOIR_EXAMPLE, *NOIR_GUIDANCE) == [
-        "",
-        "",
-        *NO_GUIDANCE,
-    ]
+    # untouched background and guidance: swapped for the new genre's (all empty for Plain)
+    assert change_genre("Plain", NOIR_BACKGROUND, *NOIR_GUIDANCE) == ["", *NO_GUIDANCE]
     # empty fields are filled
-    assert change_genre("Noir", "", "", *NO_GUIDANCE) == [
-        NOIR_BACKGROUND,
-        NOIR_EXAMPLE,
-        *NOIR_GUIDANCE,
-    ]
+    assert change_genre("Noir", "", *NO_GUIDANCE) == [NOIR_BACKGROUND, *NOIR_GUIDANCE]
     # anything the user wrote is left alone
     edited = ["My brainstorm notes.", "", "", "", "End badly."]
-    background, prompt, brainstorm, *_rest, last = change_genre(
-        "Plain", "My own world.", "My own idea.", *edited
-    )
-    assert (background, prompt, brainstorm) == (gr.update(), gr.update(), gr.update())
-    assert last == ""  # untouched yaml guidance still swaps
+    background, brainstorm, *_rest, last = change_genre("Plain", "My own world.", *edited)
+    assert (background, brainstorm) == (gr.update(), gr.update())
+    assert last == ""  # untouched genre guidance still swaps
+
+
+class TestGenresTab:
+    """The Genres tab's form: Edit genre, Name, Background context, the guidance boxes."""
+
+    @staticmethod
+    def form(values: list[Any]) -> dict[str, Any]:
+        """genre_form's values, by name."""
+        editing, name, background, *rest = values
+        guidance, (note, delete, confirm) = rest[:5], rest[5:]
+        return {
+            "editing": editing,
+            "name": name,
+            "background": background,
+            "guidance": guidance,
+            "note": note,
+            "delete": delete.visible,
+            "confirm": confirm.visible,
+        }
+
+    def test_picking_a_genre_shows_it(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        form = self.form(handler(build_app(workspace, repo, jobs), "pick_genre")("Noir"))
+        assert form == {
+            "editing": "Noir",
+            "name": "Noir",
+            "background": NOIR_BACKGROUND,
+            "guidance": NOIR_GUIDANCE,
+            "note": "",
+            "delete": True,
+            "confirm": False,
+        }
+
+    def test_new_genre_clears_the_form(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        pick, *values = handler(build_app(workspace, repo, jobs), "new_genre")()
+        form = self.form(values)
+        assert pick is None
+        assert (form["editing"], form["name"], form["background"]) == (None, "", "")
+        assert form["guidance"] == NO_GUIDANCE
+        assert not form["delete"]
+
+    def test_saving_a_new_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+        save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
+        pick, new_story, *values = save_genre(
+            None, "Noir", "  Gothic ", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
+        )
+        assert repo.get_genre("Gothic") == Genre(
+            "Gothic", background="A crumbling abbey.", guidance={"brainstorm": "Dread."}
+        )
+        assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
+        assert pick.value == "Gothic"
+        assert new_story.value == "Noir"  # the New story form keeps its choice
+        assert self.form(values)["editing"] == "Gothic"  # saving again saves over it
+
+    def test_saving_over_a_genre_can_rename_it(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
+        pick, new_story, *_ = save_genre("Noir", "Noir", "Neo-noir", "", *NOIR_GUIDANCE)
+        assert repo.get_genre("Noir") is None
+        assert repo.get_genre("Neo-noir") == Genre(
+            "Neo-noir", guidance={"brainstorm": "Rain and regret.", "chapter_last": "End badly."}
+        )
+        assert (pick.value, new_story.value) == ("Neo-noir", "Neo-noir")  # it follows the rename
+
+    def test_saving_needs_a_new_name(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
+        with pytest.raises(gr.Error, match="Give the genre a name"):
+            save_genre(None, "Noir", "  ", "", *NO_GUIDANCE)
+        with pytest.raises(gr.Error, match="already a genre called 'Noir'"):
+            save_genre(None, "Noir", "noir", "", *NO_GUIDANCE)
+        with pytest.raises(gr.Error, match="already a genre called 'Plain'"):
+            save_genre("Noir", "Noir", "Plain", "", *NO_GUIDANCE)
+        save_genre("Noir", "Noir", "NOIR", "", *NO_GUIDANCE)  # its own name, in another case
+        assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
+
+    def test_guidance_for_prompts_without_a_box_is_kept(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        repo.save_genre(Genre("Old", guidance={"epilogue": "Tie it up.", "plan": "Be bleak."}))
+        app = build_app(workspace, repo, jobs)
+        form = self.form(handler(app, "pick_genre")("Old"))
+        assert form["guidance"] == ["", "Be bleak.", "", "", ""]
+        assert "guidance for `epilogue`, which no prompt in the pipeline takes now" in form["note"]
+
+        handler(app, "save_genre")("Old", None, "Old", "", *NO_GUIDANCE)
+        assert repo.get_genre("Old") == Genre("Old", guidance={"epilogue": "Tie it up."})
+
+    def test_deleting_a_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+        create_run(repo, workspace)
+        app = build_app(workspace, repo, jobs)
+        delete, confirm = handler(app, "confirm_delete_genre")()
+        assert (delete.visible, confirm.visible) == (False, True)
+
+        pick, new_story, *values = handler(app, "delete_genre")("Noir", "Noir")
+        assert [g.name for g in repo.list_genres()] == ["Plain"]
+        assert ([name for name, _ in pick.choices], pick.value) == (["Plain"], None)
+        assert new_story.value is None
+        assert self.form(values)["editing"] is None
+        # its runs keep what they were written with
+        run = repo.get_run("run1")
+        assert run is not None
+        assert (run.genre_name, run.genre_guidance) == ("Noir", NOIR.guidance)
+
+        # reusing one of them leaves the form's genre as it is
+        with pytest.warns(UserWarning, match="'Noir' is no longer in the Genres tab"):
+            form = unpack_form(handler(app, "select_in_table")(["run1"], select(0, 0)))
+        assert form["genre"] == gr.update()
+        assert form["guidance"] == NOIR_GUIDANCE
 
 
 def test_generate_uses_edited_guidance_and_background(
@@ -216,7 +351,7 @@ def test_generate_uses_edited_guidance_and_background(
         "run/model",  # writer
         "Noir",
         "  Part one ended in fire.\n",
-        NOIR_EXAMPLE,
+        NOIR_PROMPT,
         3,
         gen.words_per_chapter,
         gen.temperature,
@@ -271,7 +406,7 @@ def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManag
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
-            genre_guidance=workspace.genres["Noir"].steps,
+            genre_guidance=NOIR.guidance,
             story_prompt="My own premise.",
             settings=settings,
             background="Part one ended in fire.",
@@ -296,7 +431,7 @@ def test_separate_planner_and_writer_models(
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.generation
     _tabs, run_id, _ = handler(app, "start_run")(
-        "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+        "planner/model", "writer/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
         None, False, *["(default)"] * 6, *NOIR_GUIDANCE,
     )  # fmt: skip
@@ -600,7 +735,7 @@ def test_generate_with_interactive_mode_and_editor(
     ids: list[str] = []
     for editor_choice in ("(default)", "ed/model"):
         _tabs, run_id, _ = start_run(
-            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False,
             *["(default)"] * 6, *NOIR_GUIDANCE,
@@ -632,7 +767,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.generation
     _tabs, run_id, _ = handler(app, "start_run")(
-        "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+        "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
         None, False, "high", "(default)", "none", *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
@@ -654,7 +789,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
 
     with pytest.raises(gr.Error, match="Unknown reasoning effort"):
         handler(app, "start_run")(
-            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
             None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
             *NOIR_GUIDANCE,
@@ -671,7 +806,7 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
         # the plan is written by test/other
         with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
             handler(app, "start_run")(
-                "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+                "run/model", "run/model", "Noir", "", NOIR_PROMPT, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
                 None, False, "high", "(default)", "(default)", *["(default)"] * 3,
                 *NOIR_GUIDANCE,

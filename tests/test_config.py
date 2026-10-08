@@ -1,4 +1,4 @@
-"""Tests for config, prompt and genre loading and cross-validation."""
+"""Tests for config and prompt loading and cross-validation."""
 
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -6,8 +6,9 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import ConfigError, load_workspace
-from longform_writer.genres import Genre, load_genres
+from longform_writer.genres import SHIPPED_GENRES
 from longform_writer.prompts import has_guidance_slot
+from longform_writer.ui import _guidance_slots
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -35,7 +36,20 @@ def test_shipped_workspace_loads():
     ]
     assert workspace.config.planner_model in workspace.config.models
     assert workspace.config.writer_model in workspace.config.models
-    assert "Space Western" in workspace.genres
+
+
+def test_shipped_genres_guide_prompts_with_a_slot():
+    # what an upgraded database gets (see db._add_shipped_genres): the Genres tab has a box
+    # for all their guidance
+    slots = {name for name, _ in _guidance_slots(load_workspace(REPO_ROOT / "config.yaml"))}
+    assert {genre.name for genre in SHIPPED_GENRES} >= {"Space Western", "Erotica"}
+    assert all(set(genre.guidance) <= slots for genre in SHIPPED_GENRES)
+
+
+def test_genres_file_is_refused(tmp_path: Path):
+    config = "genres_file: genres.yaml\n" + MINIMAL_CONFIG
+    with pytest.raises(ConfigError, match="genres are kept in the database now"):
+        load_workspace(write_workspace(tmp_path, config=config))
 
 
 def test_shipped_models_take_their_own_reasoning():
@@ -167,19 +181,6 @@ def test_unknown_step_key_is_rejected(tmp_path: Path):
         load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_guidance_for_unknown_prompt_is_reported(tmp_path: Path):
-    genres = "Noir:\n  steps:\n    epilogue: Something.\n"
-    with pytest.raises(ConfigError, match="guidance for 'epilogue'"):
-        load_workspace(write_workspace(tmp_path, genres=genres))
-
-
-def test_guidance_for_prompt_without_slot_is_reported(tmp_path: Path):
-    prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan."}
-    genres = "Noir:\n  steps:\n    plan: Be bleak.\n"
-    with pytest.raises(ConfigError, match=r"no \{genre_guidance\} slot"):
-        load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
-
-
 def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path):
     config = MINIMAL_CONFIG + "  titles:\n    prompt: title_maker\n    label: Titles\n"
     prompts = {**MINIMAL_PROMPTS, "title_maker": "Title each chapter."}
@@ -187,49 +188,6 @@ def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path):
     titles = workspace.config.steps[-1]
     assert titles.prompt_names == ("title_maker",)
     assert titles.label == "Titles"
-
-
-class TestLoadGenres:
-    def test_keeps_order_and_drops_blank_guidance(self, tmp_path: Path):
-        path = tmp_path / "genres.yaml"
-        path.write_text(
-            "Zeta:\n  example: A prompt.\n  steps:\n    brainstorm: z\n    plan: '  '\n"
-            "Alpha:\n"
-            "Mid:\n  steps:\n"
-        )
-        genres = load_genres(path)
-        assert list(genres) == ["Zeta", "Alpha", "Mid"]
-        assert genres["Zeta"] == Genre(example="A prompt.", steps={"brainstorm": "z"})
-        assert genres["Alpha"] == Genre()
-        assert genres["Mid"] == Genre()
-
-    def test_blank_example_and_background_are_none(self, tmp_path: Path):
-        path = tmp_path / "genres.yaml"
-        path.write_text("Noir:\n  example: '  '\n  background:\n")
-        assert load_genres(path)["Noir"] == Genre()
-
-    def test_background(self, tmp_path: Path):
-        path = tmp_path / "genres.yaml"
-        path.write_text("Noir:\n  background: |\n    The city never forgets.\n")
-        assert load_genres(path)["Noir"].background == "The city never forgets."
-
-    @pytest.mark.parametrize(
-        "content",
-        [
-            "Noir:\n  steps:\n    brainstorm: [a, b]\n",
-            "Noir:\n  brainstorm: Old flat format.\n",  # guidance must be under steps
-        ],
-    )
-    def test_rejects_invalid_genres(self, tmp_path: Path, content: str):
-        path = tmp_path / "genres.yaml"
-        path.write_text(content)
-        with pytest.raises(ValueError, match="Invalid genres file"):
-            load_genres(path)
-
-    def test_shipped_genres_all_have_examples(self):
-        genres = load_genres(REPO_ROOT / "genres.yaml")
-        assert genres
-        assert all(genre.example for genre in genres.values())
 
 
 class TestTitleStep:
@@ -260,13 +218,6 @@ class TestTitleStep:
 )
 def test_has_guidance_slot(template: str, expected: bool):
     assert has_guidance_slot(template) is expected
-
-
-def test_escaped_guidance_slot_is_not_a_slot(tmp_path: Path):
-    prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan. Literal: {{genre_guidance}}"}
-    genres = "Noir:\n  steps:\n    plan: Be bleak.\n"
-    with pytest.raises(ConfigError, match=r"no \{genre_guidance\} slot"):
-        load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
 
 
 class TestEditorAndRevise:
@@ -304,12 +255,6 @@ class TestEditorAndRevise:
         prompts = {**MINIMAL_PROMPTS, name: template}
         with pytest.raises(ConfigError, match=rf"prompt '{name}': unknown placeholder \{{{bad}\}}"):
             load_workspace(write_workspace(tmp_path, prompts=prompts))
-
-    def test_genres_can_guide_the_editor(self, tmp_path: Path):
-        prompts = {**MINIMAL_PROMPTS, "editor": "Edit it.\n\n{genre_guidance}"}
-        genres = "Noir:\n  steps:\n    editor: Keep the slang.\n"
-        workspace = load_workspace(write_workspace(tmp_path, prompts=prompts, genres=genres))
-        assert workspace.genres["Noir"].steps == {"editor": "Keep the slang."}
 
 
 def test_revise_story_prompt_is_required_and_checked(tmp_path: Path):

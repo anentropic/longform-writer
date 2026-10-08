@@ -162,10 +162,10 @@ def plan_steps(
 
     Model priority per step: run override (keyed by step name) > step config > the run's
     default: `writer_model` for chapters, `planner_model` for every other step.
-    Genre guidance (prompt name -> text) defaults to the genre's `steps` in genres.yaml.
+    Genre guidance maps prompt names to text for their {genre_guidance} slot.
     """
     config = workspace.config
-    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
+    guidance = genre_guidance or {}
     overrides = model_overrides or {}
     common = _common_values(genre_name, story_prompt, settings, background, previous_story)
 
@@ -372,7 +372,7 @@ def render_run_prompt(
     background: str = "",
 ) -> str:
     """Render a prompt that isn't a pipeline step (e.g. instructions) with a run's values."""
-    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
+    guidance = genre_guidance or {}
     return render_prompt(
         workspace.prompts[prompt_name],
         **_common_values(genre_name, story_prompt, settings, background),

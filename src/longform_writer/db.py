@@ -13,6 +13,7 @@ from longform_writer.domain import (
     EditorSettings,
     EditStatus,
     Finalise,
+    Genre,
     NewRun,
     PlannedStep,
     PreviousStory,
@@ -32,14 +33,15 @@ from longform_writer.domain import (
     Usage,
     VersionSource,
 )
+from longform_writer.genres import SHIPPED_GENRES
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Mapping, Sequence
+    from collections.abc import Callable, Generator, Mapping, Sequence
     from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 15
+SCHEMA_VERSION = 16
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -141,15 +143,30 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     PRIMARY KEY (run_id, round, number),
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS genres (
+    name TEXT PRIMARY KEY COLLATE NOCASE,
+    background TEXT NOT NULL DEFAULT '',
+    guidance_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
 
-# Schema version -> statements upgrading the previous version to it. `_SCHEMA` always
+
+def _add_shipped_genres(conn: sqlite3.Connection) -> None:
+    """Add the genres genres.yaml held (migration 16): an older database was using them."""
+    for genre in SHIPPED_GENRES:
+        _insert_genre(conn, genre)
+
+
+# Schema version -> statements upgrading the previous version to it (or a function, for a
+# data change SQL can't express). `_SCHEMA` always
 # describes the latest version: when adding a migration, update it to match (the
 # tests check a migrated database ends up identical to a fresh one). A new table must be
 # created by its migration too (IF NOT EXISTS), since `_SCHEMA` only runs after all of
 # them: later migrations may alter or read it.
-_MIGRATIONS = {
+_MIGRATIONS: dict[int, list[str | Callable[[sqlite3.Connection], None]]] = {
     2: ["ALTER TABLE steps ADD COLUMN notes TEXT NOT NULL DEFAULT '[]'"],
     3: ["ALTER TABLE runs ADD COLUMN title TEXT", "ALTER TABLE runs ADD COLUMN teaser TEXT"],
     4: [
@@ -269,6 +286,17 @@ _MIGRATIONS = {
     14: ["ALTER TABLE revision_edits ADD COLUMN comment TEXT"],
     # a written step's latest version when it was put back in review, for Cancel
     15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
+    # genres moved from genres.yaml into the database, bringing the ones it held
+    16: [
+        """CREATE TABLE IF NOT EXISTS genres (
+            name TEXT PRIMARY KEY COLLATE NOCASE,
+            background TEXT NOT NULL DEFAULT '',
+            guidance_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+        _add_shipped_genres,
+    ],
 }
 
 _RUN_SELECT = """
@@ -365,7 +393,10 @@ class Repository:
                 if not is_new:
                     for target in range(version + 1, SCHEMA_VERSION + 1):
                         for statement in _MIGRATIONS.get(target, []):
-                            conn.execute(statement)
+                            if isinstance(statement, str):
+                                conn.execute(statement)
+                            else:
+                                statement(conn)
                 for statement in _SCHEMA.split(";"):
                     if statement.strip():
                         conn.execute(statement)
@@ -997,6 +1028,51 @@ class Repository:
         with self._connect() as conn:
             conn.execute("DELETE FROM runs WHERE id = ?", (run_id,))
 
+    def list_genres(self) -> list[Genre]:
+        """The genre catalogue, by name."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM genres ORDER BY name").fetchall()
+        return [_genre_from_row(row) for row in rows]
+
+    def get_genre(self, name: str) -> Genre | None:
+        """The genre called `name` (in any case)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM genres WHERE name = ?", (name,)).fetchone()
+        return _genre_from_row(row) if row else None
+
+    def save_genre(self, genre: Genre, *, replacing: str | None = None) -> None:
+        """
+        Add `genre`, or save it over the one called `replacing` (renaming it, if it's new).
+
+        Raises ValueError if another genre has its name (in any case), or `replacing` is gone.
+        """
+        if not genre.name.strip():
+            raise ValueError("A genre needs a name")
+        with self._connect() as conn:
+            clash = conn.execute("SELECT name FROM genres WHERE name = ?", (genre.name,)).fetchone()
+            if clash and (replacing is None or clash["name"].casefold() != replacing.casefold()):
+                raise ValueError(f"There's already a genre called {clash['name']!r}")
+            if replacing is None:
+                _insert_genre(conn, genre)
+                return
+            updated = conn.execute(
+                """UPDATE genres SET name = ?, background = ?, guidance_json = ?, updated_at = ?
+                WHERE name = ?""",
+                (
+                    genre.name,
+                    genre.background,
+                    json.dumps(genre.guidance),
+                    _ts(_now()),
+                    replacing,
+                ),
+            ).rowcount
+            if not updated:
+                raise ValueError(f"Genre {replacing!r} no longer exists")
+
+    def delete_genre(self, name: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM genres WHERE name = ?", (name,))
+
     def mark_stale_running_as_interrupted(self) -> int:
         """Mark runs left active by a previous process as interrupted; call once at startup."""
         now = _ts(_now())
@@ -1156,6 +1232,23 @@ def _save_finalise(conn: sqlite3.Connection, run_id: str, finalise: Finalise) ->
         """UPDATE runs SET title = ?, teaser = ?, synopsis = ?, author_notes = ?
         WHERE id = ?""",
         (finalise.title, finalise.teaser, finalise.synopsis, finalise.author_notes, run_id),
+    )
+
+
+def _insert_genre(conn: sqlite3.Connection, genre: Genre) -> None:
+    now = _ts(_now())
+    conn.execute(
+        """INSERT INTO genres (name, background, guidance_json, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?)""",
+        (genre.name, genre.background, json.dumps(genre.guidance), now, now),
+    )
+
+
+def _genre_from_row(row: sqlite3.Row) -> Genre:
+    return Genre(
+        name=row["name"],
+        background=row["background"],
+        guidance=cast("dict[str, str]", json.loads(row["guidance_json"])),
     )
 
 
