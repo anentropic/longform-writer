@@ -1163,10 +1163,10 @@ def _set_step_model(
         (model_id, json.dumps(asdict(settings)), run_id, step_index),
     )
     # a revision is written on its feedback version's model (with the step's settings): one
-    # that failed is retried on the new one
+    # that failed is retried on the new one. A pending editor pass keeps the chapter's editor
     conn.execute(
         """UPDATE step_versions SET model_id = ?
-        WHERE run_id = ? AND step_index = ? AND output IS NULL
+        WHERE run_id = ? AND step_index = ? AND output IS NULL AND source = 'feedback'
             AND version = (SELECT MAX(version) FROM step_versions
                 WHERE run_id = ? AND step_index = ?)""",
         (model_id, run_id, step_index, run_id, step_index),

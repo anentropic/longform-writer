@@ -18,7 +18,7 @@ from longform_writer.domain import (
     Usage,
 )
 
-from .conftest import create_run, finish_run, make_steps
+from .conftest import create_run, finish_run, make_editor, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -819,3 +819,20 @@ class TestPublished:
                 "SELECT text_at FROM step_versions WHERE run_id = 'copy' AND source = 'feedback'"
             ).fetchone()
         assert pending == (None,)
+
+
+def test_step_settings_leave_a_pending_editor_pass_on_its_editor(
+    repo: Repository, workspace: Workspace
+):
+    create_run(repo, workspace, mode="interactive")
+    repo.add_version("run1", 3, source="writer", model_id="m", output="Draft.")
+    repo.set_step_status("run1", 3, "review")
+    editor = make_editor(workspace)
+    repo.request_edits("run1", 3, editor, accepting=False)
+    step = repo.get_steps("run1")[2].step
+    repo.set_step_settings("run1", [(3, "new/model", step.settings)])
+
+    record = repo.get_steps("run1")[2]
+    assert record.step.model_id == "new/model"
+    pending = record.pending_edits
+    assert pending is not None and pending.model_id == "ed/model"
