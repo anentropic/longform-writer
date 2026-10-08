@@ -146,6 +146,8 @@ class EditorConfig(_Strict):
     """Default editor model for new runs; unset means the run's writer model."""
     reasoning: ReasoningEffort | None = None
     """Default editor reasoning for new runs; None: the model's own (`models`)."""
+    max_tokens: int | None = Field(default=None, gt=0)
+    """Default per editor reply, reasoning included; None: no limit but the model's own."""
     context_steps: list[str] = []
     """Pipeline steps (before the chapters) whose outputs the editor sees, e.g. the plan."""
     recent_chapters: int = Field(default=2, ge=0)

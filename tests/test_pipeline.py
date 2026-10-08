@@ -36,6 +36,7 @@ from longform_writer.pipeline import (
     generate_run,
     parse_finalise,
     plan_completion,
+    plan_editor,
     plan_steps,
     promote,
     revise_prompt,
@@ -1276,3 +1277,21 @@ async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, t
     assert (len(title.versions), title.attempts, title.rewrite) == (2, 2, False)
     assert after == epilogue  # untouched, not rerun
     assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 2
+
+
+def test_the_editors_max_tokens_is_its_own(workspace: Workspace):
+    settings = workspace.config.run_defaults.model_copy(update={"max_tokens": 5000})
+
+    def editor_max_tokens(max_tokens: int | None) -> int | None:
+        editor = plan_editor(
+            workspace,
+            model_id="ed/model",
+            genre_name="Noir",
+            story_prompt="A detective who is also the victim.",
+            settings=settings,
+            max_tokens=max_tokens,
+        )
+        return editor.settings.max_tokens
+
+    assert editor_max_tokens(None) is None  # not the story's 5000
+    assert editor_max_tokens(3000) == 3000

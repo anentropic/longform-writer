@@ -235,6 +235,7 @@ def test_generate_uses_edited_guidance_and_background(
         None,  # not a sequel
         False,
         *["(default)"] * 3,  # reasoning: planner, writer, editor
+        0,  # editor max tokens: an empty box
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -307,7 +308,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, *["(default)"] * 6, *NOIR_GUIDANCE,
+        None, False, *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -339,9 +340,10 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
     _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *rest = rest
-    planner_reasoning, writer_reasoning, editor_reasoning, *per_step = rest
+    planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
+        "editor_max_tokens": editor_max_tokens,
         "mode": mode,
         "use_editor": use_editor,
         "editor_model": editor_model,
@@ -612,7 +614,7 @@ def test_generate_with_interactive_mode_and_editor(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False,
-            *["(default)"] * 6, *NOIR_GUIDANCE,
+            *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
         ids.append(run_id)
@@ -643,7 +645,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
-        None, False, "high", "(default)", "none", *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -651,6 +653,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     assert run is not None and run.editor is not None
     assert (run.settings.planner_reasoning, run.settings.writer_reasoning) == ("high", None)
     assert run.editor.settings.reasoning == "none"
+    assert run.editor.settings.max_tokens == 3000  # its own, not the story's
     assert {(r.step.kind, r.step.settings.reasoning) for r in repo.get_steps(run_id)} == {
         ("prompt", "high"),
         ("chapter", None),
@@ -660,12 +663,13 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     # reusing the run brings them back
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
     assert form["reasoning"] == ("high", "(default)", "none")
+    assert form["editor_max_tokens"] == 3000
 
     with pytest.raises(gr.Error, match="Unknown reasoning effort"):
         handler(app, "start_run")(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-            None, False, "extreme", "(default)", "(default)", *["(default)"] * 3,
+            None, False, "extreme", "(default)", "(default)", None, *["(default)"] * 3,
             *NOIR_GUIDANCE,
         )  # fmt: skip
 
@@ -682,7 +686,7 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
             handler(app, "start_run")(
                 "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-                None, False, "high", "(default)", "(default)", *["(default)"] * 3,
+                None, False, "high", "(default)", "(default)", None, *["(default)"] * 3,
                 *NOIR_GUIDANCE,
             )  # fmt: skip
         assert repo.list_runs() == []
@@ -743,7 +747,7 @@ def editor_view(values: list[Any]) -> dict[str, Any]:
 
 
 # Step settings' model and settings, empty: each step keeps its own
-KEEP = (None,) * 8  # with the editor's model and reasoning
+KEEP = (None,) * 9  # with the editor's model, reasoning and max tokens
 
 
 class TestReview:
@@ -1064,15 +1068,27 @@ class TestReview:
         for target, shown in ((None, False), (REVIEWING, False), (ALL_AHEAD, True)):
             _note, row, *boxes = choose("run1", target)
             assert row.visible is shown
-            assert boxes == ([{"__type__": "update"}] * 2 if shown else [None, None])
+            assert boxes == ([{"__type__": "update"}] * 3 if shown else [None] * 3)
 
-        *_, note = save("run1", ALL_AHEAD, *KEEP[:6], "other/ed", "high")
+        *_, note = save("run1", ALL_AHEAD, *KEEP[:6], "other/ed", "high", 4000)
         run = repo.get_run("run1")
         assert run is not None and run.editor is not None
-        assert (run.editor.model_id, run.editor.settings.reasoning) == ("other/ed", "high")
+        assert (
+            run.editor.model_id,
+            run.editor.settings.reasoning,
+            run.editor.settings.max_tokens,
+        ) == ("other/ed", "high", 4000)
         chapters = [r for r in repo.get_steps("run1") if r.step.kind == "chapter"]
         assert {(r.editor.model_id if r.editor else None) for r in chapters} == {"other/ed"}
-        assert "editor other/ed (reasoning high)" in note
+        assert "editor other/ed (reasoning high, max_tokens 4000)" in note
+        assert run.settings.max_tokens is None  # the story's own is apart
+
+        # max tokens alone: 0 is no limit, kept by the other boxes left empty
+        *_, note = save("run1", ALL_AHEAD, *KEEP[:8], 0)
+        run = repo.get_run("run1")
+        assert run is not None and run.editor is not None
+        assert (run.editor.model_id, run.editor.settings.max_tokens) == ("other/ed", None)
+        assert "editor other/ed (reasoning high, max_tokens unlimited)" in note
         # the writers' models and settings are as they were
         assert {r.step.model_id for r in chapters} == {"run/model"}
 
