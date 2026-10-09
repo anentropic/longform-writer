@@ -554,7 +554,7 @@ def complete_button(app: gr.Blocks, run_id: str = "run1") -> gr.Button:
     return handler(app, "force_render")(run_id)[5]
 
 
-class TestComplete:
+class TestContinue:
     def test_hidden_for_active_and_finished_runs(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -572,9 +572,9 @@ class TestComplete:
         repo.set_status("run1", "cancelled")
         app = build_app(workspace, repo, jobs)
         button = complete_button(app)
-        assert (button.visible, button.value) == (True, "Complete")
+        assert (button.visible, button.value) == (True, "Continue")
 
-        handler(app, "complete_run")("run1")
+        handler(app, "continue_run")("run1")
         jobs.wait("run1", timeout=10)
         run = repo.get_run("run1")
         assert run is not None and (run.status, run.steps_done) == ("completed", 5)
@@ -588,9 +588,9 @@ class TestComplete:
         try:
             app = build_app(title_workspace, repo, jobs)
             button = complete_button(app)
-            assert (button.visible, button.value) == (True, "Complete (+ Title)")
+            assert (button.visible, button.value) == (True, "Continue (+ Title)")
 
-            handler(app, "complete_run")("run1")
+            handler(app, "continue_run")("run1")
             jobs.wait("run1", timeout=10)
         finally:
             jobs.shutdown()
@@ -607,7 +607,7 @@ class TestComplete:
         create_run(repo, title_workspace)
         finish_run(repo)
         button = complete_button(build_app(title_workspace, repo, jobs))
-        assert (button.visible, button.value) == (True, "Complete (redo Title)")
+        assert (button.visible, button.value) == (True, "Continue (redo Title)")
 
 
 class TestResolveTheme:
@@ -745,13 +745,13 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
 def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     """The review panel's parts of a forced render."""
     values = handler(app, "force_render")(run_id)
-    header, complete, *_rest = values[4:]
+    header, continue_btn, *_rest = values[4:]
     panel, review_header, chat, send, accept, accept_finish, cancel, regenerate = values[9:17]
     settings_panel, settings_steps, settings_btn = values[17:20]
     rework_step, review_again, fork, revisions = values[20:24]
     return {
         "header": header,
-        "complete": complete,
+        "continue": continue_btn,
         "panel": panel,
         "review_header": review_header,
         "chat": chat,
@@ -793,7 +793,7 @@ class TestReview:
         assert view["panel"].visible
         assert "💬 Waiting for your review: *Brainstorm*" in view["header"]
         assert view["header"].count("<small>interactive · ") == 1
-        assert not view["complete"].visible  # accepting continues the run, not Complete
+        assert not view["continue"].visible  # Accept carries the run on, not Continue
         assert view["review_header"].startswith("### Reviewing *Brainstorm*")
         assert [m["role"] for m in view["chat"]] == ["assistant"]
         assert all(button.interactive for button in view["buttons"])
@@ -1207,12 +1207,12 @@ class TestReview:
         assert (brainstorm.status, brainstorm.output, brainstorm.rewrite) == ("pending", None, True)
         assert len(brainstorm.versions) == 2  # its drafts, kept
         view = review_view(app)
-        assert not view["panel"].visible and view["complete"].visible
+        assert not view["panel"].visible and view["continue"].visible
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "cancel_review")("run1")
 
-        # Complete writes it afresh, not from the draft or its feedback
-        handler(app, "complete_run")("run1")
+        # Continue writes it afresh, not from the draft or its feedback
+        handler(app, "continue_run")("run1")
         jobs.wait("run1", timeout=10)
         brainstorm = repo.get_steps("run1")[0]
         assert brainstorm.status == "review"
@@ -1300,7 +1300,7 @@ class TestReview:
             {"role": "assistant", "content": "*Writing…*"},
         ]
         assert not any(button.interactive for button in view["buttons"])
-        assert view["complete"].visible  # which writes it
+        assert view["continue"].visible  # which writes it
 
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -1850,20 +1850,20 @@ class TestRevise:
             app = build_app(workspace, repo, jobs)
             view = revise_tab(handler(app, "force_render")("run1"))
             assert view["send"].interactive
-            assert "**Complete** carries on once you've decided" in view["note"]
+            assert "**Continue** carries on once you've decided" in view["note"]
 
             handler(app, "send_revision")("run1", "rev/model", "Change course.", [2])
             jobs.wait("run1", timeout=10)
             values = handler(app, "force_render")("run1")
-            assert not values[5].interactive  # Complete, while the edits await a decision
+            assert not values[5].interactive  # Continue, while the edits await a decision
             calls = len(llm.calls)
             with pytest.warns(UserWarning, match="Decide on the Revise tab's proposed edits"):
-                handler(app, "complete_run")("run1")  # refused: nothing written
+                handler(app, "continue_run")("run1")  # refused: nothing written
             assert len(llm.calls) == calls and not jobs.is_active("run1")
 
             handler(app, "apply_ticked")("run1", "run1:1", [1])
             assert handler(app, "force_render")("run1")[5].interactive
-            handler(app, "complete_run")("run1")
+            handler(app, "continue_run")("run1")
             jobs.wait("run1", timeout=10)
             run = repo.get_run("run1")
             assert run is not None and run.status == "completed"
@@ -2135,7 +2135,7 @@ class TestEdit:
             repo.set_status("run1", "failed")
             app = build_app(workspace, repo, jobs)
             loaded = loaded_edit(handler(app, "load_edit")("run1", 1))["loaded"]
-            # hold the save after its check, while Complete is clicked
+            # hold the save after its check, while Continue is clicked
             checked, release = threading.Event(), threading.Event()
             edit_step = repo.edit_step
 
@@ -2151,13 +2151,13 @@ class TestEdit:
             )
             save.start()
             assert checked.wait(timeout=10)
-            complete = threading.Thread(target=handler(app, "complete_run"), args=("run1",))
-            complete.start()
-            complete.join(timeout=0.2)  # without the lock, the run would start here
-            assert complete.is_alive()
+            continuing = threading.Thread(target=handler(app, "continue_run"), args=("run1",))
+            continuing.start()
+            continuing.join(timeout=0.2)  # without the lock, the run would start here
+            assert continuing.is_alive()
             release.set()
             save.join(timeout=10)
-            complete.join(timeout=10)
+            continuing.join(timeout=10)
             jobs.wait("run1", timeout=10)
 
             # the plan was written after the edit, replaying it

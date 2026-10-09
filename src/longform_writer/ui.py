@@ -377,8 +377,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         # writing the story: carrying on, reviewing a step, and its settings
                         with gr.Tab("Write"):
                             with gr.Row():
-                                complete_btn = gr.Button(
-                                    "Complete", variant="primary", visible=False
+                                continue_btn = gr.Button(
+                                    "Continue", variant="primary", visible=False
                                 )
                                 stop_btn = gr.Button("Stop", variant="stop", visible=False)
                             with gr.Column(visible=False) as review_panel:
@@ -927,7 +927,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Column(visible=True),
                 _run_header(run, steps),
                 gr.Button(
-                    _complete_label(steps, start, added),
+                    _continue_label(steps, start, added),
                     visible=not active and not waiting and (unfinished or bool(added)),
                     interactive=not round_open,
                 ),
@@ -975,7 +975,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             table_run_ids,
             detail,
             run_header,
-            complete_btn,
+            continue_btn,
             stop_btn,
             delete_btn,
             confirm_delete_btn,
@@ -1241,8 +1241,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         )
         app.load(force_render, inputs=render_inputs, outputs=view_outputs)
 
-        def complete_run(run_id: str | None) -> None:
-            """Finish the run's pending steps, after adding any the pipeline now has."""
+        def continue_run(run_id: str | None) -> None:
+            """Carry on with the run's pending steps, after adding any the pipeline now has."""
             # locked, so a Save in the Edit tab lands either before the run starts or not at all
             with review_lock:
                 run = repo.get_run(run_id) if run_id else None
@@ -1444,7 +1444,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 run, record = step_in_review(run_id)
                 repo.cancel_review(run.id, record.step.index)
             gr.Info(
-                f"Stopped reviewing {record.step.label}: Complete carries on, writing it afresh"
+                f"Stopped reviewing {record.step.label}: Continue carries on, writing it afresh"
                 if record.output is None
                 else f"Stopped reviewing {record.step.label}: it keeps the text it had"
             )
@@ -2010,7 +2010,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """The reader's page read afresh, e.g. with stories published since it was shown."""
             return page_html(repo, location_of(page))
 
-        complete_btn.click(complete_run, inputs=selected_run).then(
+        continue_btn.click(continue_run, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         stop_btn.click(stop, inputs=selected_run).then(
@@ -2261,7 +2261,7 @@ def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: boo
     ]
     if run.status != "completed":
         carry_on = (
-            "Review resumes" if run.status == "awaiting_review" else "**Complete** carries on"
+            "Review resumes" if run.status == "awaiting_review" else "**Continue** carries on"
         )
         lines.append(
             "The story isn't finished: edits to its plan shape the chapters still to come. "
@@ -2951,15 +2951,15 @@ def _versions_summary(record: StepRecord) -> str:
     return " → ".join(parts)
 
 
-def _complete_label(steps: list[StepRecord], start: int, added: list[PlannedStep]) -> str:
-    """'Complete', naming any steps it adds, e.g. 'Complete (+ Finalise)'."""
+def _continue_label(steps: list[StepRecord], start: int, added: list[PlannedStep]) -> str:
+    """'Continue', naming any steps it adds, e.g. 'Continue (+ Finalise)'."""
     replaced = {r.step.name for r in steps if r.step.index >= start}
     labels = dict.fromkeys(
         ("redo " if step.name in replaced else "+ ")
         + ("Chapters" if step.kind == "chapter" else step.label)
         for step in added
     )
-    return f"Complete ({', '.join(labels)})" if labels else "Complete"
+    return f"Continue ({', '.join(labels)})" if labels else "Continue"
 
 
 def _has_sequel_background(run: RunRecord) -> bool:
