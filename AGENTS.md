@@ -31,6 +31,10 @@ Private Python application (not a published library). Docs live in README.md onl
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
+- A story's title (`export.story_title`) is the user's own (`runs.custom_title`, set any time:
+  `repo.set_custom_title`), else Finalise's (`runs.title`), else a stand-in from the prompt.
+  Finalise never writes `custom_title`; a copy, fork or sequel gets the original's title
+  with a mark (`export.marked_title`: `COPY_MARK`, `FORK_MARK`, `SEQUEL_MARK`) as its own
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive
@@ -95,8 +99,9 @@ Private Python application (not a published library). Docs live in README.md onl
   versions), or refuses if `text_as_of` finds any step's text from then lost. `applied_at` is set only
   when a round applied something.
   `apply_round`/`restore_steps` first save a step's output as a version if it has none, so
-  pre-version text is never lost. `apply_to_copy` copies the run (`repo.copy_run`, every table
-  in `db._RUN_TABLES`: add a new per-run table there) and applies the ticked edits to the copy
+  pre-version text is never lost. `revise.copy_story` copies the run (`repo.copy_run`, every table
+  in `db._RUN_TABLES`: add a new per-run table there) and marks its title (Copy);
+  `apply_to_copy` applies the ticked edits to such a copy
 - The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes
   that key when a different round awaits a decision, so the timer doesn't reset the ticks
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`
