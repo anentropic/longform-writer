@@ -57,6 +57,7 @@ from longform_writer.revise import (
     REVISABLE_STATUSES,
     apply_decisions,
     apply_to_copy,
+    copy_story,
     default_targets,
     edit_fit,
     editor_pass,
@@ -367,6 +368,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             label="Published",
                             info=f"In the Library tab (marked {PUBLISHED_MARK} in the list)",
                         )
+                        copy_story_btn = gr.Button("Copy")
                         delete_btn = gr.Button("Delete", visible=False)
                         confirm_delete_btn = gr.Button(
                             "Confirm delete", variant="stop", visible=False
@@ -1635,6 +1637,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.review_step(run.id, record.step.index)
             gr.Info(f"{record.step.label} is in review: accept it to carry on")
 
+        def copy_whole_story(run_id: str | None) -> str:
+            """Copy the story as it is, as a new one to take its own way; selects the copy."""
+            with review_lock:
+                run = paused_run(run_id, "Copying")
+                copy_id = uuid.uuid4().hex
+                copy_story(repo, run.id, copy_id)
+            gr.Info(f"Copied {story_title(run)}: the original is unchanged")
+            return copy_id
+
         def fork(run_id: str | None, index: int | None) -> str:
             """Copy the run to continue interactively from the chosen step; selects the copy."""
             if index is None:
@@ -2138,6 +2149,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             lambda: None, outputs=selected_run
         ).then(force_render, inputs=render_inputs, outputs=view_outputs)
         selected_run.change(load_title, inputs=selected_run, outputs=title_box)
+        copy_story_btn.click(copy_whole_story, inputs=selected_run, outputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
         save_title_btn.click(
             save_title, inputs=[selected_run, title_box], outputs=title_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
