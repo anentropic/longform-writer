@@ -17,8 +17,11 @@ from pydantic import ValidationError
 from longform_writer.config import REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
 from longform_writer.export import (
+    FORK_MARK,
+    SEQUEL_MARK,
     delete_exports,
     edits_markdown,
+    marked_title,
     models_used,
     planning_markdown,
     planning_overview_markdown,
@@ -54,6 +57,7 @@ from longform_writer.revise import (
     REVISABLE_STATUSES,
     apply_decisions,
     apply_to_copy,
+    copy_story,
     default_targets,
     edit_fit,
     editor_pass,
@@ -342,6 +346,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 with gr.Column(visible=False) as detail:
                     run_header = gr.Markdown()
+                    # the user's own title, loaded on choosing a run (not by `render`, which
+                    # would replace what's being typed)
+                    with gr.Row(equal_height=True):
+                        title_box = gr.Textbox(
+                            label="Title",
+                            placeholder="Finalise's title",
+                            info="Your own title for the story, which Finalise's doesn't "
+                            "replace. Empty: the one Finalise gives it",
+                            max_lines=1,
+                            scale=4,
+                        )
+                        save_title_btn = gr.Button("Save title", scale=1)
                     # the whole story: its downloads, the Library, and deleting it
                     with gr.Row(equal_height=True):
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
@@ -352,6 +368,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             label="Published",
                             info=f"In the Library tab (marked {PUBLISHED_MARK} in the list)",
                         )
+                        copy_story_btn = gr.Button("Copy")
                         delete_btn = gr.Button("Delete", visible=False)
                         confirm_delete_btn = gr.Button(
                             "Confirm delete", variant="stop", visible=False
@@ -834,6 +851,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     mode=run_mode or "one-shot",
                     editor=editor,
                     previous_story=previous_story,
+                    custom_title=marked_title(
+                        previous_story.title if previous_story else None, SEQUEL_MARK
+                    ),
                 ),
                 steps,
             )
@@ -1617,6 +1637,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.review_step(run.id, record.step.index)
             gr.Info(f"{record.step.label} is in review: accept it to carry on")
 
+        def copy_whole_story(run_id: str | None) -> str:
+            """Copy the story as it is, as a new one to take its own way; selects the copy."""
+            with review_lock:
+                run = paused_run(run_id, "Copying")
+                copy_id = uuid.uuid4().hex
+                copy_story(repo, run.id, copy_id)
+            gr.Info(f"Copied {story_title(run)}: the original is unchanged")
+            return copy_id
+
         def fork(run_id: str | None, index: int | None) -> str:
             """Copy the run to continue interactively from the chosen step; selects the copy."""
             if index is None:
@@ -1628,6 +1657,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     raise gr.Error("Fork from a step that's been written")
                 fork_id = uuid.uuid4().hex
                 repo.fork_run(run.id, fork_id, record.step.index)
+                # from the original's title, as a Finalise to be written again clears the fork's
+                if title := marked_title(run.custom_title or run.title, FORK_MARK):
+                    repo.set_custom_title(fork_id, title)
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
@@ -1941,6 +1973,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     repo.delete_run(run_id)
                     delete_exports(run_id, config.exports_dir)
 
+        def load_title(run_id: str | None) -> str:
+            """The run's own title, for the Title box."""
+            run = repo.get_run(run_id) if run_id else None
+            return (run.custom_title or "") if run else ""
+
+        def save_title(run_id: str | None, value: str | None) -> str:
+            """Give the story its own title, or none (Finalise's); tidies the box."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None:
+                raise gr.Error("That run no longer exists")
+            title = " ".join((value or "").split())
+            repo.set_custom_title(run.id, title or None)
+            gr.Info(f"Titled {title}" if title else "Title cleared: it goes by Finalise's")
+            return title
+
         def set_published(run_id: str | None, value: bool) -> None:
             """Put the story in the Library, or take it out."""
             run = repo.get_run(run_id) if run_id else None
@@ -2101,6 +2148,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
         ).then(force_render, inputs=render_inputs, outputs=view_outputs)
+        selected_run.change(load_title, inputs=selected_run, outputs=title_box)
+        copy_story_btn.click(copy_whole_story, inputs=selected_run, outputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        save_title_btn.click(
+            save_title, inputs=[selected_run, title_box], outputs=title_box
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        title_box.submit(save_title, inputs=[selected_run, title_box], outputs=title_box).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
         # `input` (user changes only), so a render setting the box doesn't publish anything
         published.input(set_published, inputs=[selected_run, published]).then(
             force_render, inputs=render_inputs, outputs=view_outputs
@@ -2151,7 +2208,8 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
 def _fingerprint(runs: list[RunRecord], selected: RunRecord | None, *, active: bool) -> str:
     """Changes whenever the workspace view would; `active`: the selected run has a job."""
     parts = [
-        f"{r.id}:{r.status}:{r.steps_done}:{r.title}:{r.published_at is not None}" for r in runs
+        f"{r.id}:{r.status}:{r.steps_done}:{r.custom_title}:{r.title}:{r.published_at is not None}"
+        for r in runs
     ]
     if selected is not None:
         parts.append(f"selected={selected.id}:{selected.updated_at.isoformat()}:{active}")
@@ -2939,12 +2997,8 @@ def _run_models(run: RunRecord) -> str:
 
 
 def _run_title(run: RunRecord) -> str:
-    """The list's title: until an unfinished story has one, 'planner--writer--id'."""
-    if run.title:
-        return run.title
-    if run.status == "completed":
-        return "—"
-    return f"{run.planner_model}--{run.writer_model}--{run.id[:8]}"
+    """The list's title: the story's own, else Finalise's, else its id (as the header shows it)."""
+    return run.custom_title or run.title or run.id[:8]
 
 
 def _run_row(run: RunRecord) -> list[str]:

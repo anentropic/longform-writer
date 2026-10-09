@@ -134,7 +134,7 @@ def test_delete_removes_exports_and_forced_render_clears_workspace(
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
 
 
-def test_an_untitled_story_is_listed_by_its_models_and_id(
+def test_an_untitled_story_is_listed_by_its_id(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
@@ -144,11 +144,41 @@ def test_an_untitled_story_is_listed_by_its_models_and_id(
         _fingerprint, table, *_ = handler(app, "force_render")("run1")
         return table["data"][0][5]
 
-    assert listed_title() == "run/model--run/model--run1"
+    assert listed_title() == "run1"
     finish_run(repo)  # finished with no Finalise to title it
-    assert listed_title() == "—"
+    assert listed_title() == "run1"
     repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
     assert listed_title() == "Title"
+
+
+def test_a_story_takes_its_own_title_over_finalises(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    create_run(repo, workspace)
+    load, save = handler(app, "load_title"), handler(app, "save_title")
+
+    def shown() -> tuple[str, str]:
+        _fingerprint, table, _ids, _detail, header, *_ = handler(app, "force_render")("run1")
+        return table["data"][0][5], header
+
+    assert load("run1") == ""
+    repo.set_status("run1", "running")  # at any time, even while it's being written
+    assert save("run1", "  The   Long  Night ") == "The Long Night"
+    assert load("run1") == "The Long Night"
+    listed, header = shown()
+    assert listed == "The Long Night" and header.startswith("## The Long Night")
+
+    # Finalise's title is kept apart, and doesn't replace the story's own
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    run = repo.get_run("run1")
+    assert run is not None and (run.custom_title, run.title) == ("The Long Night", "Title")
+    assert shown()[0] == "The Long Night"
+    # until it has none
+    assert save("run1", "  ") == ""
+    assert shown()[0] == "Title"
+    run = repo.get_run("run1")
+    assert run is not None and run.custom_title is None
 
 
 def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
@@ -454,6 +484,7 @@ def test_generating_a_sequel_keeps_its_previous_story(
         "The Last Witness",
         True,
     )
+    assert (sequel.custom_title, sequel.title) == ("The Last Witness (sequel)", None)
     summary = handler(app, "force_render")(run_id)[-2]
     assert '*Sequel to "The Last Witness": its full text (4 chapters) went to the planning ' in (
         summary
@@ -1327,6 +1358,8 @@ class TestRework:
                 "run1",
             )
             assert run.title is None  # Finalise is to be written again
+            # titled from the original's, which Finalise doesn't replace
+            assert run.custom_title == "The Last Witness (fork)"
             assert run.started_at is None  # set when it carries on, after it was created
             steps = repo.get_steps(fork_id)
             assert steps[:3] == original[:3]
@@ -1419,6 +1452,29 @@ class TestRework:
                 "done", "done", "done", "done", *["done ⚠️ earlier steps changed since"] * 2
             ]  # fmt: skip
             assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 1
+        finally:
+            jobs.shutdown()
+
+    def test_copy_the_story_as_it_is(self, repo: Repository, title_workspace: Workspace):
+        app, jobs, _llm = self.finished_app(repo, title_workspace)
+        try:
+            repo.set_published("run1", True)
+            original, steps = repo.get_run("run1"), repo.get_steps("run1")
+            repo.set_status("run1", "running")
+            with pytest.raises(gr.Error, match="Copying is available once nothing is running"):
+                handler(app, "copy_whole_story")("run1")
+            repo.set_status("run1", "completed")
+
+            copy_id = handler(app, "copy_whole_story")("run1")
+            copy = repo.get_run(copy_id)
+            assert copy is not None and original is not None
+            assert (copy.status, copy.copied_from, copy.published_at) == (
+                "completed", "run1", None
+            )  # fmt: skip
+            assert (copy.custom_title, copy.title) == ("The Last Witness (copy)", original.title)
+            assert repo.get_steps(copy_id) == steps  # nothing rolled back or changed
+            assert repo.get_steps("run1") == steps
+            assert handler(app, "load_title")(copy_id) == "The Last Witness (copy)"
         finally:
             jobs.shutdown()
 
@@ -2219,7 +2275,7 @@ class TestPublished:
         set_published("run1", True)
         _fingerprint, table, *_rest = values = render("run1")
         assert values[40].value is True
-        assert table["data"][0][5] == "📖 —"
+        assert table["data"][0][5] == "📖 run1"
         assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
 
         set_published("run1", False)
