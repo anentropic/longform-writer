@@ -670,6 +670,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
         conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
         # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
         conn.execute("ALTER TABLE runs DROP COLUMN written_at")
         conn.execute("ALTER TABLE runs DROP COLUMN published_at")
         conn.execute("ALTER TABLE runs DROP COLUMN copied_from")
@@ -764,6 +765,7 @@ class TestPublished:
             )
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
             conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
             conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
@@ -800,6 +802,7 @@ class TestPublished:
         repo.copy_run("copy2", "copy3")  # its original kept: the earliest still here
         # back to how a version 12 database stored them
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
             conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
             conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
