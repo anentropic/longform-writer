@@ -661,13 +661,17 @@ def apply_to_copy(
     if not ticked and not redo:
         raise ValueError("Tick the edits to apply to the copy")
     _check_exclusive(ticked, redo or {})  # before there's a copy to leave behind
-    repo.copy_run(run_id, copy_id)
-    _mark_copy_title(repo, copy_id)
+    copy_story(repo, run_id, copy_id)
     return apply_decisions(repo, copy_id, round_number, ticked, redo)
 
 
-def _mark_copy_title(repo: Repository, copy_id: str) -> None:
-    """Title a copy 'Original title (copy)', as the user's own: renaming it drops the mark."""
+def copy_story(repo: Repository, run_id: str, copy_id: str) -> None:
+    """
+    Copy a story as `copy_id`, as it is (`repo.copy_run`).
+
+    The copy's own title is 'Original title (copy)', so renaming it drops the mark.
+    """
+    repo.copy_run(run_id, copy_id)
     run = repo.get_run(copy_id)
     if run is not None and (title := marked_title(run.custom_title or run.title, COPY_MARK)):
         repo.set_custom_title(copy_id, title)

@@ -1455,6 +1455,29 @@ class TestRework:
         finally:
             jobs.shutdown()
 
+    def test_copy_the_story_as_it_is(self, repo: Repository, title_workspace: Workspace):
+        app, jobs, _llm = self.finished_app(repo, title_workspace)
+        try:
+            repo.set_published("run1", True)
+            original, steps = repo.get_run("run1"), repo.get_steps("run1")
+            repo.set_status("run1", "running")
+            with pytest.raises(gr.Error, match="Copying is available once nothing is running"):
+                handler(app, "copy_whole_story")("run1")
+            repo.set_status("run1", "completed")
+
+            copy_id = handler(app, "copy_whole_story")("run1")
+            copy = repo.get_run(copy_id)
+            assert copy is not None and original is not None
+            assert (copy.status, copy.copied_from, copy.published_at) == (
+                "completed", "run1", None
+            )  # fmt: skip
+            assert (copy.custom_title, copy.title) == ("The Last Witness (copy)", original.title)
+            assert repo.get_steps(copy_id) == steps  # nothing rolled back or changed
+            assert repo.get_steps("run1") == steps
+            assert handler(app, "load_title")(copy_id) == "The Last Witness (copy)"
+        finally:
+            jobs.shutdown()
+
     def test_rework_needs_a_written_step_and_an_idle_run(
         self, repo: Repository, workspace: Workspace
     ):

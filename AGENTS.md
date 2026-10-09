@@ -99,8 +99,9 @@ Private Python application (not a published library). Docs live in README.md onl
   versions), or refuses if `text_as_of` finds any step's text from then lost. `applied_at` is set only
   when a round applied something.
   `apply_round`/`restore_steps` first save a step's output as a version if it has none, so
-  pre-version text is never lost. `apply_to_copy` copies the run (`repo.copy_run`, every table
-  in `db._RUN_TABLES`: add a new per-run table there) and applies the ticked edits to the copy
+  pre-version text is never lost. `revise.copy_story` copies the run (`repo.copy_run`, every table
+  in `db._RUN_TABLES`: add a new per-run table there) and marks its title (Copy);
+  `apply_to_copy` applies the ticked edits to such a copy
 - The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes
   that key when a different round awaits a decision, so the timer doesn't reset the ticks
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`
