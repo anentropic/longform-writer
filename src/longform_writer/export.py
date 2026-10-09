@@ -151,7 +151,10 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
         parts = [f"## {record.step.label}"]
         for v in record.versions:
             tokens = f" · {v.input_tokens} in / {v.output_tokens} out" if v.input_tokens else ""
-            parts.append(f"### {v.version}. {_SOURCE_LABELS[v.source]}\n\n*{v.model_id}{tokens}*")
+            origin = f" version {v.restored_from}" if v.restored_from else ""
+            parts.append(
+                f"### {v.version}. {_SOURCE_LABELS[v.source]}{origin}\n\n*{v.model_id}{tokens}*"
+            )
             if v.feedback:
                 parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
             declined = [p for p in v.proposals or [] if p.status != "applied"]
@@ -264,6 +267,7 @@ def metadata(
                         "feedback": v.feedback,
                         "edits": [asdict(edit) for edit in v.edits],
                         # an editor pass in review: everything it proposed, and the outcome
+                        "restored_from": v.restored_from,
                         "proposals": None
                         if v.proposals is None
                         else [{**asdict(p.edit), "status": p.status} for p in v.proposals],

@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 18
+SCHEMA_VERSION = 19
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     text_at TEXT,
     proposals TEXT,
     editor_json TEXT,
+    restored_from INTEGER,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -286,6 +287,8 @@ _MIGRATIONS = {
     17: ["ALTER TABLE step_versions ADD COLUMN editor_json TEXT"],
     # the user's own title for the story, apart from Finalise's
     18: ["ALTER TABLE runs ADD COLUMN custom_title TEXT"],
+    # the version a restore in review brought back
+    19: ["ALTER TABLE step_versions ADD COLUMN restored_from INTEGER"],
 }
 
 _RUN_SELECT = """
@@ -604,6 +607,55 @@ class Repository:
                     WHERE run_id = ? AND step_index = ?""",
                     (run_id, step_index),
                 )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def restore_version(
+        self,
+        run_id: str,
+        step_index: int,
+        version: int,
+        *,
+        model_id: str,
+        settings: StepSettings,
+    ) -> None:
+        """
+        Bring a step in review's earlier version back as its latest, as a `restore` copy.
+
+        The copy records the version it's of (`restored_from`), whose feedback and drafting it
+        carries on from (`StepRecord.lineage`). The step is given `model_id` and `settings`
+        for its feedback and Regenerate, and isn't to be written again.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT model_id, output FROM step_versions
+                WHERE run_id = ? AND step_index = ? AND version = ?""",
+                (run_id, step_index, version),
+            ).fetchone()
+            if row is None or row["output"] is None:
+                raise ValueError(f"Step {step_index} has no version {version} with text")
+            _insert_version(
+                conn,
+                run_id,
+                step_index,
+                "restore",
+                row["model_id"],
+                row["output"],
+                (),
+                _NO_USAGE,
+                now,
+            )
+            conn.execute(
+                """UPDATE step_versions SET restored_from = ?
+                WHERE run_id = ? AND step_index = ? AND version = (
+                    SELECT MAX(version) FROM step_versions WHERE run_id = ? AND step_index = ?)""",
+                (version, run_id, step_index, run_id, step_index),
+            )
+            _set_step_model(conn, run_id, step_index, model_id, settings)
+            conn.execute(
+                "UPDATE steps SET rewrite = 0 WHERE run_id = ? AND step_index = ?",
+                (run_id, step_index),
+            )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def add_feedback(
@@ -1390,6 +1442,7 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         cache_read_tokens=row["cache_read_tokens"],
         proposals=_proposals_from_json(row["proposals"]),
         editor=_editor_from_json(row["editor_json"]),
+        restored_from=row["restored_from"],
     )
 
 
