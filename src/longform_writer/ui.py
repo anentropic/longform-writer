@@ -2974,12 +2974,8 @@ def _run_models(run: RunRecord) -> str:
 
 
 def _run_title(run: RunRecord) -> str:
-    """The list's title: until an unfinished story has one, 'planner--writer--id'."""
-    if title := run.custom_title or run.title:
-        return title
-    if run.status == "completed":
-        return "—"
-    return f"{run.planner_model}--{run.writer_model}--{run.id[:8]}"
+    """The list's title: the story's own, else Finalise's, else its id (as the header shows it)."""
+    return run.custom_title or run.title or run.id[:8]
 
 
 def _run_row(run: RunRecord) -> list[str]:

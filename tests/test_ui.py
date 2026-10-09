@@ -134,7 +134,7 @@ def test_delete_removes_exports_and_forced_render_clears_workspace(
     assert (fingerprint, table["data"], ids, detail.visible) == ("", [], [], False)
 
 
-def test_an_untitled_story_is_listed_by_its_models_and_id(
+def test_an_untitled_story_is_listed_by_its_id(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
     app = build_app(workspace, repo, jobs)
@@ -144,9 +144,9 @@ def test_an_untitled_story_is_listed_by_its_models_and_id(
         _fingerprint, table, *_ = handler(app, "force_render")("run1")
         return table["data"][0][5]
 
-    assert listed_title() == "run/model--run/model--run1"
+    assert listed_title() == "run1"
     finish_run(repo)  # finished with no Finalise to title it
-    assert listed_title() == "—"
+    assert listed_title() == "run1"
     repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
     assert listed_title() == "Title"
 
@@ -2249,7 +2249,7 @@ class TestPublished:
         set_published("run1", True)
         _fingerprint, table, *_rest = values = render("run1")
         assert values[40].value is True
-        assert table["data"][0][5] == "📖 —"
+        assert table["data"][0][5] == "📖 run1"
         assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
 
         set_published("run1", False)
