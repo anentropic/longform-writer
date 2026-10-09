@@ -37,6 +37,13 @@ def test_shipped_workspace_loads():
     assert workspace.config.writer_model in workspace.config.models
 
 
+def test_undecodable_prompt_is_a_config_error(tmp_path: Path):
+    config_path = write_workspace(tmp_path)
+    (tmp_path / "prompts" / "plan.md").write_bytes(b"Make the plan. \xff\xfe")
+    with pytest.raises(ConfigError, match="can't decode"):
+        load_workspace(config_path)
+
+
 def test_genres_file_is_refused(tmp_path: Path):
     config = "genres_file: genres.yaml\n" + MINIMAL_CONFIG
     with pytest.raises(ConfigError, match="genres are kept in the database now"):

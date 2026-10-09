@@ -210,6 +210,8 @@ NOIR_BACKGROUND = "The city never forgets."
 # guidance boxes in pipeline order: brainstorm, plan, chapter_first, chapter, chapter_last
 NOIR_GUIDANCE = ["Rain and regret.", "", "", "", "End badly."]
 NO_GUIDANCE = [""] * 5
+# what the New story form filled in from Noir: its background, then its guidance
+NOIR_FILLED = (NOIR_BACKGROUND, *NOIR_GUIDANCE)
 
 
 def test_new_story_form_prefilled_from_first_genre(
@@ -236,7 +238,11 @@ def test_new_story_form_refreshes_genres_on_load(
     repo.save_genre(gothic)
     choices, story_genre, background, *guidance_and_genres_tab = handler(app, "load_genres")()
     assert story_genre is None
-    guidance, (pick, *_genres_form) = guidance_and_genres_tab[:5], guidance_and_genres_tab[5:]
+    guidance, (filled, pick, *_genres_form) = (
+        guidance_and_genres_tab[:5],
+        guidance_and_genres_tab[5:],
+    )
+    assert filled == (background, *guidance)
     # by name: Gothic comes first now
     assert [name for name, _ in choices.choices] == ["Gothic", "Noir", "Plain"]
     assert choices.value == gothic.id
@@ -266,15 +272,34 @@ def test_changing_genre_swaps_untouched_values_only(
 ):
     change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
 
-    # untouched background and guidance: swapped for the new genre's (all empty for Plain)
-    assert change_genre(PLAIN.id, None, NOIR_BACKGROUND, *NOIR_GUIDANCE) == ["", *NO_GUIDANCE]
+    # untouched background and guidance: swapped for the new genre's (all empty for Plain),
+    # which the form then remembers it filled in
+    *shown, filled = change_genre(PLAIN.id, None, NOIR_FILLED, NOIR_BACKGROUND, *NOIR_GUIDANCE)
+    assert shown == ["", *NO_GUIDANCE]
+    assert filled == ("", *NO_GUIDANCE)
     # empty fields are filled
-    assert change_genre(NOIR.id, None, "", *NO_GUIDANCE) == [NOIR_BACKGROUND, *NOIR_GUIDANCE]
+    *shown, filled = change_genre(NOIR.id, None, filled, "", *NO_GUIDANCE)
+    assert shown == [NOIR_BACKGROUND, *NOIR_GUIDANCE]
+    assert filled == NOIR_FILLED
     # anything the user wrote is left alone
     edited = ["My brainstorm notes.", "", "", "", "End badly."]
-    background, brainstorm, *_rest, last = change_genre(PLAIN.id, None, "My own world.", *edited)
+    background, brainstorm, *_rest, last, _filled = change_genre(
+        PLAIN.id, None, NOIR_FILLED, "My own world.", *edited
+    )
     assert (background, brainstorm) == (gr.update(), gr.update())
     assert last == ""  # untouched genre guidance still swaps
+
+
+def test_changing_genre_swaps_what_a_since_deleted_genre_filled_in(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    # the form filled in Noir's, then Noir was deleted (or edited) in the Genres tab
+    app = build_app(workspace, repo, jobs)
+    handler(app, "delete_genre")(NOIR.id, NOIR.id, None)
+    *shown, _filled = handler(app, "change_genre")(
+        PLAIN.id, None, NOIR_FILLED, NOIR_BACKGROUND, *NOIR_GUIDANCE
+    )
+    assert shown == ["", *NO_GUIDANCE]
 
 
 class TestGenresTab:
@@ -662,15 +687,12 @@ def test_changing_to_and_from_the_storys_genre(
     carried = StoryGenre(None, "Old noir", "noir", (("plan", "Be bleak."),))
     story_guidance = ["", "Be bleak.", "", "", ""]
     # to Noir: the story's guidance was untouched, so it's swapped; its background is kept
-    assert change_genre(NOIR.id, carried, "My world.", *story_guidance) == [
-        gr.update(),
-        *NOIR_GUIDANCE,
-    ]
+    *shown, filled = change_genre(NOIR.id, carried, None, "My world.", *story_guidance)
+    assert shown == [gr.update(), *NOIR_GUIDANCE]
     # and back: its guidance again, the background left alone
-    assert change_genre(STORY_GENRE, carried, NOIR_BACKGROUND, *NOIR_GUIDANCE) == [
-        gr.update(),
-        *story_guidance,
-    ]
+    *shown, filled = change_genre(STORY_GENRE, carried, filled, NOIR_BACKGROUND, *NOIR_GUIDANCE)
+    assert shown == [gr.update(), *story_guidance]
+    assert filled == (NOIR_BACKGROUND, *story_guidance)
 
 
 def write_chapters(repo: Repository, count: int, run_id: str = "run1") -> None:

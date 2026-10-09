@@ -405,7 +405,7 @@ def load_workspace(config_path: Path) -> Workspace:
     config = load_config(config_path)
     try:
         prompts = load_prompts(config.prompts_dir)
-    except OSError as e:
+    except (OSError, ValueError) as e:  # ValueError: e.g. a file that isn't UTF-8
         raise ConfigError(str(e)) from e
     validate_workspace(config, prompts)
     return Workspace(config=config, prompts=prompts)
