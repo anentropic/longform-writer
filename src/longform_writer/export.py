@@ -31,6 +31,17 @@ class ExportPaths:
     bundle: Path
 
 
+# added to the title of a story made from another: by Apply ticked to a copy, Fork, Sequel
+COPY_MARK = "(copy)"
+FORK_MARK = "(fork)"
+SEQUEL_MARK = "(sequel)"
+
+
+def marked_title(title: str | None, mark: str) -> str | None:
+    """E.g. 'The Last Witness (copy)', for a story made from one titled `title`; None if none."""
+    return f"{title} {mark}" if title else None
+
+
 def story_title(run: RunRecord) -> str:
     """The user's own title, else Finalise's, else a stand-in from the prompt."""
     if title := run.custom_title or run.title:

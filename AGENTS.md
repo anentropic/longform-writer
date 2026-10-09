@@ -33,7 +33,8 @@ Private Python application (not a published library). Docs live in README.md onl
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
 - A story's title (`export.story_title`) is the user's own (`runs.custom_title`, set any time:
   `repo.set_custom_title`), else Finalise's (`runs.title`), else a stand-in from the prompt.
-  Finalise never writes `custom_title`; a copy gets 'Original title (copy)' as its own
+  Finalise never writes `custom_title`; a copy, fork or sequel gets the original's title
+  with a mark (`export.marked_title`: `COPY_MARK`, `FORK_MARK`, `SEQUEL_MARK`) as its own
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive

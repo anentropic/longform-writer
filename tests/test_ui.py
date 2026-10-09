@@ -484,6 +484,7 @@ def test_generating_a_sequel_keeps_its_previous_story(
         "The Last Witness",
         True,
     )
+    assert (sequel.custom_title, sequel.title) == ("The Last Witness (sequel)", None)
     summary = handler(app, "force_render")(run_id)[-2]
     assert '*Sequel to "The Last Witness": its full text (4 chapters) went to the planning ' in (
         summary
@@ -1357,6 +1358,8 @@ class TestRework:
                 "run1",
             )
             assert run.title is None  # Finalise is to be written again
+            # titled from the original's, which Finalise doesn't replace
+            assert run.custom_title == "The Last Witness (fork)"
             assert run.started_at is None  # set when it carries on, after it was created
             steps = repo.get_steps(fork_id)
             assert steps[:3] == original[:3]
