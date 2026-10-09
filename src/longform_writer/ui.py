@@ -145,12 +145,13 @@ class StoryGenre(NamedTuple):
     """
     A story's genre, carried over to the New story form by ↩ Reuse or ➕ Sequel.
 
-    The story's own copy (`RunRecord.genre_id`, `genre_name`, `genre_guidance`), so the new
-    story gets the same, whatever has happened to the genre since.
+    The story's own copy (`RunRecord.genre_id`, `genre_name`, `genre_context_name`,
+    `genre_guidance`), so the new story gets the same, whatever has happened to the genre since.
     """
 
     id: str | None
     name: str
+    context_name: str
     guidance: tuple[tuple[str, str], ...]  # a tuple: it's held in a gr.State
 
 
@@ -637,7 +638,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     new_genre_btn = gr.Button("New genre", scale=1)
                 with gr.Row():
                     with gr.Column(scale=3):
-                        genre_name_box = gr.Textbox(label="Name", max_lines=1)
+                        genre_name_box = gr.Textbox(
+                            label="Name", max_lines=1, info="What the app calls it"
+                        )
+                        genre_context_box = gr.Textbox(
+                            label="Context name",
+                            max_lines=1,
+                            info="What the model is told the genre is (the prompts' "
+                            "{genre_name}, and each guidance's heading). Empty: the name",
+                        )
                         genre_background_box = gr.Textbox(
                             lines=4,
                             max_lines=20,
@@ -750,9 +759,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error("Choose or enter a planner and a writer model")
             # the run keeps copies: nothing about it reads the genre again
             if genre_choice == STORY_GENRE and carried is not None:
-                genre_id, genre_name = carried.id, carried.name
+                genre_id, genre_name, context_name = carried.id, carried.name, carried.context_name
             elif (chosen := repo.get_genre(genre_choice) if genre_choice else None) is not None:
-                genre_id, genre_name = chosen.id, chosen.name
+                genre_id, genre_name, context_name = chosen.id, chosen.name, chosen.context_name
             else:
                 raise gr.Error("Choose a genre (add one in the Genres tab)")
             if not prompt or not prompt.strip():
@@ -786,9 +795,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             previous_story = (
                 replace(previous, writer_sees_all=bool(writer_sees_all_value)) if previous else None
             )
+            # the prompts get the genre's context name
             steps = plan_steps(
                 workspace,
-                genre_name=genre_name,
+                genre_name=context_name,
                 story_prompt=prompt,
                 planner_model=planner_id,
                 writer_model=writer_id,
@@ -804,7 +814,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 editor = plan_editor(
                     workspace,
                     model_id=writer_id if choice in ("", DEFAULT_CHOICE) else choice,
-                    genre_name=genre_name,
+                    genre_name=context_name,
                     story_prompt=prompt,
                     settings=settings,
                     genre_guidance=guidance,
@@ -823,6 +833,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     planner_model=planner_id,
                     writer_model=writer_id,
                     genre_name=genre_name,
+                    genre_context_name=context_name,
                     genre_guidance=guidance,
                     story_prompt=prompt.strip(),
                     settings=settings,
@@ -1085,7 +1096,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
             Either way, the genre is the story's own copy (a StoryGenre), not the Genres tab's.
             """
-            carried = StoryGenre(run.genre_id, run.genre_name, tuple(run.genre_guidance.items()))
+            carried = StoryGenre(
+                run.genre_id,
+                run.genre_name,
+                run.genre_context_name,
+                tuple(run.genre_guidance.items()),
+            )
             s = run.settings
             steps = repo.get_steps(run.id)
             previous = (
@@ -1744,6 +1760,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return [
                 chosen.id if chosen else None,
                 shown.name,
+                shown.context_name,
                 shown.background,
                 *[shown.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
                 _unused_guidance_note(shown, guidance_slots),
@@ -1765,10 +1782,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             new_story_genre: str | None,
             carried: StoryGenre | None,
             name: str | None,
+            context_name: str | None,
             context: str | None,
             *guidance: str | None,
         ) -> list[Any]:
-            """Save the form as a new genre, or over the one it's editing (maybe renamed)."""
+            """
+            Save the form as a new genre, or over the one it's editing (maybe renamed).
+
+            An empty context name is saved as the name: the two are separate once saved.
+            """
             name = (name or "").strip()
             if not name:
                 raise gr.Error("Give the genre a name")
@@ -1783,6 +1805,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             saved = Genre(
                 id=previous.id if previous else new_genre_id(),
                 name=name,
+                context_name=(context_name or "").strip() or name,
                 background=(context or "").strip(),
                 guidance={
                     **kept,
@@ -1956,6 +1979,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         genre_form_outputs: list[Any] = [
             editing_genre,
             genre_name_box,
+            genre_context_box,
             genre_background_box,
             *genre_guidance_boxes,
             genre_note,
@@ -1972,6 +1996,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 genre,
                 story_genre,
                 genre_name_box,
+                genre_context_box,
                 genre_background_box,
                 *genre_guidance_boxes,
             ],

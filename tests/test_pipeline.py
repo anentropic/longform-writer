@@ -606,7 +606,8 @@ class TestPlanCompletion:
                 id="run1",
                 planner_model="planner/model",
                 writer_model="run/model",
-                genre_name="Gone",  # no longer in genres.yaml
+                genre_name="Gone",  # no longer a genre
+                genre_context_name="gone noir",  # what its prompts were given
                 genre_guidance={"title": "Make it punchy."},
                 story_prompt="A prompt.",
                 settings=workspace.config.generation,
@@ -620,7 +621,7 @@ class TestPlanCompletion:
         assert [(s.index, s.name, s.kind, s.model_id) for s in added] == [
             (6, "title", "title", "planner/model")  # the run's planner, not its writer
         ]
-        assert added[0].prompt == "Title it.\n\nGenre guidance (Gone):\nMake it punchy."
+        assert added[0].prompt == "Title it.\n\nGenre guidance (gone noir):\nMake it punchy."
 
     def test_redoes_a_title_step_without_synopsis_or_notes(
         self, repo: Repository, title_workspace: Workspace
@@ -811,6 +812,7 @@ def sequel_run(repo: Repository, workspace: Workspace, previous: PreviousStory) 
             planner_model="planner/model",
             writer_model="writer/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="What came next.",
             settings=workspace.config.generation,

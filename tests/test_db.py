@@ -199,6 +199,7 @@ def _undo_schema_16(conn: sqlite3.Connection) -> None:
         )"""
     )
     conn.execute("ALTER TABLE runs DROP COLUMN genre_id")
+    conn.execute("ALTER TABLE runs DROP COLUMN genre_context_name")
     for table in ("run_guidance", "genre_guidance", "genres"):
         conn.execute(f"DROP TABLE {table}")
 
@@ -252,7 +253,7 @@ class TestGenres:
     def test_listed_by_name_in_any_case(self, tmp_path: Path):
         repo = Repository(tmp_path / "genres.db")
         for name in ("noir", "Gothic", "Western"):
-            repo.save_genre(Genre(name))
+            repo.save_genre(Genre(name, context_name=name))
         assert [g.name for g in repo.list_genres()] == ["Gothic", "noir", "Western"]
 
     def test_a_new_genre_gets_a_uuid(self):
@@ -261,7 +262,12 @@ class TestGenres:
         assert uuid.UUID(first.id).version == 4
 
     def test_saved_by_id_so_renaming_keeps_it(self, repo: Repository):
-        gothic = Genre("Gothic", background="An abbey.", guidance={"plan": "Dread."})
+        gothic = Genre(
+            "Gothic",
+            context_name="gothic horror",
+            background="An abbey.",
+            guidance={"plan": "Dread."},
+        )
         repo.save_genre(gothic)
         assert repo.get_genre(gothic.id) == gothic
         renamed = dataclasses.replace(gothic, name="Grimdark", background="")
@@ -271,11 +277,13 @@ class TestGenres:
 
     def test_names_are_unique_in_any_case(self, repo: Repository):
         with pytest.raises(ValueError, match="already a genre called 'Noir'"):
-            repo.save_genre(Genre("NOIR"))
+            repo.save_genre(Genre("NOIR", context_name="noir"))
         with pytest.raises(ValueError, match="already a genre called 'Plain'"):
             repo.save_genre(dataclasses.replace(NOIR, name="plain"))
-        with pytest.raises(ValueError, match="needs a name"):
-            repo.save_genre(Genre(" "))
+        with pytest.raises(ValueError, match="needs a name and a context name"):
+            repo.save_genre(Genre(" ", context_name="x"))
+        with pytest.raises(ValueError, match="needs a name and a context name"):
+            repo.save_genre(Genre("Gothic"))
         repo.save_genre(dataclasses.replace(NOIR, name="NOIR"))  # its own name, in a new case
         assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
 
@@ -296,7 +304,7 @@ class TestGenres:
 
     def test_guidance_keeps_its_order(self, repo: Repository):
         guidance = {"plan": "P.", "brainstorm": "B.", "chapter_last": "L."}
-        repo.save_genre(Genre("Gothic", guidance=guidance))
+        repo.save_genre(Genre("Gothic", context_name="gothic", guidance=guidance))
         (gothic,) = [g for g in repo.list_genres() if g.name == "Gothic"]
         assert list(gothic.guidance.items()) == list(guidance.items())
 
@@ -319,6 +327,7 @@ def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspac
     assert run is not None
     assert list(run.genre_guidance.items()) == list(NOIR.guidance.items())
     assert (run.genre_id, run.genre_name) == (None, "Noir")
+    assert run.genre_context_name == "Noir"  # the name its prompts were given
 
 
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -446,6 +455,7 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
             settings=workspace.config.generation,
@@ -465,6 +475,7 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
             settings=workspace.config.generation,
@@ -663,6 +674,7 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
             settings=workspace.config.generation,
@@ -849,6 +861,7 @@ class TestPublished:
                     planner_model="run/model",
                     writer_model="run/model",
                     genre_name="Noir",
+                    genre_context_name="Noir",
                     genre_guidance={},
                     story_prompt="A prompt.",
                     settings=workspace.config.generation,
