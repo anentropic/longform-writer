@@ -411,8 +411,8 @@ class Repository:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
                     genre_name, genre_json, story_prompt, background, settings_json, mode,
-                    editor_json, previous_story_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    editor_json, previous_story_json, custom_title, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -427,6 +427,7 @@ class Repository:
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
                     json.dumps(asdict(run.previous_story)) if run.previous_story else None,
+                    run.custom_title,
                 ),
             )
             _insert_steps(conn, run.id, steps)

@@ -17,8 +17,11 @@ from pydantic import ValidationError
 from longform_writer.config import REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
 from longform_writer.export import (
+    FORK_MARK,
+    SEQUEL_MARK,
     delete_exports,
     edits_markdown,
+    marked_title,
     models_used,
     planning_markdown,
     planning_overview_markdown,
@@ -846,6 +849,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     mode=run_mode or "one-shot",
                     editor=editor,
                     previous_story=previous_story,
+                    custom_title=marked_title(
+                        previous_story.title if previous_story else None, SEQUEL_MARK
+                    ),
                 ),
                 steps,
             )
@@ -1640,6 +1646,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     raise gr.Error("Fork from a step that's been written")
                 fork_id = uuid.uuid4().hex
                 repo.fork_run(run.id, fork_id, record.step.index)
+                # from the original's title, as a Finalise to be written again clears the fork's
+                if title := marked_title(run.custom_title or run.title, FORK_MARK):
+                    repo.set_custom_title(fork_id, title)
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 

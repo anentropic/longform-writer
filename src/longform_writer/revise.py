@@ -34,6 +34,7 @@ from longform_writer.editor import (
     editor_message,
     step_edits,
 )
+from longform_writer.export import COPY_MARK, marked_title
 from longform_writer.llm import make_model_settings
 from longform_writer.pipeline import (
     Sleep,
@@ -74,9 +75,6 @@ REVISE_MAX_TOKENS = 32_000
 REVISABLE_STATUSES: frozenset[RunStatus] = frozenset(
     {"completed", "awaiting_review", "cancelled", "interrupted", "failed"}
 )
-
-# added to the title of a story saved as a copy
-COPY_MARK = "(copy)"
 
 
 class RevisionError(Exception):
@@ -671,8 +669,8 @@ def apply_to_copy(
 def _mark_copy_title(repo: Repository, copy_id: str) -> None:
     """Title a copy 'Original title (copy)', as the user's own: renaming it drops the mark."""
     run = repo.get_run(copy_id)
-    if run is not None and (title := run.custom_title or run.title):
-        repo.set_custom_title(copy_id, f"{title} {COPY_MARK}")
+    if run is not None and (title := marked_title(run.custom_title or run.title, COPY_MARK)):
+        repo.set_custom_title(copy_id, title)
 
 
 def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:

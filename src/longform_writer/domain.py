@@ -239,6 +239,7 @@ class NewRun:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None
     previous_story: PreviousStory | None = None  # a sequel's
+    custom_title: str | None = None  # the user's own title (a sequel's, from the previous one)
 
 
 @dataclass(frozen=True)
