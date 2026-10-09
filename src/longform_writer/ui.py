@@ -291,6 +291,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     sequel_source = gr.State(None)
                     # a StoryGenre, carried over by ↩ Reuse or ➕ Sequel (the STORY_GENRE choice)
                     story_genre = gr.State(None)
+                    # what the form last filled in from a genre: (background, *guidance), so
+                    # change_genre still tells it from the user's text once the genre has
+                    # been edited or deleted
+                    genre_prefill = gr.State(_prefill(first_genre, guidance_slots))
                     with gr.Column(visible=False) as sequel_box:
                         sequel_note = gr.Markdown()
                         writer_sees_all = gr.Checkbox(
@@ -772,10 +776,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def change_genre(
             choice: str | None,
             carried: StoryGenre | None,
+            prefill: tuple[str, ...] | None,
             current_background: str | None,
             *current: str | None,
         ) -> list[Any]:
-            """Swap in the new genre's background and guidance, keeping anything the user wrote."""
+            """
+            Swap in the new genre's background and guidance, keeping anything the user wrote.
+
+            A box is the user's unless it's empty, holds what the form last filled in from a
+            genre (`prefill`), or holds a genre's text.
+            """
+            filled = prefill or ("",) * (1 + len(guidance_slots))
             catalogue = repo.list_genres()
             guidances = [g.guidance for g in catalogue]
             if carried is not None:
@@ -793,22 +804,28 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             context = (
                 chosen_background
                 if chosen_background is not None
-                and untouched(current_background, {g.background for g in catalogue})
+                and untouched(current_background, {filled[0], *(g.background for g in catalogue)})
                 else gr.update()
             )
             boxes = [
                 chosen_guidance.get(prompt_name, "")
-                if untouched(value, {g.get(prompt_name, "") for g in guidances})
+                if untouched(value, {was, *(g.get(prompt_name, "") for g in guidances)})
                 else gr.update()
-                for (prompt_name, _), value in zip(guidance_slots, current, strict=True)
+                for (prompt_name, _), value, was in zip(
+                    guidance_slots, current, filled[1:], strict=True
+                )
             ]
-            return [context, *boxes]
+            now_filled = (
+                filled[0] if chosen_background is None else chosen_background,
+                *(chosen_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots),
+            )
+            return [context, *boxes, now_filled]
 
         # `input` (user changes only), so reusing a run doesn't swap out its values
         genre.input(
             change_genre,
-            inputs=[genre, story_genre, background, *guidance_boxes],
-            outputs=[background, *guidance_boxes],
+            inputs=[genre, story_genre, genre_prefill, background, *guidance_boxes],
+            outputs=[background, *guidance_boxes, genre_prefill],
         )
 
         def update_default_infos(planner_id: str, writer_id: str) -> list[Any]:
@@ -2111,8 +2128,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return [
                 gr.Dropdown(choices=choices, value=catalogue[0].id if catalogue else None),
                 None,  # no story's genre carried over
-                first.background,
-                *[first.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
+                *(prefill := _prefill(first, guidance_slots)),
+                prefill,
                 gr.Dropdown(choices=choices, value=None),
                 *genre_form(None),
             ]
@@ -2415,6 +2432,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 story_genre,
                 background,
                 *guidance_boxes,
+                genre_prefill,
                 genre_pick,
                 *genre_form_outputs,
             ],
@@ -2463,6 +2481,11 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
 def _genre_choices(genres: Iterable[Genre]) -> list[tuple[str, str]]:
     """A genre dropdown's choices: each genre's name, for its id."""
     return [(genre.name, genre.id) for genre in genres]
+
+
+def _prefill(genre: Genre, slots: Sequence[tuple[str, str]]) -> tuple[str, ...]:
+    """What the New story form fills in from `genre`: its background, then its guidance."""
+    return (genre.background, *(genre.guidance.get(prompt_name, "") for prompt_name, _ in slots))
 
 
 def _new_story_genre_choices(
