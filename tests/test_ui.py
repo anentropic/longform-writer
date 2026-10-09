@@ -151,6 +151,36 @@ def test_an_untitled_story_is_listed_by_its_models_and_id(
     assert listed_title() == "Title"
 
 
+def test_a_story_takes_its_own_title_over_finalises(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    create_run(repo, workspace)
+    load, save = handler(app, "load_title"), handler(app, "save_title")
+
+    def shown() -> tuple[str, str]:
+        _fingerprint, table, _ids, _detail, header, *_ = handler(app, "force_render")("run1")
+        return table["data"][0][5], header
+
+    assert load("run1") == ""
+    repo.set_status("run1", "running")  # at any time, even while it's being written
+    assert save("run1", "  The   Long  Night ") == "The Long Night"
+    assert load("run1") == "The Long Night"
+    listed, header = shown()
+    assert listed == "The Long Night" and header.startswith("## The Long Night")
+
+    # Finalise's title is kept apart, and doesn't replace the story's own
+    repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
+    run = repo.get_run("run1")
+    assert run is not None and (run.custom_title, run.title) == ("The Long Night", "Title")
+    assert shown()[0] == "The Long Night"
+    # until it has none
+    assert save("run1", "  ") == ""
+    assert shown()[0] == "Title"
+    run = repo.get_run("run1")
+    assert run is not None and run.custom_title is None
+
+
 def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
     create_run(repo, workspace)
     repo.set_status("run1", "running")

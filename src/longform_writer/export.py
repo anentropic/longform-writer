@@ -32,9 +32,9 @@ class ExportPaths:
 
 
 def story_title(run: RunRecord) -> str:
-    """The generated title, or a stand-in from the prompt until there is one."""
-    if run.title:
-        return run.title
+    """The user's own title, else Finalise's, else a stand-in from the prompt."""
+    if title := run.custom_title or run.title:
+        return title
     first_line = run.story_prompt.strip().splitlines()[0] if run.story_prompt.strip() else ""
     if len(first_line) > _TITLE_MAX:
         first_line = first_line[: _TITLE_MAX - 1].rsplit(" ", 1)[0] + "…"

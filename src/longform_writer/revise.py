@@ -8,7 +8,6 @@ finished, or while it's paused for review: then edits to its plan shape the chap
 
 import asyncio
 import logging
-import re
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -26,7 +25,7 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from longform_writer.domain import Finalise, StepEdit, StepSettings, Usage
+from longform_writer.domain import StepEdit, StepSettings, Usage
 from longform_writer.editor import (
     Edit,
     apply_edits,
@@ -40,8 +39,6 @@ from longform_writer.pipeline import (
     Sleep,
     call_with_http_retries,
     describe_model_failure,
-    format_finalise,
-    parse_finalise,
     plan_editor,
     render_run_prompt,
     usage_of,
@@ -80,8 +77,6 @@ REVISABLE_STATUSES: frozenset[RunStatus] = frozenset(
 
 # added to the title of a story saved as a copy
 COPY_MARK = "(copy)"
-# an old title-and-teaser Finalise reply's title line, up to the title itself
-_TITLE_LINE = re.compile(r"^([\s#*_>-]*title[\s*_]*:[ \t*_]*).*$", re.IGNORECASE | re.MULTILINE)
 
 
 class RevisionError(Exception):
@@ -674,30 +669,10 @@ def apply_to_copy(
 
 
 def _mark_copy_title(repo: Repository, copy_id: str) -> None:
-    """
-    Title a copy 'Original title (copy)', as if the user had edited it: renaming drops it.
-
-    A Finalise in the old title-and-teaser format gets only its title line changed, and keeps
-    no synopsis or author's notes (Complete still redoes it). Left alone if it has no title.
-    """
+    """Title a copy 'Original title (copy)', as the user's own: renaming it drops the mark."""
     run = repo.get_run(copy_id)
-    title = next(
-        (r for r in repo.get_steps(copy_id) if r.step.kind == "title" and r.status == "done"),
-        None,
-    )
-    if run is None or title is None or title.output is None:
-        return
-    finalise = parse_finalise(title.output)
-    if isinstance(finalise, Finalise):
-        marked = replace(finalise, title=f"{finalise.title} {COPY_MARK}")
-        output = format_finalise(marked)
-    elif run.title:
-        # empty, like the synopsis and notes it never had, as far as anything reads them
-        marked = Finalise(f"{run.title} {COPY_MARK}", run.teaser or "", "", "")
-        output = _TITLE_LINE.sub(lambda m: m.group(1) + marked.title, title.output, count=1)
-    else:
-        return
-    repo.edit_step(copy_id, title.step.index, output=output, finalise=marked)
+    if run is not None and (title := run.custom_title or run.title):
+        repo.set_custom_title(copy_id, f"{title} {COPY_MARK}")
 
 
 def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, str | None]:

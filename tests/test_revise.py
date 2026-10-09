@@ -11,10 +11,10 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import RevisionEdit, StepEdit
+from longform_writer.export import story_title
 from longform_writer.pipeline import (
     changed_since_draft,
     generate_run,
-    parse_finalise,
     plan_completion,
     promote,
 )
@@ -493,16 +493,20 @@ async def test_a_copy_is_titled_as_one(repo: Repository, title_workspace: Worksp
 
     copy, original = repo.get_run("copy1"), repo.get_run(run_id)
     assert copy is not None and original is not None
-    assert (copy.title, original.title) == ("The Last Witness (copy)", "The Last Witness")
-    assert copy.teaser == original.teaser
-    # saved as the user's edit to Finalise, so the Edit tab shows it and renaming drops it
-    title = repo.get_steps("copy1")[-1]
-    assert title.versions[-1].source == "manual"
-    assert parse_finalise(title.output or "") == parse_finalise(
-        TITLE_REPLY.replace("The Last Witness", "The Last Witness (copy)")
-    )
-    assert repo.get_steps(run_id)[-1].output == TITLE_REPLY
+    # as the user's own title, so renaming it drops the mark; Finalise's is left as it was
+    assert (copy.custom_title, original.custom_title) == ("The Last Witness (copy)", None)
+    assert story_title(copy) == "The Last Witness (copy)"
+    assert (copy.title, copy.teaser) == (original.title, original.teaser)
+    assert repo.get_steps("copy1")[-1].output == TITLE_REPLY
     assert finalise_is_stale(repo.get_steps("copy1"))  # its chapters changed since
+
+    # a copy of the copy goes by the copy's own title
+    number = repo.start_round("copy1", "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits("copy1", number, [(3, StepEdit("Wrote", "Penned", "Style."))])
+    repo.finish_round("copy1", number, status="ready")
+    apply_to_copy(repo, "copy1", number, {1}, "copy2")
+    copy2 = repo.get_run("copy2")
+    assert copy2 is not None and copy2.custom_title == "The Last Witness (copy) (copy)"
 
 
 async def test_a_copy_of_an_old_format_finalise_is_titled_as_one(
@@ -519,8 +523,8 @@ async def test_a_copy_of_an_old_format_finalise_is_titled_as_one(
 
     copy = repo.get_run("copy1")
     assert copy is not None
-    assert (copy.title, copy.teaser, copy.synopsis) == ("Old (copy)", "Old.", "")
-    assert repo.get_steps("copy1")[-1].output == "Title: Old (copy)\nTeaser: Old."
+    assert (copy.custom_title, copy.title, copy.teaser) == ("Old (copy)", "Old", "Old.")
+    assert repo.get_steps("copy1")[-1].output == "Title: Old\nTeaser: Old."
     # still an old-format Finalise, for Complete to redo
     _start, added = plan_completion(title_workspace, copy, repo.get_steps("copy1"))
     assert [s.kind for s in added] == ["title"]

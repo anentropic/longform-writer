@@ -40,7 +40,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS runs (
     previous_story_json TEXT,
     copied_from TEXT,
     published_at TEXT,
-    written_at TEXT
+    written_at TEXT,
+    custom_title TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -283,6 +284,8 @@ _MIGRATIONS = {
     ],
     # an editor pass's own editor (e.g. Run editor's, for that pass only)
     17: ["ALTER TABLE step_versions ADD COLUMN editor_json TEXT"],
+    # the user's own title for the story, apart from Finalise's
+    18: ["ALTER TABLE runs ADD COLUMN custom_title TEXT"],
 }
 
 _RUN_SELECT = """
@@ -1105,6 +1108,14 @@ class Repository:
             )
             return cursor.rowcount
 
+    def set_custom_title(self, run_id: str, title: str | None) -> None:
+        """Give the story the user's own title, which Finalise's doesn't replace; None: none."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE runs SET custom_title = ?, updated_at = ? WHERE id = ?",
+                (title, _ts(_now()), run_id),
+            )
+
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
         with self._connect() as conn:
             _save_finalise(conn, run_id, finalise)
@@ -1308,6 +1319,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         published_at=_parse_ts(row["published_at"]),
         edited_at=_parse_ts(row["edited_at"]),
         written_at=_parse_ts(row["written_at"]),
+        custom_title=row["custom_title"],
     )
 
 
