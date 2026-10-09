@@ -828,7 +828,7 @@ class Repository:
         Give steps (by index) a model and settings, for when they're next written.
 
         `prompts` replace steps' prompts (e.g. for another word count); `run_settings`, the
-        story's own, which Complete and Revise start from. `editors` are chapters' own
+        story's own, which Continue and Revise start from. `editors` are chapters' own
         editors; `run_editor`, the story's.
         """
         with self._connect() as conn:

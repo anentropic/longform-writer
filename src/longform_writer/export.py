@@ -84,7 +84,7 @@ def previous_story_line(previous: PreviousStory) -> str:
 
 def summary_markdown(run: RunRecord) -> str:
     """What went into the story (background, prompt) and what Finalise made of it."""
-    not_yet = "*Not generated yet: use **Complete** to run the Finalise step.*"
+    not_yet = "*Not generated yet: use **Continue** to run the Finalise step.*"
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
