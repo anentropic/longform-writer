@@ -62,7 +62,11 @@ Private Python application (not a published library). Docs live in README.md onl
   change it for that pass only), and whether to accept after (`accepting`); `_propose` fills its
   `proposals`, and `pipeline.decide_edits` (Apply ticked / Reject all) gives it its text, the
   UI then promoting it if `accepting`. `StepRecord.pending` is a version without text yet
-  (`pending_feedback`, `pending_edits`): the review actions wait while there is one. A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  (`pending_feedback`, `pending_edits`): the review actions wait while there is one.
+  Restore in review (`repo.restore_version`) adds a `restore` version recording the version it
+  copies (`restored_from`), and puts the step back on the model that wrote it. Code that asks
+  what led to a step's text (feedback rounds, `_base_version`, the draft time, the editor's
+  version) reads `StepRecord.lineage`, where such a restore stands for its origin's lineage. A `pending` step's saved draft (e.g. a stopped run's) is written again if
   an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.

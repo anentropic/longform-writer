@@ -4,7 +4,8 @@ import asyncio
 import json
 import sqlite3
 from dataclasses import asdict, replace
-from typing import TYPE_CHECKING
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from pydantic_ai import (
@@ -26,6 +27,8 @@ from longform_writer.domain import (
     PreviousStory,
     StepEdit,
     StepRecord,
+    StepVersion,
+    version_lineage,
 )
 from longform_writer.pipeline import (
     FEEDBACK_ACK,
@@ -69,6 +72,7 @@ if TYPE_CHECKING:
 
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
+    from longform_writer.domain import VersionSource
 
 
 class TestPlanSteps:
@@ -1328,3 +1332,55 @@ def test_the_editors_max_tokens_is_its_own(workspace: Workspace):
 
     assert editor_max_tokens(None) is None  # not the story's 5000
     assert editor_max_tokens(3000) == 3000
+
+
+class TestLineage:
+    @staticmethod
+    def versions(*specs: tuple[str, int | None]) -> list[StepVersion]:
+        """Versions numbered from 1, a day apart: (source, restored_from)."""
+        return [
+            StepVersion(
+                version=n,
+                source=cast("VersionSource", source),
+                model_id="m",
+                output=f"Text {n}.",
+                created_at=datetime(2026, 1, n, tzinfo=UTC),
+                restored_from=origin,
+            )
+            for n, (source, origin) in enumerate(specs, 1)
+        ]
+
+    def test_a_restore_stands_for_the_lineage_it_brings_back(self):
+        versions = self.versions(
+            ("writer", None),
+            ("feedback", None),
+            ("writer", None),  # Regenerate
+            ("restore", 2),  # back to the revision, after its draft
+            ("feedback", None),
+        )
+        assert [v.version for v in version_lineage(versions)] == [1, 2, 5]
+
+    def test_a_restore_of_a_restore_follows_it_back(self):
+        versions = self.versions(
+            ("writer", None), ("feedback", None), ("restore", 1), ("restore", 2)
+        )
+        assert [v.version for v in version_lineage(versions)] == [1, 2]
+
+    def test_other_restores_are_versions_of_their_own(self):
+        versions = self.versions(("writer", None), ("feedback", None), ("restore", None))
+        assert [v.version for v in version_lineage(versions)] == [1, 2, 3]
+
+    def test_a_restored_draft_was_drafted_when_it_was_written(
+        self, repo: Repository, workspace: Workspace
+    ):
+        create_run(repo, workspace)
+        repo.promote_step("run1", 1, output="Brainstorm.")
+        repo.add_version("run1", 2, source="writer", model_id="m", output="Plan v1.")
+        repo.add_version("run1", 3, source="writer", model_id="m", output="Draft v1.")
+        repo.edit_step("run1", 1, output="Brainstorm, changed.")  # after the first draft
+        repo.add_version("run1", 3, source="writer", model_id="m", output="Draft v2.")
+        steps = repo.get_steps("run1")
+        assert changed_since_draft(steps, steps[2]) == []
+        repo.restore_version("run1", 3, 1, model_id="m", settings=steps[2].step.settings)
+        steps = repo.get_steps("run1")
+        assert changed_since_draft(steps, steps[2]) == ["Brainstorm"]

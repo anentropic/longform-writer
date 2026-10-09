@@ -43,6 +43,7 @@ from .conftest import (
     last_prompt,
     make_editor,
     title_llm,
+    user_prompts,
     write_workspace,
 )
 
@@ -1006,6 +1007,96 @@ class TestReview:
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "regenerate")("run1", None)
 
+    def test_restore_brings_a_version_back_with_its_feedback_and_model(self, repo: Repository):
+        workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
+        llm = FakeLLM()
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive")
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+            app = build_app(workspace, repo, jobs)
+            restore = handler(app, "restore_version")
+            with pytest.raises(gr.Error, match="no earlier version"):
+                restore("run1", None)
+            handler(app, "send_feedback")("run1", "Darker.")  # v2
+            jobs.wait("run1", timeout=10)
+            handler(app, "regenerate")("run1", "test/other")  # v3
+            jobs.wait("run1", timeout=10)
+            values = handler(app, "force_render")("run1")
+            assert values[49]["choices"] == [
+                ("v2 · Revision on feedback (run/model)", 2),
+                ("v1 · Writer's draft (run/model)", 1),
+            ]
+            assert values[50].interactive
+
+            # empty: the one before, back on the model that revised it
+            assert restore("run1", None) is None
+            brainstorm = repo.get_steps("run1")[0]
+            revised = brainstorm.versions[1].output
+            assert (brainstorm.versions[-1].output, brainstorm.versions[-1].restored_from) == (
+                revised,
+                2,
+            )
+            assert (brainstorm.step.model_id, brainstorm.step.settings.extras) == ("run/model", {})
+            assert review_view(app)["chat"][-1]["metadata"]["title"] == (
+                "Restored version 2 (run/model)"
+            )
+            # its feedback is the context the next round builds on
+            handler(app, "send_feedback")("run1", "Shorter.")  # v5
+            jobs.wait("run1", timeout=10)
+            model, messages = llm.calls[-1]
+            assert model == "run/model"
+            assert sum("Darker." in p for p in user_prompts(messages)) == 1
+
+            # the first draft: the feedback since is dropped
+            restore("run1", 1)
+            with pytest.raises(gr.Error, match="latest version already"):
+                restore("run1", 6)
+            handler(app, "send_feedback")("run1", "Longer.")  # v7
+            jobs.wait("run1", timeout=10)
+            prompts = user_prompts(llm.calls[-1][1])
+            assert not any("Darker." in p or "Shorter." in p for p in prompts)
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)  # the plan, which recalls only the feedback kept
+            note = "\n".join(user_prompts(llm.calls[-1][1]))
+            assert "Longer." in note and "Darker." not in note
+            with pytest.raises(gr.Error, match="no earlier version"):  # the plan's first draft
+                restore("run1", None)
+        finally:
+            jobs.shutdown()
+
+    def test_a_restored_editor_version_isnt_edited_again_on_accept(self, repo: Repository):
+        workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
+        llm = FakeLLM(edits=lambda _m: [{"find": "chapter", "replace": "CHAPTER", "reason": "R."}])
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):  # brainstorm and plan
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            handler(app, "run_review_editor")("run1")
+            jobs.wait("run1", timeout=10)
+            key = editor_view(handler(app, "force_render")("run1"))["key"]
+            handler(app, "apply_review_edits")("run1", key, [1])  # v2, the editor's
+            handler(app, "send_feedback")("run1", "Darker.")  # v3
+            jobs.wait("run1", timeout=10)
+
+            handler(app, "restore_version")("run1", 2)
+            chapter1 = repo.get_steps("run1")[2]
+            assert chapter1.step.model_id == "run/model"  # the writer's, not the editor's
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            chapter1 = repo.get_steps("run1")[2]
+            assert len(llm.editor_calls) == 1
+            assert (chapter1.status, chapter1.output) == ("done", chapter1.versions[1].output)
+        finally:
+            jobs.shutdown()
+
     def test_settings_for_the_step_in_review_then_regenerate(
         self, repo: Repository, tmp_path: Path
     ):
@@ -1188,7 +1279,7 @@ class TestReview:
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, Regenerate's model, the settings and note
-        assert clear() == (None, None, "(same model)", *KEEP, "", None, None, None)
+        assert clear() == (None, None, "(same model)", *KEEP, "", None, None, None, None)
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager

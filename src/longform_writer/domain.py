@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from datetime import datetime
 
     from longform_writer.config import GenerationSettings, ReasoningEffort
@@ -117,6 +118,8 @@ class StepVersion:
     proposals: list[ProposedEdit] | None = None
     # an editor version in review: the editor asked for (None: before the database kept it)
     editor: EditorSettings | None = None
+    # a restore version brought back in review: the version it copies (see `lineage`)
+    restored_from: int | None = None
 
 
 @dataclass(frozen=True)
@@ -164,6 +167,30 @@ class StepRecord:
         """Its latest version's text (a pending one's is still to come), else its output."""
         texts = [v.output for v in self.versions if v.output is not None]
         return texts[-1] if texts else self.output
+
+    @property
+    def lineage(self) -> list[StepVersion]:
+        """Its versions leading to its latest text (see `version_lineage`)."""
+        return version_lineage(self.versions)
+
+
+def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
+    """
+    The versions leading to the latest: a version brought back stands for what came between.
+
+    A restore with `restored_from` (Restore in review) is replaced by the lineage of the
+    version it copies, so its feedback and drafting carry on from there; other restores (by
+    Cancel, or the Revise tab) are versions of their own.
+    """
+    numbers = {v.version: i for i, v in enumerate(versions)}
+    lineage: list[StepVersion] = []
+    for version in versions:
+        origin = numbers.get(version.restored_from) if version.restored_from else None
+        if version.source == "restore" and origin is not None:
+            lineage = version_lineage(versions[: origin + 1])
+        else:
+            lineage.append(version)
+    return lineage
 
 
 @dataclass(frozen=True)
