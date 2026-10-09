@@ -268,6 +268,8 @@ class RunRecord:
     edited_at: datetime | None = None
     # when the story was first started, if before this run: a copy's (its original's)
     written_at: datetime | None = None
+    # the user's own title, which the story goes by in place of Finalise's
+    custom_title: str | None = None
     # written by the pipeline's `type: title` step, if it has one
     title: str | None = None
     teaser: str | None = None
