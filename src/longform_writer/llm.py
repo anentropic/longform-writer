@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 from pydantic_ai import Agent, ModelRequest
@@ -30,13 +30,22 @@ writer_agent = Agent(output_type=str, name="longform-writer")
 class OpenRouterModels:
     """Model factory that shares one provider (and HTTP client) across model ids."""
 
-    def __init__(self, api_key: str) -> None:
+    def __init__(self, api_key: str, *, unforced_tool_choice: Collection[str] = ()) -> None:
+        """`unforced_tool_choice`: models whose providers refuse a required tool call."""
         self._provider = OpenRouterProvider(api_key=api_key, app_title="longform-writer")
+        self._unforced = frozenset(unforced_tool_choice)
         self._models: dict[str, Model] = {}
 
     def __call__(self, model_id: str) -> Model:
         if model_id not in self._models:
-            model = OpenRouterModel(model_id, provider=self._provider)
+            # an output tool's call is then asked for with `auto`, and checked for, not required
+            model = OpenRouterModel(
+                model_id,
+                provider=self._provider,
+                profile={"supports_forced_tool_choice": False}
+                if model_id in self._unforced
+                else None,
+            )
             self._models[model_id] = LoggedModel(model)
         return self._models[model_id]
 
