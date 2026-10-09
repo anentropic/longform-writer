@@ -162,7 +162,8 @@ def plan_steps(
 
     Model priority per step: run override (keyed by step name) > step config > the run's
     default: `writer_model` for chapters, `planner_model` for every other step.
-    Genre guidance maps prompt names to text for their {genre_guidance} slot.
+    `genre_name` is the name the prompts get (a genre's context name, not the app's), and
+    genre guidance maps prompt names to text for their {genre_guidance} slot.
     """
     config = workspace.config
     guidance = genre_guidance or {}
@@ -303,10 +304,14 @@ def reword_prompt(
         assert template is not None
         settings = run.settings.model_copy(update={"words_per_chapter": words})
         common = _common_values(
-            run.genre_name, run.story_prompt, settings, run.background, run.previous_story
+            run.genre_context_name, run.story_prompt, settings, run.background, run.previous_story
         )
         values = _step_values(
-            common, run.genre_name, run.genre_guidance, step.prompt_name, step.chapter_number
+            common,
+            run.genre_context_name,
+            run.genre_guidance,
+            step.prompt_name,
+            step.chapter_number,
         )
         return render_prompt(template, **values)
 
@@ -436,7 +441,7 @@ def plan_completion(
         return start, []
     planned = plan_steps(
         workspace,
-        genre_name=run.genre_name,
+        genre_name=run.genre_context_name,
         story_prompt=run.story_prompt,
         planner_model=run.planner_model,
         writer_model=run.writer_model,

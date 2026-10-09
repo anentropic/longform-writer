@@ -204,6 +204,9 @@ class Genre:
     """
 
     name: str
+    """What the app calls it (the Genres tab, the New story form, the Workspace, the Library)."""
+    context_name: str = ""
+    """What the model is told the genre is (the prompts' {genre_name}); the Genres tab fills it."""
     background: str = ""
     """Pre-fills the background context, which goes before the story prompt."""
     guidance: dict[str, str] = field(default_factory=dict[str, str])
@@ -219,9 +222,11 @@ class NewRun:
     # the chapters
     planner_model: str
     writer_model: str
-    # the genre's name, and its guidance (prompt name -> text) as the run uses it, edited on
-    # the form: copies, as is `genre_id`, not references to the genre
+    # the genre's name (the app's) and context name (the prompts' {genre_name}), and its
+    # guidance (prompt name -> text) as the run uses it, edited on the form: copies, as is
+    # `genre_id`, not references to the genre
     genre_name: str
+    genre_context_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
     settings: GenerationSettings
@@ -239,7 +244,8 @@ class RunRecord:
     updated_at: datetime
     planner_model: str  # the default for steps other than chapters
     writer_model: str  # the default for chapters
-    genre_name: str
+    genre_name: str  # the app's name for its genre
+    genre_context_name: str  # the prompts' {genre_name} (for runs from before: `genre_name`)
     genre_guidance: dict[str, str]
     story_prompt: str
     settings: GenerationSettings

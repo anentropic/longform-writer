@@ -218,7 +218,7 @@ Prompts use Python `str.format` placeholders. Write literal braces as `{{` and `
 |---|---|
 | `{story_prompt}` | the story prompt entered in the UI |
 | `{background_context}` | the background context entered in the UI, under a `Background context:` heading (empty if none); for a sequel, followed by the previous story (see [Sequels](#sequels)) |
-| `{genre_name}` | the selected genre |
+| `{genre_name}` | the genre's context name (see [Genres](#genres)) |
 | `{genre_guidance}` | the genre's guidance for *this prompt* (empty if none) |
 | `{n_chapters}`, `{words_per_chapter}` | run settings |
 | `{chapter_number}` | chapter prompts only |
@@ -235,13 +235,14 @@ Unknown placeholders and missing prompt files are reported at startup.
 
 Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. Choose a genre under **Edit genre** to change it, or click **New genre**, then **Save genre**. A genre has:
 
-- a **Name**, which fills the prompts' `{genre_name}`. Two genres can't share a name (whatever its case), to keep the dropdowns clear.
+- a **Name**, what the app calls it: in the dropdowns, the Workspace, the Library and the downloads. Two genres can't share a name (whatever its case), to keep the dropdowns clear.
+- a **Context name**, what the model is told the genre is: it fills the prompts' `{genre_name}` and heads each guidance (`Genre guidance (<context name>):`). Left empty, it's saved as the name; after that, the two are separate, so renaming a genre doesn't change what the model is told. The planning download shows it beside the name when they differ.
 - **Background context**, which pre-fills the New story form's.
 - **Guidance** for each prompt with a `{genre_guidance}` slot (one box each, labelled like the New story form's). It pre-fills that form's guidance boxes, and goes into that prompt's slot. Guidance can target any stage, including individual chapter prompts, the editor, the Revise chat and prompts you add yourself. Guidance for a prompt that no longer has a slot is kept, but not used, and the tab says so.
 
-Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps its own copy of the genre's id and name (the id is in the bundle's `metadata.json` as `genre_id`), and of the background and guidance as you edited them on the New story form. Changing or deleting a genre doesn't change stories already written.
+Each genre has an id (a uuid), so renaming it keeps it the same genre. Once a story is created it doesn't depend on its genre: it keeps its own copy of the genre's id, name and context name (in the bundle's `metadata.json` as `genre_id`, `genre` and `genre_context_name`), and of the background and guidance as you edited them on the New story form. Changing or deleting a genre doesn't change stories already written.
 
-**↩ Reuse** and **➕ Sequel** carry the story's own genre over, not the Genres tab's: the form's genre shows as *<name> (from the story)*, with the story's guidance, and the new story gets the same genre id and name, even if the genre has since been renamed, changed or deleted. Pick another genre to switch to it, or back to the story's.
+**↩ Reuse** and **➕ Sequel** carry the story's own genre over, not the Genres tab's: the form's genre shows as *<name> (from the story)*, with the story's guidance, and the new story gets the same genre id, name and context name, even if the genre has since been renamed, changed or deleted. Pick another genre to switch to it, or back to the story's.
 
 Genres used to be in `genres.yaml`. The database starts with no genres, whether it's new or upgraded, so add them in the Genres tab before starting a story. Stories written before keep working as they were: each has its own genre name, background and guidance (they have no genre id). `config.yaml` no longer takes `genres_file`.
 

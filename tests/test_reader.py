@@ -31,6 +31,7 @@ def write_story(
             planner_model="plan/model",
             writer_model="write/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A detective who is also the victim.",
             settings=workspace.config.generation,

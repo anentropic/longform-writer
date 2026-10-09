@@ -69,10 +69,11 @@ MINIMAL_PROMPTS = {
 
 NOIR = Genre(
     "Noir",
+    context_name="Noir",
     background="The city never forgets.",
     guidance={"brainstorm": "Rain and regret.", "chapter_last": "End badly."},
 )
-PLAIN = Genre("Plain")
+PLAIN = Genre("Plain", context_name="Plain")
 # the `repo` fixture's genres
 GENRES = {genre.name: genre for genre in (NOIR, PLAIN)}
 
@@ -131,6 +132,7 @@ def create_run(
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance=NOIR.guidance,
             story_prompt="A detective who is also the victim.",
             settings=workspace.config.generation,

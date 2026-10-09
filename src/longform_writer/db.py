@@ -67,7 +67,8 @@ CREATE TABLE IF NOT EXISTS runs (
     copied_from TEXT,
     published_at TEXT,
     written_at TEXT,
-    genre_id TEXT
+    genre_id TEXT,
+    genre_context_name TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -151,6 +152,7 @@ CREATE TABLE IF NOT EXISTS run_guidance (
 CREATE TABLE IF NOT EXISTS genres (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    context_name TEXT NOT NULL,
     background TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -291,9 +293,12 @@ _MIGRATIONS = {
     # a written step's latest version when it was put back in review, for Cancel
     15: ["ALTER TABLE steps ADD COLUMN review_from INTEGER"],
     # genres moved from genres.yaml into the database, which starts with none. A run keeps
-    # its genre's id (none for older runs), and its guidance moves into a table of its own
+    # its genre's id (none for older runs) and context name (the name its prompts were given),
+    # and its guidance moves into a table of its own
     16: [
         "ALTER TABLE runs ADD COLUMN genre_id TEXT",
+        "ALTER TABLE runs ADD COLUMN genre_context_name TEXT NOT NULL DEFAULT ''",
+        "UPDATE runs SET genre_context_name = genre_name",
         """CREATE TABLE IF NOT EXISTS run_guidance (
             run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
             prompt_name TEXT NOT NULL,
@@ -307,6 +312,7 @@ _MIGRATIONS = {
         """CREATE TABLE IF NOT EXISTS genres (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            context_name TEXT NOT NULL,
             background TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
@@ -456,9 +462,9 @@ class Repository:
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
-                    genre_id, genre_name, story_prompt, background, settings_json, mode,
-                    editor_json, previous_story_json, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    genre_id, genre_name, genre_context_name, story_prompt, background,
+                    settings_json, mode, editor_json, previous_story_json, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -467,6 +473,7 @@ class Repository:
                     run.writer_model,
                     run.genre_id,
                     run.genre_name,
+                    run.genre_context_name,
                     run.story_prompt,
                     run.background,
                     run.settings.model_dump_json(),
@@ -1081,8 +1088,8 @@ class Repository:
 
         Raises ValueError if another genre has its name (in any case).
         """
-        if not genre.name.strip():
-            raise ValueError("A genre needs a name")
+        if not genre.name.strip() or not genre.context_name.strip():
+            raise ValueError("A genre needs a name and a context name")
         now = _ts(_now())
         with self._connect() as conn:
             clash = conn.execute(
@@ -1091,12 +1098,12 @@ class Repository:
             if clash:
                 raise ValueError(f"There's already a genre called {clash['name']!r}")
             conn.execute(
-                """INSERT INTO genres (id, name, background, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO genres (id, name, context_name, background, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (id) DO UPDATE SET
-                    name = excluded.name, background = excluded.background,
-                    updated_at = excluded.updated_at""",
-                (genre.id, genre.name, genre.background, now, now),
+                    name = excluded.name, context_name = excluded.context_name,
+                    background = excluded.background, updated_at = excluded.updated_at""",
+                (genre.id, genre.name, genre.context_name, genre.background, now, now),
             )
             conn.execute("DELETE FROM genre_guidance WHERE genre_id = ?", (genre.id,))
             conn.executemany(
@@ -1275,6 +1282,7 @@ def _genre_from_row(row: sqlite3.Row) -> Genre:
     return Genre(
         id=row["id"],
         name=row["name"],
+        context_name=row["context_name"],
         background=row["background"],
         guidance=cast("dict[str, str]", json.loads(row["guidance"])),
     )
@@ -1292,6 +1300,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         writer_model=row["writer_model"],
         genre_id=row["genre_id"],
         genre_name=row["genre_name"],
+        genre_context_name=row["genre_context_name"],
         genre_guidance=cast("dict[str, str]", json.loads(row["guidance"])),
         story_prompt=row["story_prompt"],
         settings=GenerationSettings.model_validate_json(row["settings_json"]),

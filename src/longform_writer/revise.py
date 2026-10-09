@@ -445,7 +445,7 @@ async def editor_pass(
         editor = plan_editor(
             workspace,
             model_id=current.model_id,
-            genre_name=run.genre_name,
+            genre_name=run.genre_context_name,
             story_prompt=run.story_prompt,
             settings=run.settings,
             genre_guidance=run.genre_guidance,
@@ -804,7 +804,7 @@ def _run_prompt(workspace: Workspace, run: RunRecord, prompt_name: str) -> str:
     return render_run_prompt(
         workspace,
         prompt_name,
-        genre_name=run.genre_name,
+        genre_name=run.genre_context_name,
         story_prompt=run.story_prompt,
         settings=run.settings,
         genre_guidance=run.genre_guidance,
