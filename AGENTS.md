@@ -16,12 +16,18 @@ Private Python application (not a published library). Docs live in README.md onl
   prompts are snapshotted per run at creation (`pipeline.plan_steps`), so config edits don't
   change existing runs; `pipeline.plan_completion` can only append trailing steps
 - Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
-  `StepSettings.reasoning` effort (from the run's `planner_reasoning`/`writer_reasoning`, the
-  editor's, or Step settings) replaces its level in `llm.make_model_settings` and survives a
+  `StepSettings.reasoning` effort (from a pipeline step's own `reasoning`, else the run's
+  `planner_reasoning`/`writer_reasoning`; the editor's; or Step settings) replaces its level in `llm.make_model_settings` and survives a
   model switch (`with_model`). Revise rounds use each model's own. A model's `efforts` in
   `config.models` are taken out into `AppConfig.model_efforts` (not sent); the UI refuses an
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate
+- Config (`config.AppConfig`) mirrors `config.yaml`: `planner`/`writer` (`RoleConfig`:
+  model, reasoning), `editor` (its `max_tokens` is the editor's own, not the story's),
+  `generation` (story defaults), `retries`. A run's settings
+  are a `GenerationSettings` snapshot, assembled by `AppConfig.run_defaults` and stored as
+  is, so its shape doesn't follow the config's. Moved keys fail with where they went
+  (`_moved_keys`)
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - Genres (`domain.Genre`: a uuid `id`, name, context name, background, guidance per prompt)
   are in the
@@ -41,6 +47,10 @@ Private Python application (not a published library). Docs live in README.md onl
   box per `ui._guidance_slots` and keeps guidance for other prompts (`_unused_guidance_note`)
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
+- A story's title (`export.story_title`) is the user's own (`runs.custom_title`, set any time:
+  `repo.set_custom_title`), else Finalise's (`runs.title`), else a stand-in from the prompt.
+  Finalise never writes `custom_title`; a copy, fork or sequel gets the original's title
+  with a mark (`export.marked_title`: `COPY_MARK`, `FORK_MARK`, `SEQUEL_MARK`) as its own
 - Each step's outputs are saved as versions (`step_versions`: writer, editor, feedback);
   `pipeline._process_step` writes, edits (chapters, if the run has an editor), revises on
   pending feedback, then promotes the latest version to `steps.output` or, in an interactive
@@ -60,8 +70,15 @@ Private Python application (not a published library). Docs live in README.md onl
   re-renders a chapter's prompt (`pipeline.reword_prompt`, only while its prompt file still
   renders its snapshot). `repo.fork_run` copies a run, puts a done step in review and clears the
   steps after it (and their versions, the revision rounds, and a Finalise to be redone).
-  The editor reruns on a chapter whose latest writer version it hasn't edited
-  (`_needs_editor`). A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  In a one-shot run, the editor reruns on a chapter whose latest writer version it hasn't
+  edited (`_needs_editor`). In review it only proposes: `repo.request_edits` (Accept, for a
+  story with an editor, unless the latest version is the editor's; or Run editor) adds an
+  `editor` version with no text, with the pass's editor on it (`step_versions.editor_json`:
+  the chapter's, `steps.editor_json`, set by Step settings, else the run's; Run editor's boxes
+  change it for that pass only), and whether to accept after (`accepting`); `_propose` fills its
+  `proposals`, and `pipeline.decide_edits` (Apply ticked / Reject all) gives it its text, the
+  UI then promoting it if `accepting`. `StepRecord.pending` is a version without text yet
+  (`pending_feedback`, `pending_edits`): the review actions wait while there is one. A `pending` step's saved draft (e.g. a stopped run's) is written again if
   an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
@@ -98,8 +115,9 @@ Private Python application (not a published library). Docs live in README.md onl
   versions), or refuses if `text_as_of` finds any step's text from then lost. `applied_at` is set only
   when a round applied something.
   `apply_round`/`restore_steps` first save a step's output as a version if it has none, so
-  pre-version text is never lost. `apply_to_copy` copies the run (`repo.copy_run`, every table
-  in `db._RUN_TABLES`: add a new per-run table there) and applies the ticked edits to the copy
+  pre-version text is never lost. `revise.copy_story` copies the run (`repo.copy_run`, every table
+  in `db._RUN_TABLES`: add a new per-run table there) and marks its title (Copy);
+  `apply_to_copy` applies the ticked edits to such a copy
 - The Revise tab's edit cards come from `@gr.render` on `proposal_key`; `render` only changes
   that key when a different round awaits a decision, so the timer doesn't reset the ticks
 - Schema changes: bump `db.SCHEMA_VERSION`, add a `_MIGRATIONS` entry, and update `_SCHEMA`

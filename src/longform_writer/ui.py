@@ -25,8 +25,11 @@ from longform_writer.domain import (
     new_genre_id,
 )
 from longform_writer.export import (
+    FORK_MARK,
+    SEQUEL_MARK,
     delete_exports,
     edits_markdown,
+    marked_title,
     models_used,
     planning_markdown,
     planning_overview_markdown,
@@ -45,6 +48,7 @@ from longform_writer.pipeline import (
     StepFailedError,
     changed_since_draft,
     chapter_max_tokens,
+    decide_edits,
     format_finalise,
     parse_finalise,
     plan_completion,
@@ -65,6 +69,7 @@ from longform_writer.revise import (
     REVISABLE_STATUSES,
     apply_decisions,
     apply_to_copy,
+    copy_story,
     default_targets,
     edit_fit,
     editor_pass,
@@ -83,6 +88,7 @@ if TYPE_CHECKING:
     from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
+        EditorSettings,
         EditStatus,
         PlannedStep,
         RevisionEdit,
@@ -91,6 +97,7 @@ if TYPE_CHECKING:
         StepEdit,
         StepRecord,
         StepSettings,
+        StepVersion,
     )
     from longform_writer.jobs import JobManager
     from longform_writer.llm import ModelFactory
@@ -201,7 +208,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     genre_choices = _genre_choices(genres)
     # the New story form starts with the first genre's text (refreshed on load: see load_genres)
     first_genre = genres[0] if genres else Genre("")
-    gen = config.generation
+    gen = config.run_defaults
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
     # review and revise actions check the run's state, then act on it: one at a time, so
@@ -326,9 +333,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         )
                         editor_reasoning = gr.Dropdown(
                             REASONING_CHOICES,
-                            value=DEFAULT_CHOICE,
+                            value=config.editor.reasoning or DEFAULT_CHOICE,
                             label="Editor reasoning",
                             info=REASONING_INFO,
+                        )
+                        editor_max_tokens = gr.Number(
+                            config.editor.max_tokens,
+                            precision=0,
+                            minimum=0,
+                            label="Editor max tokens per reply",
+                            info="0: no limit but the model's. The editor's own, not the story's",
                         )
                     with gr.Accordion("Advanced", open=False):
                         temperature = gr.Slider(
@@ -365,6 +379,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 with gr.Column(visible=False) as detail:
                     run_header = gr.Markdown()
+                    # the user's own title, loaded on choosing a run (not by `render`, which
+                    # would replace what's being typed)
+                    with gr.Row(equal_height=True):
+                        title_box = gr.Textbox(
+                            label="Title",
+                            placeholder="Finalise's title",
+                            info="Your own title for the story, which Finalise's doesn't "
+                            "replace. Empty: the one Finalise gives it",
+                            max_lines=1,
+                            scale=4,
+                        )
+                        save_title_btn = gr.Button("Save title", scale=1)
                     # the whole story: its downloads, the Library, and deleting it
                     with gr.Row(equal_height=True):
                         story_dl = gr.DownloadButton("Story (.md)", visible=False)
@@ -375,6 +401,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             label="Published",
                             info=f"In the Library tab (marked {PUBLISHED_MARK} in the list)",
                         )
+                        copy_story_btn = gr.Button("Copy")
                         delete_btn = gr.Button("Delete", visible=False)
                         confirm_delete_btn = gr.Button(
                             "Confirm delete", variant="stop", visible=False
@@ -395,6 +422,23 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     feedback_options=None,
                                     group_consecutive_messages=False,
                                 )
+                                # "run_id:step:version" while the editor's edits await a
+                                # decision; the cards are rebuilt only when it changes
+                                review_edits_key = gr.State(None)
+                                review_ticked = gr.State([])
+
+                                @gr.render(
+                                    inputs=review_edits_key, triggers=[review_edits_key.change]
+                                )
+                                def review_edit_cards(key: str | None) -> None:
+                                    if key:
+                                        _review_edit_cards(repo, key, review_ticked)
+
+                                with gr.Row():
+                                    apply_edits_btn = gr.Button(
+                                        "Apply ticked", variant="primary", visible=False
+                                    )
+                                    reject_edits_btn = gr.Button("Reject all", visible=False)
                                 with gr.Group():
                                     feedback_box = gr.Textbox(
                                         lines=3,
@@ -420,6 +464,32 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         scale=3,
                                     )
                                     regenerate_btn = gr.Button("Regenerate", scale=1)
+                                with gr.Column(visible=False) as review_editor:
+                                    review_editor_note = gr.Markdown()
+                                    # for one Run editor pass: the chapter's editor is unchanged
+                                    with gr.Group(), gr.Row(equal_height=True):
+                                        pass_editor_model = gr.Dropdown(
+                                            model_choices,
+                                            value=None,
+                                            allow_custom_value=True,
+                                            label="Editor model",
+                                            info="This pass only. Empty: the chapter's editor's",
+                                            scale=2,
+                                        )
+                                        pass_editor_reasoning = gr.Dropdown(
+                                            REASONING_CHOICES,
+                                            value=None,
+                                            label="Editor reasoning",
+                                            info="Empty: its own",
+                                        )
+                                        pass_editor_max_tokens = gr.Number(
+                                            None,
+                                            precision=0,
+                                            minimum=0,
+                                            label="Editor max tokens",
+                                            info="0: no limit. Empty: its own",
+                                        )
+                                        run_editor_btn = gr.Button("Run editor", scale=1)
                             # settings saved for when steps are next written: nothing is written now
                             with gr.Accordion(
                                 "Step settings", open=False, visible=False
@@ -430,7 +500,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         value=None,
                                         label="Steps",
                                         info="Saved for when they're written; the step in "
-                                        "review's are for its feedback and Regenerate",
+                                        "review's are for its feedback and Regenerate. With "
+                                        "chapters, the editor's boxes show too",
                                         scale=2,
                                     )
                                     settings_model = gr.Dropdown(
@@ -470,6 +541,30 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         value=None,
                                         label="Reasoning",
                                         info=f"Empty: each step keeps its own. {REASONING_INFO}",
+                                    )
+                                # shown once the steps chosen include chapters
+                                with gr.Row(visible=False) as settings_editor:
+                                    settings_editor_model = gr.Dropdown(
+                                        model_choices,
+                                        value=None,
+                                        allow_custom_value=True,
+                                        label="Editor model (chapters)",
+                                        info="The editor's, for Run editor; and Accept and "
+                                        "one-shot passes if the story has an editor. Empty: each "
+                                        "keeps its own",
+                                    )
+                                    settings_editor_reasoning = gr.Dropdown(
+                                        REASONING_CHOICES,
+                                        value=None,
+                                        label="Editor reasoning (chapters)",
+                                        info="Empty: each keeps its own",
+                                    )
+                                    settings_editor_max_tokens = gr.Number(
+                                        None,
+                                        precision=0,
+                                        minimum=0,
+                                        label="Editor max tokens (chapters)",
+                                        info="0: no limit. Empty: each keeps its own",
                                     )
                                 settings_btn = gr.Button("Save settings")
                             with (
@@ -750,6 +845,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             planner_effort: str | None,
             writer_effort: str | None,
             editor_effort: str | None,
+            editor_tokens: float | None,
             *per_step: str | None,
         ) -> tuple[Any, str | None, str]:
             step_model_values = per_step[: len(step_models)]
@@ -820,6 +916,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     genre_guidance=guidance,
                     background=context or "",
                     reasoning=_effort(editor_effort),
+                    max_tokens=int(editor_tokens) if editor_tokens else None,
                 )
             check_efforts(
                 [
@@ -842,6 +939,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     editor=editor,
                     previous_story=previous_story,
                     genre_id=genre_id,
+                    custom_title=marked_title(
+                        previous_story.title if previous_story else None, SEQUEL_MARK
+                    ),
                 ),
                 steps,
             )
@@ -852,13 +952,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         # --- Workspace ---
 
         def render(
-            run_id: str | None, previous: str | None, current_key: str | None = None
+            run_id: str | None,
+            previous: str | None,
+            current_key: str | None = None,
+            review_key: str | None = None,
         ) -> list[Any]:
             """
             Refresh the workspace; `previous=None` forces it, else unchanged views are skipped.
 
             `current_key` is `proposal_key`'s value: it's only replaced (rebuilding the edit
             cards and their ticks) when a different round's edits await a decision.
+            `review_key`, `review_edits_key`'s, likewise for the editor's edits in review.
             """
             runs = repo.list_runs()
             run = next((r for r in runs if r.id == run_id), None)
@@ -879,6 +983,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             ]
             if current_key is not None:
                 hidden[view_outputs.index(proposal_key)] = None
+            if review_key is not None:
+                hidden[view_outputs.index(review_edits_key)] = None
             if run is None:
                 return hidden
             steps = repo.get_steps(run.id)
@@ -900,10 +1006,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             round_open = any(r.status in ("working", "ready") for r in rounds)
             settings_choices = _settings_choices(steps)
             can_review = (
-                waiting
-                and review is not None
-                and review.pending_feedback is None
-                and not round_open
+                waiting and review is not None and review.pending is None and not round_open
             )
             return [
                 current,
@@ -940,6 +1043,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 *edit_view(steps, editable=not active),
                 gr.Checkbox(value=run.published_at is not None, interactive=has_story),
                 _chapter_nav(steps),
+                *review_editor_view(run, review, review_key, can_decide=waiting and not round_open),
+                gr.Button(interactive=can_review),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
@@ -995,6 +1100,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             save_edit_btn,
             published,
             chapter_nav,
+            review_edits_key,
+            review_ticked,
+            apply_edits_btn,
+            reject_edits_btn,
+            review_editor,
+            review_editor_note,
+            run_editor_btn,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -1003,6 +1115,37 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             summary_view,
             steps_table,
         ]
+
+        def review_editor_view(
+            run: RunRecord, review: StepRecord | None, current_key: str | None, *, can_decide: bool
+        ) -> list[Any]:
+            """
+            The review panel's editor outputs, in `view_outputs` order (but Run editor's).
+
+            The edit cards' key (and ticks: all, at first) only change when other edits await
+            a decision.
+            """
+            pending = review.pending_edits if review else None
+            proposals = pending.proposals if pending else None
+            key = (
+                f"{run.id}:{review.step.index}:{pending.version}"
+                if review and pending and proposals is not None and can_decide
+                else None
+            )
+            key_outputs: list[Any] = (
+                [gr.update()] * 2
+                if key == current_key
+                else [key, list(range(1, len(proposals or []) + 1))]
+            )
+            then = " & accept" if review and review.accepting else ""
+            chapter = review is not None and review.step.kind == "chapter"
+            return [
+                *key_outputs,
+                gr.Button(f"Apply ticked{then}", visible=key is not None),
+                gr.Button(f"Reject all{then}", visible=key is not None),
+                gr.Column(visible=chapter),
+                _editor_info(run, review) if review and chapter else "",
+            ]
 
         def revise_view(
             run: RunRecord,
@@ -1051,10 +1194,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=editable),
             ]
 
-        def force_render(run_id: str | None, current_key: str | None = None) -> list[Any]:
-            return render(run_id, previous=None, current_key=current_key)
+        def force_render(
+            run_id: str | None, current_key: str | None = None, review_key: str | None = None
+        ) -> list[Any]:
+            return render(run_id, previous=None, current_key=current_key, review_key=review_key)
 
-        render_inputs: list[Any] = [selected_run, proposal_key]
+        render_inputs: list[Any] = [selected_run, proposal_key, review_edits_key]
 
         new_story_inputs: list[Any] = [
             planner_model,
@@ -1076,6 +1221,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             planner_reasoning,
             writer_reasoning,
             editor_reasoning,
+            editor_max_tokens,
             *step_models,
             *guidance_boxes,
         ]
@@ -1143,6 +1289,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 s.planner_reasoning or DEFAULT_CHOICE,
                 s.writer_reasoning or DEFAULT_CHOICE,
                 (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
+                run.editor.settings.max_tokens if run.editor else config.editor.max_tokens,
                 *_step_model_overrides(pipeline, run, steps),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
@@ -1184,7 +1331,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[selected_run, tabs, *new_story_inputs],
         ).then(force_render, inputs=render_inputs, outputs=view_outputs)
         refresh.click(force_render, inputs=render_inputs, outputs=view_outputs)
-        timer.tick(render, inputs=[selected_run, fingerprint, proposal_key], outputs=view_outputs)
+        timer.tick(
+            render,
+            inputs=[selected_run, fingerprint, proposal_key, review_edits_key],
+            outputs=view_outputs,
+        )
         app.load(force_render, inputs=render_inputs, outputs=view_outputs)
 
         def complete_run(run_id: str | None) -> None:
@@ -1210,17 +1361,68 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     repo.replace_steps_from(run.id, start, added)
                 jobs.submit(run.id)
 
-        def step_in_review(run_id: str | None) -> tuple[RunRecord, StepRecord]:
-            """The run and its step waiting for review; a gr.Error if there isn't one."""
+        def step_in_review(
+            run_id: str | None, *, deciding: bool = False
+        ) -> tuple[RunRecord, StepRecord]:
+            """
+            The run and its step waiting for review; a gr.Error if there isn't one.
+
+            With `deciding`, the step must have the editor's edits awaiting a decision (else,
+            nothing pending).
+            """
             run = repo.get_run(run_id) if run_id else None
             if run is None or run.status != "awaiting_review" or jobs.is_active(run.id):
                 raise gr.Error("This run isn't waiting for review")
             record = next((r for r in repo.get_steps(run.id) if r.status == "review"), None)
-            if record is None or record.pending_feedback is not None:
+            pending = record.pending if record else None
+            if record is None or (pending is not None) != deciding:
                 raise gr.Error("This run isn't waiting for review")
+            if deciding and (pending is None or pending.proposals is None):
+                raise gr.Error("The editor's edits aren't ready yet")
             if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
                 raise gr.Error("Decide on the Revise tab's proposed edits first")
             return run, record
+
+        def chapter_editor(run: RunRecord, record: StepRecord) -> EditorSettings:
+            """
+            A chapter's editor (from Step settings); else the story's; else one on its writer.
+
+            The last uses `prompts/editor.md` as it is now, as the Revise tab's editor does.
+            """
+            return (
+                record.editor
+                or run.editor
+                or plan_editor(
+                    workspace,
+                    model_id=run.writer_model,
+                    genre_name=run.genre_context_name,
+                    story_prompt=run.story_prompt,
+                    settings=run.settings,
+                    genre_guidance=run.genre_guidance,
+                    background=run.background,
+                    max_tokens=config.editor.max_tokens,
+                )
+            )
+
+        def edited_editor(
+            editor: EditorSettings,
+            model_id: str,
+            reasoning: str | None,
+            max_tokens: float | None = None,
+        ) -> EditorSettings:
+            """
+            An editor on another model (with that model's settings), reasoning and/or max_tokens.
+
+            A max_tokens of 0 is no limit; None keeps the editor's own.
+            """
+            settings = editor.settings
+            if model_id and model_id != editor.model_id:
+                settings = with_model(settings, model_id)
+            if reasoning:
+                settings = replace(settings, reasoning=_effort(reasoning))
+            if max_tokens is not None:
+                settings = replace(settings, max_tokens=int(max_tokens) or None)
+            return replace(editor, model_id=model_id or editor.model_id, settings=settings)
 
         def send_feedback(run_id: str | None, feedback: str | None) -> str:
             """Ask for a revision of the step in review; clears the feedback box."""
@@ -1239,12 +1441,26 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return ""
 
         def accept(run_id: str | None, *, finish: bool) -> None:
+            """
+            Accept the step in review, a story's chapter once the editor's edits are decided.
+
+            The chapter's editor goes over the latest version, unless it's the editor's own.
+            """
             with review_lock:
                 run, record = step_in_review(run_id)
-                try:
-                    promote(repo, run.id, record)
-                except StepFailedError as e:
-                    raise gr.Error(str(e)) from e
+                latest = record.versions[-1] if record.versions else None
+                if (
+                    run.editor is not None
+                    and record.step.kind == "chapter"
+                    and (latest is None or latest.source != "editor")
+                ):
+                    editor = chapter_editor(run, record)
+                    repo.request_edits(run.id, record.step.index, editor, accepting=True)
+                else:
+                    try:
+                        promote(repo, run.id, record)
+                    except StepFailedError as e:
+                        raise gr.Error(str(e)) from e
                 if finish:
                     repo.set_mode(run.id, "one-shot")
                 jobs.submit(run.id)
@@ -1256,6 +1472,68 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def accept_finish(run_id: str | None) -> None:
             """Accept it, then run the rest without pausing for review."""
             accept(run_id, finish=True)
+
+        def run_review_editor(
+            run_id: str | None,
+            model_id: str | None = None,
+            reasoning: str | None = None,
+            max_tokens: float | None = None,
+        ) -> tuple[None, None, None]:
+            """
+            Have the chapter's editor propose edits to the chapter in review.
+
+            A model, reasoning or max_tokens chosen is for this pass only: the chapter's editor
+            stays as it was. Resets the choices.
+            """
+            with review_lock:
+                run, record = step_in_review(run_id)
+                if record.step.kind != "chapter":
+                    raise gr.Error("The editor edits chapters")
+                editor = edited_editor(
+                    chapter_editor(run, record), (model_id or "").strip(), reasoning, max_tokens
+                )
+                check_efforts([(editor.model_id, editor.settings.reasoning)])
+                repo.request_edits(run.id, record.step.index, editor, accepting=False)
+                jobs.submit(run.id)
+            return None, None, None
+
+        def decide_review_edits(
+            run_id: str | None, key: str | None, numbers: Sequence[int]
+        ) -> None:
+            """
+            Apply the ticked editor's edits (rejecting the rest), then accept if asked to.
+
+            `key` names the edits ticked ("run_id:step:version"): refused if others await now.
+            """
+            with review_lock:
+                run, record = step_in_review(run_id, deciding=True)
+                pending = record.pending_edits
+                assert pending is not None
+                if key != f"{run.id}:{record.step.index}:{pending.version}":
+                    raise gr.Error("These edits have been decided since: review the latest ones")
+                decided = decide_edits(repo, run.id, record.step.index, set(numbers))
+                if record.accepting:
+                    accepted = next(r for r in repo.get_steps(run.id) if r.status == "review")
+                    try:
+                        promote(repo, run.id, accepted)
+                    except StepFailedError as e:
+                        raise gr.Error(str(e)) from e
+                    jobs.submit(run.id)
+            applied = sum(p.status == "applied" for p in decided)
+            stale = sum(p.status == "stale" for p in decided)
+            gr.Info(
+                f"Applied {applied} of the editor's {len(decided)} edits"
+                + (f" ({stale} no longer fitted)" if stale else "")
+                + (": accepted" if record.accepting else "")
+            )
+
+        def apply_review_edits(
+            run_id: str | None, key: str | None, numbers: list[int] | None
+        ) -> None:
+            decide_review_edits(run_id, key, numbers or [])
+
+        def reject_review_edits(run_id: str | None, key: str | None) -> None:
+            decide_review_edits(run_id, key, [])
 
         def cancel_review(run_id: str | None) -> None:
             """Take the step out of review, keeping its drafts; the run pauses."""
@@ -1310,28 +1588,40 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             min_p: float | None,
             max_tokens: float | None,
             reasoning: str | None = None,
-        ) -> tuple[None, None, None, None, None, None, str]:
+            editor_model: str | None = None,
+            editor_reasoning: str | None = None,
+            editor_max_tokens: float | None = None,
+        ) -> tuple[Any, ...]:
             """
             Save a model and settings for the chosen steps, for when they're next written.
 
             Empty choices keep each step's own; reasoning's DEFAULT_CHOICE goes back to each
             model's own. Every step not written yet (`ALL_AHEAD`) also sets the story's
-            defaults, but for the word count, which is each chapter's own, and reasoning.
-            Resets the choices.
+            defaults, but for the word count, which is each chapter's own, and reasoning. The
+            editor's model, reasoning and max_tokens are each chapter's (and the story's editor,
+            if it has one, for every step not written yet). Resets the choices.
             """
             chosen = (model_id or "").strip()
+            editor_chosen = (editor_model or "").strip()
             values = (words, temperature, min_p, max_tokens)
             if not target:
                 raise gr.Error("Choose the steps")
-            if not chosen and not reasoning and all(v is None for v in values):
+            writer_change = bool(chosen or reasoning) or any(v is not None for v in values)
+            editor_change = bool(editor_chosen or editor_reasoning) or (
+                editor_max_tokens is not None
+            )
+            if not writer_change and not editor_change:
                 raise gr.Error("Choose a model or a setting to change")
             with review_lock:
                 run = paused_run(run_id, "Changing settings")
                 records = _settings_targets(repo.get_steps(run.id), target)
                 if not records:
                     raise gr.Error("Those steps have all been written")
-                if words is not None and not any(r.step.kind == "chapter" for r in records):
+                chapters = [r for r in records if r.step.kind == "chapter"]
+                if words is not None and not chapters:
                     raise gr.Error("The word count is for chapters")
+                if editor_change and not chapters:
+                    raise gr.Error("The editor's settings are for chapters")
                 common: dict[str, float | int | None] = {
                     k: v
                     for k, v in (("temperature", temperature), ("min_p", min_p))
@@ -1367,16 +1657,58 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     if reasoning:
                         settings = replace(settings, reasoning=_effort(reasoning))
                     models.append((step.index, model, replace(settings, **own)))
-                check_efforts((model, settings.reasoning) for _, model, settings in models)
+                editors = (
+                    {
+                        r.step.index: edited_editor(
+                            chapter_editor(run, r),
+                            editor_chosen,
+                            editor_reasoning,
+                            editor_max_tokens,
+                        )
+                        for r in chapters
+                    }
+                    if editor_change
+                    else {}
+                )
+                story_editor = (
+                    edited_editor(run.editor, editor_chosen, editor_reasoning, editor_max_tokens)
+                    if editors and run.editor and target == ALL_AHEAD
+                    else None
+                )
+                check_efforts(
+                    [
+                        *((model, settings.reasoning) for _, model, settings in models),
+                        *((e.model_id, e.settings.reasoning) for e in editors.values()),
+                    ]
+                )
                 defaults = (
                     run.settings.model_copy(update={k: getattr(story, k) for k in common})
                     if target == ALL_AHEAD
                     else None
                 )
-                repo.set_step_settings(run.id, models, prompts=prompts, run_settings=defaults)
+                repo.set_step_settings(
+                    run.id,
+                    models if writer_change else [],
+                    prompts=prompts,
+                    run_settings=defaults,
+                    editors=editors,
+                    run_editor=story_editor,
+                )
                 saved = describe_settings(run.id, target)
             gr.Info(f"Saved for {_settings_label(records)}")
-            return None, None, None, None, None, None, saved
+            return *[None] * len(settings_values), saved
+
+        def choose_settings_steps(run_id: str | None, target: str | None) -> tuple[Any, ...]:
+            """
+            Describe the chosen steps; the editor's boxes show only if they include chapters.
+
+            Hidden, the boxes are emptied, so a save doesn't send what they held.
+            """
+            run = repo.get_run(run_id) if run_id else None
+            records = _settings_targets(repo.get_steps(run.id), target) if run and target else []
+            chapters = any(r.step.kind == "chapter" for r in records)
+            empty: list[Any] = [gr.update() if chapters else None] * 3
+            return describe_settings(run_id, target), gr.Row(visible=chapters), *empty
 
         def describe_settings(run_id: str | None, target: str | None) -> str:
             """The chosen steps' models and settings now."""
@@ -1402,6 +1734,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.review_step(run.id, record.step.index)
             gr.Info(f"{record.step.label} is in review: accept it to carry on")
 
+        def copy_whole_story(run_id: str | None) -> str:
+            """Copy the story as it is, as a new one to take its own way; selects the copy."""
+            with review_lock:
+                run = paused_run(run_id, "Copying")
+                copy_id = uuid.uuid4().hex
+                copy_story(repo, run.id, copy_id)
+            gr.Info(f"Copied {story_title(run)}: the original is unchanged")
+            return copy_id
+
         def fork(run_id: str | None, index: int | None) -> str:
             """Copy the run to continue interactively from the chosen step; selects the copy."""
             if index is None:
@@ -1413,12 +1754,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     raise gr.Error("Fork from a step that's been written")
                 fork_id = uuid.uuid4().hex
                 repo.fork_run(run.id, fork_id, record.step.index)
+                # from the original's title, as a Finalise to be written again clears the fork's
+                if title := marked_title(run.custom_title or run.title, FORK_MARK):
+                    repo.set_custom_title(fork_id, title)
             gr.Info(f"Forked from {record.step.label}: review it to continue")
             return fork_id
 
-        def clear_choices() -> tuple[None, None, str, None, None, None, None, None, None, str]:
-            """Forget the steps chosen, Regenerate's model and the settings for another run."""
-            return None, None, SAME_MODEL, None, None, None, None, None, None, ""
+        def clear_choices() -> tuple[Any, ...]:
+            """
+            Forget the steps chosen, Regenerate's model and the settings for another run.
+
+            Run editor's choices for one pass too.
+            """
+            return None, None, SAME_MODEL, *[None] * len(settings_values), "", None, None, None
 
         # --- Revise (finished stories, or paused ones) ---
 
@@ -1722,6 +2070,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     repo.delete_run(run_id)
                     delete_exports(run_id, config.exports_dir)
 
+        def load_title(run_id: str | None) -> str:
+            """The run's own title, for the Title box."""
+            run = repo.get_run(run_id) if run_id else None
+            return (run.custom_title or "") if run else ""
+
+        def save_title(run_id: str | None, value: str | None) -> str:
+            """Give the story its own title, or none (Finalise's); tidies the box."""
+            run = repo.get_run(run_id) if run_id else None
+            if run is None:
+                raise gr.Error("That run no longer exists")
+            title = " ".join((value or "").split())
+            repo.set_custom_title(run.id, title or None)
+            gr.Info(f"Titled {title}" if title else "Title cleared: it goes by Finalise's")
+            return title
+
         def set_published(run_id: str | None, value: bool) -> None:
             """Put the story in the Library, or take it out."""
             run = repo.get_run(run_id) if run_id else None
@@ -1865,14 +2228,26 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         send_btn.click(
             send_feedback, inputs=[selected_run, feedback_box], outputs=feedback_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
-        for button, accept_fn in (
+        for button, review_fn in (
             (accept_btn, accept_review),
             (accept_finish_btn, accept_finish),
-            (cancel_review_btn, cancel_review),
         ):
-            button.click(accept_fn, inputs=selected_run).success(
+            button.click(review_fn, inputs=selected_run).success(
                 force_render, inputs=render_inputs, outputs=view_outputs
             )
+        pass_editor = [pass_editor_model, pass_editor_reasoning, pass_editor_max_tokens]
+        run_editor_btn.click(
+            run_review_editor, inputs=[selected_run, *pass_editor], outputs=pass_editor
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        cancel_review_btn.click(cancel_review, inputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        apply_edits_btn.click(
+            apply_review_edits, inputs=[selected_run, review_edits_key, review_ticked]
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        reject_edits_btn.click(
+            reject_review_edits, inputs=[selected_run, review_edits_key]
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         regenerate_btn.click(
             regenerate, inputs=[selected_run, regenerate_model], outputs=regenerate_model
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -1883,6 +2258,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             settings_min_p,
             settings_max_tokens,
             settings_reasoning,
+            settings_editor_model,
+            settings_editor_reasoning,
+            settings_editor_max_tokens,
         ]
         settings_btn.click(
             save_settings,
@@ -1890,7 +2268,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[*settings_values, settings_note],
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         settings_steps.change(
-            describe_settings, inputs=[selected_run, settings_steps], outputs=settings_note
+            choose_settings_steps,
+            inputs=[selected_run, settings_steps],
+            outputs=[
+                settings_note,
+                settings_editor,
+                settings_editor_model,
+                settings_editor_reasoning,
+                settings_editor_max_tokens,
+            ],
         )
         review_again_btn.click(review_again, inputs=[selected_run, rework_step]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
@@ -1906,6 +2292,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 regenerate_model,
                 *settings_values,
                 settings_note,
+                *pass_editor,
             ],
         )
         revise_send.click(
@@ -1970,6 +2357,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         confirm_delete_btn.click(delete, inputs=selected_run).then(
             lambda: None, outputs=selected_run
         ).then(force_render, inputs=render_inputs, outputs=view_outputs)
+        selected_run.change(load_title, inputs=selected_run, outputs=title_box)
+        copy_story_btn.click(copy_whole_story, inputs=selected_run, outputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        save_title_btn.click(
+            save_title, inputs=[selected_run, title_box], outputs=title_box
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        title_box.submit(save_title, inputs=[selected_run, title_box], outputs=title_box).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
         # `input` (user changes only), so a render setting the box doesn't publish anything
         published.input(set_published, inputs=[selected_run, published]).then(
             force_render, inputs=render_inputs, outputs=view_outputs
@@ -2091,7 +2488,8 @@ def _unused_guidance_note(genre: Genre, slots: Sequence[tuple[str, str]]) -> str
 def _fingerprint(runs: list[RunRecord], selected: RunRecord | None, *, active: bool) -> str:
     """Changes whenever the workspace view would; `active`: the selected run has a job."""
     parts = [
-        f"{r.id}:{r.status}:{r.steps_done}:{r.title}:{r.published_at is not None}" for r in runs
+        f"{r.id}:{r.status}:{r.steps_done}:{r.custom_title}:{r.title}:{r.published_at is not None}"
+        for r in runs
     ]
     if selected is not None:
         parts.append(f"selected={selected.id}:{selected.updated_at.isoformat()}:{active}")
@@ -2406,6 +2804,33 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
             comment.input(_comment_box(n), inputs=[comment, redo], outputs=redo, queue=False)
 
 
+def _review_edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
+    """The editor's edits awaiting a decision on step `key` ("run_id:step:version")."""
+    run_id, step_index, _version = key.rsplit(":", 2)
+    record = next((r for r in repo.get_steps(run_id) if r.step.index == int(step_index)), None)
+    pending = record.pending_edits if record else None
+    if record is None or pending is None or not pending.proposals:
+        return
+    text = record.latest_text or ""
+    for number, proposed in enumerate(pending.proposals, 1):
+        with gr.Group():
+            # explicit: Gradio doesn't infer interactivity for components made in a render
+            # no `edit-apply`: that's for a Revise card's row, beside its Ask again box
+            box = gr.Checkbox(
+                value=True, label=f"#{number} {proposed.edit.reason}", interactive=True
+            )
+            gr.HTML(edit_diff_html(text, proposed.edit))
+        box.input(_tick_box(number), inputs=[box, ticked], outputs=ticked, queue=False)
+
+
+def _tick_box(number: int) -> Any:
+    def toggle(checked: bool, ticked: list[int] | None) -> list[int]:
+        rest = [n for n in ticked or [] if n != number]
+        return sorted([*rest, number]) if checked else rest
+
+    return toggle
+
+
 def _apply_box(number: int) -> Any:
     """Ticking an edit's Apply unticks its Ask again (and hides its comment)."""
 
@@ -2465,6 +2890,21 @@ def _editor_model_value(run: RunRecord, config_default: str | None) -> str:
 def _review_header(record: StepRecord, steps: Sequence[StepRecord], *, round_open: bool) -> str:
     if record.pending_feedback is not None:
         return f"### Revising *{record.step.label}* on your feedback…"
+    if (pending := record.pending_edits) is not None:
+        if pending.proposals is None:
+            return f"### The editor ({pending.model_id}) is going over *{record.step.label}*…"
+        then = (
+            ", then it's accepted and the story carries on"
+            if record.accepting
+            else ", then carry on reviewing it"
+        )
+        lines = [
+            f"### The editor's edits to *{record.step.label}*\n\nUntick any you don't want "
+            f"and **Apply ticked**, or **Reject all**{then}."
+        ]
+        if round_open:
+            lines.append("*Decide on the Revise tab's proposed edits first.*")
+        return "\n\n".join(lines)
     if record.rewrite:
         return f"### Writing *{record.step.label}* again with {record.step.model_id}…"
     lines = [
@@ -2495,6 +2935,11 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
             if superseded:
                 message["metadata"] = {"title": f"Writer's draft ({version.model_id})"}
             messages.append(message)
+        elif version.source == "editor" and version.proposals is not None:
+            messages.extend(_proposal_messages(version))
+        elif version.source == "editor" and version.output is None:
+            messages.append({"role": "user", "content": f"*Edit it with {version.model_id}*"})
+            messages.append({"role": "assistant", "content": "*Editing…*"})
         elif version.source in ("editor", "revision"):
             who = "Editor" if version.source == "editor" else "Revise chat"
             messages.append(
@@ -2525,6 +2970,53 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
         messages.append({"role": "user", "content": _write_again(record.step.model_id)})
         messages.append({"role": "assistant", "content": "*Writing…*"})
     return messages
+
+
+def _proposal_messages(version: StepVersion) -> list[dict[str, Any]]:
+    """An editor pass asked for in review: its edits as proposed, then as decided."""
+    proposals = version.proposals or []
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": f"*Edit it with {version.model_id}*"}
+    ]
+    if version.output is None:
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "*Proposed below, for you to decide on.*",
+                "metadata": {"title": f"Editor ({version.model_id}): {len(proposals)} edits"},
+            }
+        )
+        return messages
+    applied = [p.edit for p in proposals if p.status == "applied"]
+    declined = [p for p in proposals if p.status != "applied"]
+    summary = edits_markdown(applied) or "None applied."
+    if declined:
+        summary += "\n\n**Not applied:**\n\n" + edits_markdown([p.edit for p in declined])
+    title = (
+        f"Editor ({version.model_id}): {len(applied)} of {len(proposals)} edits applied"
+        if proposals
+        else f"Editor ({version.model_id}): no edits needed"
+    )
+    messages.append({"role": "assistant", "content": summary, "metadata": {"title": title}})
+    messages.append({"role": "assistant", "content": version.output})
+    return messages
+
+
+def _editor_info(run: RunRecord, record: StepRecord) -> str:
+    """The chapter's editor, and when it runs."""
+    editor = record.editor or run.editor
+    current = (
+        f"Editor: {editor.model_id}, reasoning {reasoning_label(editor.settings)}, "
+        f"max_tokens {_limit(editor.settings.max_tokens)}"
+        if editor
+        else f"Editor: {run.writer_model}, the writer's (the story has no editor)"
+    )
+    when = (
+        "**Accept** has it go over the latest version first, unless that's its own"
+        if run.editor
+        else "**Run editor** has it propose edits to the latest version"
+    )
+    return f"{current} (change it in Step settings, or for one pass below). {when}."
 
 
 # an edit status, after a count of edits
@@ -2567,7 +3059,7 @@ def _editable_text(record: StepRecord) -> str | None:
     None if it can't be edited now: not written yet, or waiting for a revision on feedback or
     to be written again.
     """
-    if record.pending_feedback is not None or record.rewrite:
+    if record.pending is not None or record.rewrite:
         return None
     if record.status == "review":
         return record.versions[-1].output if record.versions else None
@@ -2627,16 +3119,34 @@ def _settings_note(run: RunRecord, records: Sequence[StepRecord], *, story: bool
         else ""
     )
     return (
-        f"*{_settings_label(records)}* now: {values(lambda r: r.step.model_id)} · {words}"
-        f"temperature {values(lambda r: r.step.settings.temperature)} · "
-        f"min_p {values(lambda r: r.step.settings.min_p)} · "
-        f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))} · "
-        f"reasoning {values(lambda r: reasoning_label(r.step.settings))}"
-    ) + (
-        f". The story's: temperature {run.settings.temperature} · min_p {run.settings.min_p} · "
-        f"max_tokens {_limit(run.settings.max_tokens)}"
-        if story
-        else ""
+        (
+            f"*{_settings_label(records)}* now: {values(lambda r: r.step.model_id)} · {words}"
+            f"temperature {values(lambda r: r.step.settings.temperature)} · "
+            f"min_p {values(lambda r: r.step.settings.min_p)} · "
+            f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))} · "
+            f"reasoning {values(lambda r: reasoning_label(r.step.settings))}"
+        )
+        + (
+            " · editor "
+            + " / ".join(dict.fromkeys(_editor_label(r.editor or run.editor) for r in chapters))
+            if any(r.editor or run.editor for r in chapters)  # not for a story without one
+            else ""
+        )
+        + (
+            f". The story's: temperature {run.settings.temperature} · min_p {run.settings.min_p} · "
+            f"max_tokens {_limit(run.settings.max_tokens)}"
+            if story
+            else ""
+        )
+    )
+
+
+def _editor_label(editor: EditorSettings | None) -> str:
+    if editor is None:
+        return "none"
+    return (
+        f"{editor.model_id} (reasoning {reasoning_label(editor.settings)}, "
+        f"max_tokens {_limit(editor.settings.max_tokens)})"
     )
 
 
@@ -2767,12 +3277,8 @@ def _run_models(run: RunRecord) -> str:
 
 
 def _run_title(run: RunRecord) -> str:
-    """The list's title: until an unfinished story has one, 'planner--writer--id'."""
-    if run.title:
-        return run.title
-    if run.status == "completed":
-        return "—"
-    return f"{run.planner_model}--{run.writer_model}--{run.id[:8]}"
+    """The list's title: the story's own, else Finalise's, else its id (as the header shows it)."""
+    return run.custom_title or run.title or run.id[:8]
 
 
 def _run_row(run: RunRecord) -> list[str]:
@@ -2858,10 +3364,14 @@ def _stage(run: RunRecord, record: StepRecord) -> str:
     """What a running step is doing: writing (which attempt), editing or revising."""
     if record.pending_feedback is not None:
         return " · revising on your feedback"
+    if (pending := record.pending_edits) is not None:
+        return f" · editing with {pending.model_id}"
     if (
         record.versions
         and not record.rewrite
         and run.editor is not None
+        and run.mode == "one-shot"
+        and record.status != "review"
         and record.step.kind == "chapter"
     ):
         return f" · editing with {run.editor.model_id}"

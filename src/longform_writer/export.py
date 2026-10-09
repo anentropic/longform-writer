@@ -17,6 +17,7 @@ if TYPE_CHECKING:
         RunRecord,
         StepEdit,
         StepRecord,
+        StepVersion,
         VersionSource,
     )
 
@@ -30,10 +31,21 @@ class ExportPaths:
     bundle: Path
 
 
+# added to the title of a story made from another: by Apply ticked to a copy, Fork, Sequel
+COPY_MARK = "(copy)"
+FORK_MARK = "(fork)"
+SEQUEL_MARK = "(sequel)"
+
+
+def marked_title(title: str | None, mark: str) -> str | None:
+    """E.g. 'The Last Witness (copy)', for a story made from one titled `title`; None if none."""
+    return f"{title} {mark}" if title else None
+
+
 def story_title(run: RunRecord) -> str:
-    """The generated title, or a stand-in from the prompt until there is one."""
-    if run.title:
-        return run.title
+    """The user's own title, else Finalise's, else a stand-in from the prompt."""
+    if title := run.custom_title or run.title:
+        return title
     first_line = run.story_prompt.strip().splitlines()[0] if run.story_prompt.strip() else ""
     if len(first_line) > _TITLE_MAX:
         first_line = first_line[: _TITLE_MAX - 1].rsplit(" ", 1)[0] + "…"
@@ -149,12 +161,19 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
             parts.append(f"### {v.version}. {_SOURCE_LABELS[v.source]}\n\n*{v.model_id}{tokens}*")
             if v.feedback:
                 parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
-            if v.source in ("editor", "revision"):
+            declined = [p for p in v.proposals or [] if p.status != "applied"]
+            if v.proposals and v.output is not None:
+                parts.append(
+                    f"*Proposed {len(v.proposals)}, applied {len(v.proposals) - len(declined)}*"
+                )
+            if v.source in ("editor", "revision") and v.output is not None:
                 parts.append(edits_markdown(v.edits) if v.edits else "*No edits.*")
+            if v.output is not None and declined:
+                parts.append("**Not applied:**\n\n" + edits_markdown([p.edit for p in declined]))
             parts.append(
                 f"<details><summary>Output</summary>\n\n{v.output}\n\n</details>"
                 if v.output is not None
-                else "*Revising…*"
+                else _pending_text(v)
             )
         sections.append("\n\n".join(parts))
     if not sections:
@@ -163,6 +182,16 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
             "feedback changes it.*\n"
         )
     return "\n\n".join(sections) + "\n"
+
+
+def _pending_text(version: StepVersion) -> str:
+    if version.source != "editor":
+        return "*Revising…*"
+    if version.proposals is None:
+        return "*Editing…*"
+    return "*Its edits await your decision.*\n\n" + edits_markdown(
+        [p.edit for p in version.proposals]
+    )
 
 
 def edits_markdown(edits: Sequence[StepEdit]) -> str:
@@ -215,6 +244,7 @@ def metadata(
             "model": run.editor.model_id,
             "context_steps": run.editor.context_steps,
             "recent_chapters": run.editor.recent_chapters,
+            "settings": asdict(run.editor.settings),
         }
         if run.editor
         else None,
@@ -242,6 +272,10 @@ def metadata(
                         "model": v.model_id,
                         "feedback": v.feedback,
                         "edits": [asdict(edit) for edit in v.edits],
+                        # an editor pass in review: everything it proposed, and the outcome
+                        "proposals": None
+                        if v.proposals is None
+                        else [{**asdict(p.edit), "status": p.status} for p in v.proposals],
                         "input_tokens": v.input_tokens,
                         "output_tokens": v.output_tokens,
                         "cache_read_tokens": v.cache_read_tokens,

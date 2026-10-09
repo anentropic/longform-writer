@@ -20,7 +20,7 @@ from longform_writer.domain import (
     Usage,
 )
 
-from .conftest import NOIR, create_run, finish_run, make_steps
+from .conftest import NOIR, create_run, finish_run, make_editor, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -35,7 +35,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     assert run is not None
     assert (run.status, run.genre_name, run.writer_model) == ("pending", "Noir", "run/model")
     assert run.genre_guidance == NOIR.guidance
-    assert run.settings == workspace.config.generation
+    assert run.settings == workspace.config.run_defaults
     assert (run.steps_done, run.steps_total) == (0, 5)
 
     records = repo.get_steps("run1")
@@ -187,8 +187,8 @@ PRAGMA user_version = 1;
 """
 
 
-def _undo_schema_16(conn: sqlite3.Connection) -> None:
-    """Store genres as a version 15 database did: a run's guidance as JSON, no genre tables."""
+def _undo_schema_19(conn: sqlite3.Connection) -> None:
+    """Store genres as a version 18 database did: a run's guidance as JSON, no genre tables."""
     conn.execute("ALTER TABLE runs ADD COLUMN genre_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute(
         """UPDATE runs SET genre_json = (
@@ -317,8 +317,8 @@ class TestGenres:
 def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     with sqlite3.connect(repo.path) as conn:
-        _undo_schema_16(conn)
-        conn.execute("PRAGMA user_version = 15")
+        _undo_schema_19(conn)
+        conn.execute("PRAGMA user_version = 18")
         assert conn.execute("SELECT genre_json FROM runs").fetchone() == (
             '{"brainstorm":"Rain and regret.","chapter_last":"End badly."}',
         )
@@ -458,7 +458,7 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
             genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             previous_story=previous,
         ),
         make_steps(workspace),
@@ -478,7 +478,7 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
             genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             background="Part one ended in fire.",
         ),
         make_steps(workspace),
@@ -677,7 +677,7 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
             genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
-            settings=workspace.config.generation,
+            settings=workspace.config.run_defaults,
             mode="interactive",
             editor=editor,
         ),
@@ -775,8 +775,11 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
         conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
         # and the runs table as it was before version 8
+        conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
         conn.execute("ALTER TABLE runs DROP COLUMN written_at")
         conn.execute("ALTER TABLE runs DROP COLUMN published_at")
         conn.execute("ALTER TABLE runs DROP COLUMN copied_from")
@@ -784,7 +787,9 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE runs DROP COLUMN planner_model")
         conn.execute("ALTER TABLE runs RENAME COLUMN writer_model TO default_model")
         conn.execute("ALTER TABLE steps DROP COLUMN review_from")
-        _undo_schema_16(conn)
+        conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
+        conn.execute("ALTER TABLE steps DROP COLUMN accepting")
+        _undo_schema_19(conn)
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
@@ -864,14 +869,17 @@ class TestPublished:
                     genre_context_name="Noir",
                     genre_guidance={},
                     story_prompt="A prompt.",
-                    settings=workspace.config.generation,
+                    settings=workspace.config.run_defaults,
                     previous_story=PreviousStory(title, ("One.",)),
                 ),
                 make_steps(workspace),
             )
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE runs DROP COLUMN published_at")
             conn.execute(
@@ -879,7 +887,9 @@ class TestPublished:
             )
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
-            _undo_schema_16(conn)
+            conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
+            conn.execute("ALTER TABLE steps DROP COLUMN accepting")
+            _undo_schema_19(conn)
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -904,11 +914,16 @@ class TestPublished:
         repo.copy_run("copy2", "copy3")  # its original kept: the earliest still here
         # back to how a version 12 database stored them
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
             conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
-            _undo_schema_16(conn)
+            conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
+            conn.execute("ALTER TABLE steps DROP COLUMN accepting")
+            _undo_schema_19(conn)
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 
@@ -923,3 +938,20 @@ class TestPublished:
                 "SELECT text_at FROM step_versions WHERE run_id = 'copy' AND source = 'feedback'"
             ).fetchone()
         assert pending == (None,)
+
+
+def test_step_settings_leave_a_pending_editor_pass_on_its_editor(
+    repo: Repository, workspace: Workspace
+):
+    create_run(repo, workspace, mode="interactive")
+    repo.add_version("run1", 3, source="writer", model_id="m", output="Draft.")
+    repo.set_step_status("run1", 3, "review")
+    editor = make_editor(workspace)
+    repo.request_edits("run1", 3, editor, accepting=False)
+    step = repo.get_steps("run1")[2].step
+    repo.set_step_settings("run1", [(3, "new/model", step.settings)])
+
+    record = repo.get_steps("run1")[2]
+    assert record.step.model_id == "new/model"
+    pending = record.pending_edits
+    assert pending is not None and pending.model_id == "ed/model"
