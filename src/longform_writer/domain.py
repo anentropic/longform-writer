@@ -90,7 +90,9 @@ class ProposedEdit:
     """An edit the editor proposed for a chapter in review, and what the user made of it."""
 
     edit: StepEdit
-    status: EditStatus = "proposed"  # then applied, rejected, or stale (no longer fitting)
+    # then applied, rejected, stale (no longer fitting), or redo (asked for again)
+    status: EditStatus = "proposed"
+    comment: str | None = None  # the author's, on an edit asked for again
 
 
 @dataclass(frozen=True)
@@ -232,6 +234,9 @@ class RevisionRound:
     reopened_from: int | None = None  # the round whose unapplied edits this one offers again
     # the steps a chat round may edit, by index; None: every chapter (rounds from before)
     targets: list[int] | None = None
+    # its own reasoning effort and max_tokens; None: the default (0 max_tokens: no limit)
+    reasoning: ReasoningEffort | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)
