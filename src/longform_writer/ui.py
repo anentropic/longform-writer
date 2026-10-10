@@ -68,9 +68,11 @@ from longform_writer.revise import (
     default_targets,
     edit_fit,
     editor_pass,
+    editor_pass_max_tokens,
     finalise_is_stale,
     reopen_round,
     restore_before_round,
+    revise_max_tokens,
     revise_story,
     start_redo,
     target_choices,
@@ -642,7 +644,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         label="Model",
                                         info="For the chat; defaults to the run's writer model, "
                                         "or its planner's while it's being written",
-                                        scale=3,
+                                        scale=2,
+                                    )
+                                    revise_reasoning = gr.Dropdown(
+                                        REASONING_CHOICES,
+                                        value=DEFAULT_CHOICE,
+                                        label="Reasoning",
+                                        info=f"{DEFAULT_CHOICE}: the model's own",
+                                    )
+                                    revise_tokens = gr.Number(
+                                        None,
+                                        precision=0,
+                                        minimum=0,
+                                        label="Max tokens",
+                                        info="Per reply, reasoning included. 0: no limit. "
+                                        "Empty: the default",
                                     )
                                     revise_send = gr.Button("Send", variant="primary", scale=1)
                             # an editor pass over every chapter written
@@ -652,7 +668,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     allow_custom_value=True,
                                     label="Editor model",
                                     info="Goes over every chapter written, proposing edits",
-                                    scale=3,
+                                    scale=2,
+                                )
+                                editor_pass_reasoning = gr.Dropdown(
+                                    REASONING_CHOICES,
+                                    value=DEFAULT_CHOICE,
+                                    label="Editor reasoning",
+                                    info=f"{DEFAULT_CHOICE}: the model's own",
+                                )
+                                editor_pass_tokens = gr.Number(
+                                    None,
+                                    precision=0,
+                                    minimum=0,
+                                    label="Editor max tokens",
+                                    info="Per chapter, reasoning included. 0: no limit. "
+                                    "Empty: the editor's",
                                 )
                                 editor_pass_btn = gr.Button("Run editor", scale=1)
                             redo_finalise_btn = gr.Button("Redo Finalise", visible=False)
@@ -1756,11 +1786,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
                 raise gr.Error("Decide on the proposed edits first")
 
+        def round_settings(
+            model_id: str, reasoning: str | None, max_tokens: float | None
+        ) -> tuple[ReasoningEffort | None, int | None]:
+            """A round's reasoning and max_tokens from its boxes (0: no limit; None: default)."""
+            effort = _effort(reasoning)
+            check_efforts([(model_id, effort)])
+            return effort, None if max_tokens is None else int(max_tokens)
+
         def send_revision(
             run_id: str | None,
             model_id: str | None,
             message: str | None,
             targets: list[int] | None,
+            reasoning: str | None = None,
+            max_tokens: float | None = None,
         ) -> str:
             """Start a Revise chat round with the user's message; clears the message box."""
             if not message or not message.strip():
@@ -1775,25 +1815,37 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     raise gr.Error(
                         "Some of the ticked steps aren't written: refresh and tick again"
                     )
+                chosen = (model_id or "").strip() or _revise_model(run)
+                effort, limit = round_settings(chosen, reasoning, max_tokens)
                 number = repo.start_round(
                     run.id,
                     "chat",
-                    (model_id or "").strip() or _revise_model(run),
+                    chosen,
                     request=message.strip(),
                     targets=sorted(targets),
+                    reasoning=effort,
+                    max_tokens=limit,
                 )
                 submit_round(
                     run.id, number, lambda f: revise_story(repo, workspace, run.id, number, f)
                 )
             return ""
 
-        def run_editor_pass(run_id: str | None, model_id: str | None) -> None:
+        def run_editor_pass(
+            run_id: str | None,
+            model_id: str | None,
+            reasoning: str | None = None,
+            max_tokens: float | None = None,
+        ) -> None:
             """Have the editor propose edits to every chapter."""
             with review_lock:
                 run = revisable_run(run_id)
                 no_open_round(run)
                 chosen = (model_id or "").strip() or _editor_pass_model(run, config.editor.model)
-                number = repo.start_round(run.id, "editor", chosen)
+                effort, limit = round_settings(chosen, reasoning, max_tokens)
+                number = repo.start_round(
+                    run.id, "editor", chosen, reasoning=effort, max_tokens=limit
+                )
                 submit_round(
                     run.id, number, lambda f: editor_pass(repo, workspace, run.id, number, f)
                 )
@@ -1916,19 +1968,27 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=current.applied_at is not None and applied),
             )
 
-        def revise_models(run_id: str | None) -> tuple[Any, Any, Any, Any]:
+        def revise_models(run_id: str | None) -> tuple[Any, ...]:
             """
-            Default the Revise tab's models and what it may edit for the selected run.
+            Default the Revise tab's models, their settings and what it may edit, for the run.
 
-            Clears the round view too.
+            The chat's reasoning is the model's own; the editor's, the run's editor's (else
+            config.yaml's). Clears the round view too.
             """
             run = repo.get_run(run_id) if run_id else None
             if run is None:
-                return gr.update(), gr.update(), None, gr.update()
+                return (*[gr.update()] * 6, None, gr.update())
             steps = repo.get_steps(run.id)
+            editor_effort = (
+                run.editor.settings.reasoning if run.editor is not None else config.editor.reasoning
+            )
             return (
                 _revise_model(run),
+                DEFAULT_CHOICE,
+                revise_max_tokens(run),
                 _editor_pass_model(run, config.editor.model),
+                editor_effort or DEFAULT_CHOICE,
+                editor_pass_max_tokens(workspace, run),
                 None,
                 gr.update(
                     choices=target_choices(steps),
@@ -2155,12 +2215,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         )
         revise_send.click(
             send_revision,
-            inputs=[selected_run, revise_model, revise_box, revise_targets],
+            inputs=[
+                selected_run,
+                revise_model,
+                revise_box,
+                revise_targets,
+                revise_reasoning,
+                revise_tokens,
+            ],
             outputs=revise_box,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
-        editor_pass_btn.click(run_editor_pass, inputs=[selected_run, editor_pass_model]).success(
-            force_render, inputs=render_inputs, outputs=view_outputs
-        )
+        editor_pass_btn.click(
+            run_editor_pass,
+            inputs=[selected_run, editor_pass_model, editor_pass_reasoning, editor_pass_tokens],
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         apply_btn.click(apply_ticked, inputs=[selected_run, proposal_key, ticked, to_redo]).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
@@ -2178,7 +2246,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         selected_run.change(
             revise_models,
             inputs=selected_run,
-            outputs=[revise_model, editor_pass_model, past_round, revise_targets],
+            outputs=[
+                revise_model,
+                revise_reasoning,
+                revise_tokens,
+                editor_pass_model,
+                editor_pass_reasoning,
+                editor_pass_tokens,
+                past_round,
+                revise_targets,
+            ],
         )
         past_view_outputs: list[Any] = [past_view, reopen_btn, restore_btn]
         past_round.change(view_round, inputs=[selected_run, past_round], outputs=past_view_outputs)

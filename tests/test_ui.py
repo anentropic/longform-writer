@@ -734,6 +734,9 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
             save("run1", REVIEWING, "test/other", None, None, None, None, None)
         with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
             save("run1", "plan", None, None, None, None, None, "high")
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            handler(app, "run_editor_pass")("run1", "test/other", "high")
+        assert repo.get_rounds("run1") == []
         steps = repo.get_steps("run1")
         assert [r.step.model_id for r in steps[:2]] == ["run/model", "test/other"]
         assert steps[1].step.settings.reasoning is None
@@ -1814,6 +1817,31 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
+    def test_a_rounds_own_reasoning_and_max_tokens(self, repo: Repository, workspace: Workspace):
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
+        try:
+            (model, reasoning, max_tokens, editor_model, editor_reasoning, editor_max_tokens) = (
+                handler(app, "revise_models")("run1")[:6]
+            )
+            # the model's own reasoning, and no limit (the run has none); no editor configured
+            assert (model, reasoning, max_tokens) == ("run/model", "(default)", None)
+            assert (editor_model, editor_reasoning, editor_max_tokens) == (
+                "run/model",
+                "(default)",
+                None,
+            )
+
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS, "high", 0)
+            jobs.wait("run1", timeout=10)
+            handler(app, "reject_all")("run1", "run1:1")
+            handler(app, "run_editor_pass")("run1", "ed/model", "(default)", 5000.0)
+            jobs.wait("run1", timeout=10)
+            chat, editor = repo.get_rounds("run1")
+            assert (chat.reasoning, chat.max_tokens) == ("high", 0)
+            assert (editor.reasoning, editor.max_tokens) == (None, 5000)
+        finally:
+            jobs.shutdown()
+
     def test_editor_pass_then_reject_all(self, repo: Repository, workspace: Workspace):
         def shout(_m: str) -> list[dict[str, str]]:
             return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]
@@ -1985,7 +2013,7 @@ class TestReviseWhilePaused:
             assert repo.get_steps("run1")[3].status == "review"  # chapter 2
 
             # it defaults to the planner, editing the plan (here, the editor's context steps)
-            model, _, _, targets = handler(app, "revise_models")("run1")
+            model, *_, targets = handler(app, "revise_models")("run1")
             assert model == "run/model"
             assert targets["choices"] == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
             assert targets["value"] == []  # the minimal config's editor sees no steps

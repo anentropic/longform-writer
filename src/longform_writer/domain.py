@@ -222,6 +222,9 @@ class RevisionRound:
     reopened_from: int | None = None  # the round whose unapplied edits this one offers again
     # the steps a chat round may edit, by index; None: every chapter (rounds from before)
     targets: list[int] | None = None
+    # its own reasoning effort and max_tokens; None: the default (0 max_tokens: no limit)
+    reasoning: ReasoningEffort | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)

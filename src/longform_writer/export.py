@@ -287,6 +287,8 @@ def metadata(
                 "round": r.round,
                 "kind": r.kind,
                 "model": r.model_id,
+                "reasoning": r.reasoning,
+                "max_tokens": r.max_tokens,
                 "status": r.status,
                 "request": r.request,
                 "reply": r.reply,
