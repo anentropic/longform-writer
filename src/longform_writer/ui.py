@@ -110,6 +110,21 @@ REASONING_INFO = (
     "towards max tokens"
 )
 REFRESH_SECONDS = 3
+# when the review chat changes, scroll its latest reply's top into view (not the chat's
+# bottom, where a long reply ends), once per new reply: refreshes re-send the same chat
+SCROLL_TO_LATEST_REPLY = """
+() => setTimeout(() => {
+  const log = document.querySelector("#review-chat .bubble-wrap");
+  const rows = log ? log.querySelectorAll(".message-row.bot-row") : [];
+  const last = rows[rows.length - 1];
+  if (!last) return;
+  const key = rows.length + ":" + last.textContent.slice(0, 200);
+  if (log.dataset.scrolledTo === key) return;
+  log.dataset.scrolledTo = key;
+  // clear of the chat's label, which floats over its top
+  log.scrollTop += last.getBoundingClientRect().top - log.getBoundingClientRect().top - 32;
+}, 100)
+"""
 
 RUN_HEADERS = ["", "", "Created", "Status", "Progress", "Title", "Genre", "Model(s)", "Prompt"]
 # clicking this column copies the run's parameters to the New story form
@@ -395,6 +410,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 review_header = gr.Markdown()
                                 review_chat = gr.Chatbot(
                                     label="Review",
+                                    elem_id="review-chat",
+                                    autoscroll=False,  # SCROLL_TO_LATEST_REPLY instead
                                     height=600,
                                     feedback_options=None,
                                     group_consecutive_messages=False,
@@ -2168,6 +2185,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         run_editor_btn.click(
             run_review_editor, inputs=[selected_run, *pass_editor], outputs=pass_editor
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        review_chat.change(None, js=SCROLL_TO_LATEST_REPLY)
         cancel_review_btn.click(cancel_review, inputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
