@@ -666,6 +666,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN applied_at")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reopened_from")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN restored_from")
         conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
         conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
         conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
@@ -767,6 +768,7 @@ class TestPublished:
         with sqlite3.connect(repo.path) as conn:
             conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN restored_from")
             conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
             conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")
@@ -804,6 +806,7 @@ class TestPublished:
         with sqlite3.connect(repo.path) as conn:
             conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
             conn.execute("ALTER TABLE runs DROP COLUMN written_at")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN restored_from")
             conn.execute("ALTER TABLE step_versions DROP COLUMN editor_json")
             conn.execute("ALTER TABLE step_versions DROP COLUMN proposals")
             conn.execute("ALTER TABLE step_versions DROP COLUMN text_at")

@@ -15,7 +15,14 @@ import gradio.themes as gr_themes
 from pydantic import ValidationError
 
 from longform_writer.config import REASONING_EFFORTS, GenerationSettings
-from longform_writer.domain import ACTIVE_STATUSES, Finalise, NewRun, PreviousStory, RunMode
+from longform_writer.domain import (
+    ACTIVE_STATUSES,
+    Finalise,
+    NewRun,
+    PreviousStory,
+    RunMode,
+    version_lineage,
+)
 from longform_writer.export import (
     FORK_MARK,
     SEQUEL_MARK,
@@ -86,6 +93,7 @@ if TYPE_CHECKING:
         StepRecord,
         StepSettings,
         StepVersion,
+        VersionSource,
     )
     from longform_writer.jobs import JobManager
     from longform_writer.llm import ModelFactory
@@ -377,8 +385,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         # writing the story: carrying on, reviewing a step, and its settings
                         with gr.Tab("Write"):
                             with gr.Row():
-                                complete_btn = gr.Button(
-                                    "Complete", variant="primary", visible=False
+                                continue_btn = gr.Button(
+                                    "Continue", variant="primary", visible=False
                                 )
                                 stop_btn = gr.Button("Stop", variant="stop", visible=False)
                             with gr.Column(visible=False) as review_panel:
@@ -431,6 +439,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         scale=3,
                                     )
                                     regenerate_btn = gr.Button("Regenerate", scale=1)
+                                with gr.Group(), gr.Row(equal_height=True):
+                                    restore_choice = gr.Dropdown(
+                                        [],
+                                        value=None,
+                                        label="Restore version",
+                                        info="Brings an earlier version back as the latest, "
+                                        "with its feedback and model. Empty: the one before",
+                                        scale=3,
+                                    )
+                                    restore_version_btn = gr.Button("Restore", scale=1)
                                 with gr.Column(visible=False) as review_editor:
                                     review_editor_note = gr.Markdown()
                                     # for one Run editor pass: the chapter's editor is unchanged
@@ -927,7 +945,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Column(visible=True),
                 _run_header(run, steps),
                 gr.Button(
-                    _complete_label(steps, start, added),
+                    _continue_label(steps, start, added),
                     visible=not active and not waiting and (unfinished or bool(added)),
                     interactive=not round_open,
                 ),
@@ -957,6 +975,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _chapter_nav(steps),
                 *review_editor_view(run, review, review_key, can_decide=waiting and not round_open),
                 gr.Button(interactive=can_review),
+                gr.update(choices=_restore_choices(review) if review else []),
+                gr.Button(interactive=can_review and bool(review and _restore_choices(review))),
                 gr.DownloadButton(value=str(exports.story), visible=has_story),
                 gr.DownloadButton(value=str(exports.planning), visible=True),
                 gr.DownloadButton(value=str(exports.bundle), visible=True),
@@ -975,7 +995,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             table_run_ids,
             detail,
             run_header,
-            complete_btn,
+            continue_btn,
             stop_btn,
             delete_btn,
             confirm_delete_btn,
@@ -1019,6 +1039,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             review_editor,
             review_editor_note,
             run_editor_btn,
+            restore_choice,
+            restore_version_btn,
             story_dl,
             planning_dl,
             bundle_dl,
@@ -1241,8 +1263,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         )
         app.load(force_render, inputs=render_inputs, outputs=view_outputs)
 
-        def complete_run(run_id: str | None) -> None:
-            """Finish the run's pending steps, after adding any the pipeline now has."""
+        def continue_run(run_id: str | None) -> None:
+            """Carry on with the run's pending steps, after adding any the pipeline now has."""
             # locked, so a Save in the Edit tab lands either before the run starts or not at all
             with review_lock:
                 run = repo.get_run(run_id) if run_id else None
@@ -1351,7 +1373,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             with review_lock:
                 run, record = step_in_review(run_id)
-                latest = record.versions[-1] if record.versions else None
+                # a version brought back by Restore is the editor's if it was
+                latest = record.lineage[-1] if record.versions else None
                 if (
                     run.editor is not None
                     and record.step.kind == "chapter"
@@ -1444,7 +1467,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 run, record = step_in_review(run_id)
                 repo.cancel_review(run.id, record.step.index)
             gr.Info(
-                f"Stopped reviewing {record.step.label}: Complete carries on, writing it afresh"
+                f"Stopped reviewing {record.step.label}: Continue carries on, writing it afresh"
                 if record.output is None
                 else f"Stopped reviewing {record.step.label}: it keeps the text it had"
             )
@@ -1462,6 +1485,43 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 jobs.submit(run.id)
             return SAME_MODEL
+
+        def restore_version(run_id: str | None, version: int | None) -> None:
+            """
+            Bring an earlier version of the step in review back as its latest; resets the choice.
+
+            Empty: the one before the latest. The step goes back to the model that wrote it (or
+            last revised it), for its feedback and Regenerate.
+            """
+            with review_lock:
+                run, record = step_in_review(run_id)
+                written = [v for v in record.versions if v.output is not None]
+                if len(written) < 2:
+                    raise gr.Error("There's no earlier version to restore")
+                number = written[-2].version if version is None else int(version)
+                if number == written[-1].version:
+                    raise gr.Error("That's the latest version already")
+                origin = next((i for i, v in enumerate(written) if v.version == number), None)
+                if origin is None:
+                    raise gr.Error(f"There's no version {number} to restore")
+                step = record.step
+                model = next(
+                    (
+                        v.model_id
+                        for v in reversed(version_lineage(written[: origin + 1]))
+                        if v.source in ("writer", "feedback")
+                    ),
+                    step.model_id,
+                )
+                settings = (
+                    with_model(step.settings, model) if model != step.model_id else (step.settings)
+                )
+                check_efforts([(model, settings.reasoning)])
+                repo.restore_version(run.id, step.index, number, model_id=model, settings=settings)
+            gr.Info(
+                f"Restored version {number} of {step.label}"
+                + (f", on {model}" if model != step.model_id else "")
+            )
 
         def check_efforts(models: Iterable[tuple[str, ReasoningEffort | None]]) -> None:
             """Refuse a reasoning effort a model's `efforts` in config.yaml don't list."""
@@ -1667,9 +1727,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             Forget the steps chosen, Regenerate's model and the settings for another run.
 
-            Run editor's choices for one pass too.
+            Run editor's choices for one pass, and the version to restore, too.
             """
-            return None, None, SAME_MODEL, *[None] * len(settings_values), "", None, None, None
+            return (
+                *(None, None, SAME_MODEL, *[None] * len(settings_values), ""),
+                *(None, None, None, None),
+            )
 
         # --- Revise (finished stories, or paused ones) ---
 
@@ -2010,7 +2073,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """The reader's page read afresh, e.g. with stories published since it was shown."""
             return page_html(repo, location_of(page))
 
-        complete_btn.click(complete_run, inputs=selected_run).then(
+        continue_btn.click(continue_run, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         stop_btn.click(stop, inputs=selected_run).then(
@@ -2041,6 +2104,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         regenerate_btn.click(
             regenerate, inputs=[selected_run, regenerate_model], outputs=regenerate_model
+        ).success(force_render, inputs=render_inputs, outputs=view_outputs)
+        restore_version_btn.click(
+            restore_version, inputs=[selected_run, restore_choice], outputs=restore_choice
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         settings_values: list[Any] = [
             settings_model,
@@ -2084,6 +2150,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 *settings_values,
                 settings_note,
                 *pass_editor,
+                restore_choice,
             ],
         )
         revise_send.click(
@@ -2261,7 +2328,7 @@ def _revise_note(run: RunRecord, open_round: RevisionRound | None, *, stale: boo
     ]
     if run.status != "completed":
         carry_on = (
-            "Review resumes" if run.status == "awaiting_review" else "**Complete** carries on"
+            "Review resumes" if run.status == "awaiting_review" else "**Continue** carries on"
         )
         lines.append(
             "The story isn't finished: edits to its plan shape the chapters still to come. "
@@ -2673,7 +2740,13 @@ def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
             )
             messages.append({"role": "assistant", "content": version.output or ""})
         elif version.source in ("restore", "manual"):
-            title = "Your edit" if version.source == "manual" else f"Restored ({version.model_id})"
+            title = (
+                "Your edit"
+                if version.source == "manual"
+                else f"Restored version {version.restored_from} ({version.model_id})"
+                if version.restored_from
+                else f"Restored ({version.model_id})"
+            )
             messages.append(
                 {
                     "role": "assistant",
@@ -2890,6 +2963,27 @@ def _chapters_label(numbers: Sequence[int]) -> str:
     return f"Chapters {numbers[0]}–{numbers[-1]}"
 
 
+def _restore_choices(record: StepRecord) -> list[tuple[str, int]]:
+    """A step in review's versions to bring back: all with text but the latest, newest first."""
+    written = [v for v in record.versions if v.output is not None]
+    return [(_version_label(v), v.version) for v in reversed(written[:-1])]
+
+
+def _version_label(version: StepVersion) -> str:
+    """E.g. 'v3 · Revision on feedback (model)'."""
+    labels: dict[VersionSource, str] = {
+        "writer": "Writer's draft",
+        "editor": "Editor's edits",
+        "feedback": "Revision on feedback",
+        "revision": "Revise chat's edits",
+        "restore": "Restored",
+        "manual": "Your edit",
+    }
+    origin = f" v{version.restored_from}" if version.restored_from else ""
+    who = "" if version.source == "manual" else f" ({version.model_id})"
+    return f"v{version.version} · {labels[version.source]}{origin}{who}"
+
+
 def _rework_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
     """The steps to review again or fork from: those written."""
     return [(r.step.label, r.step.index) for r in steps if r.status == "done"]
@@ -2951,15 +3045,15 @@ def _versions_summary(record: StepRecord) -> str:
     return " → ".join(parts)
 
 
-def _complete_label(steps: list[StepRecord], start: int, added: list[PlannedStep]) -> str:
-    """'Complete', naming any steps it adds, e.g. 'Complete (+ Finalise)'."""
+def _continue_label(steps: list[StepRecord], start: int, added: list[PlannedStep]) -> str:
+    """'Continue', naming any steps it adds, e.g. 'Continue (+ Finalise)'."""
     replaced = {r.step.name for r in steps if r.step.index >= start}
     labels = dict.fromkeys(
         ("redo " if step.name in replaced else "+ ")
         + ("Chapters" if step.kind == "chapter" else step.label)
         for step in added
     )
-    return f"Complete ({', '.join(labels)})" if labels else "Complete"
+    return f"Continue ({', '.join(labels)})" if labels else "Continue"
 
 
 def _has_sequel_background(run: RunRecord) -> bool:

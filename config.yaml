@@ -32,6 +32,10 @@ ui:
 # and none where reasoning can be switched off); the app refuses others rather than let
 # OpenRouter quietly use the nearest one. It isn't sent to OpenRouter. No `efforts`: any.
 #
+# `forced_tool_choice: false` is for a model whose provider refuses a required tool call
+# (a 400 error naming tool_choice): the editor's and Revise's replies are then asked for
+# with tool_choice auto, and retried if they don't come as a tool call. Not sent either.
+#
 # A model served by many providers routes to any of them, and each provider ignores the
 # parameters it doesn't support (e.g. min_p, or switching reasoning off).
 # openrouter_provider: {require_parameters: true} only uses providers that take them all.
@@ -81,9 +85,11 @@ models:
   meta/muse-spark-1.3:
     efforts: [minimal, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
+    forced_tool_choice: false             # Meta takes only tool_choice auto
   meta/muse-spark-1.3-contributor:       # cheap tier of muse-spark-1.3
     efforts: [minimal, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
+    forced_tool_choice: false             # Meta takes only tool_choice auto
   moonshotai/kimi-k3:
     # Moonshot's own API always reasons and other providers may switch it off, so turning
     # it off depends on the provider; low is honoured everywhere (default max)
@@ -122,11 +128,11 @@ models:
 # own effort from `models`; unset, each model uses its own. A pipeline step's own `model`
 # and `reasoning` (below) take precedence.
 planner:
-  model: anthropic/claude-opus-5.5
-  # reasoning: medium
+  model: meta/muse-spark-1.3
+  reasoning: high
 writer:
   model: google/gemini-3.8-flash
-  # reasoning: none
+  reasoning: high
 
 # The optional chapter editor, switched on per run in the UI (New story > Editor). In a
 # one-shot run, after each chapter is written it gets prompts/editor.md as instructions and
@@ -135,7 +141,7 @@ writer:
 # tab shows the edits.
 editor:
   model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
-  # reasoning: low
+  reasoning: high
   # max_tokens: 16000   # per reply, reasoning included; unset: no limit but the model's
   context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
   recent_chapters: 2   # how many of the preceding chapters it sees

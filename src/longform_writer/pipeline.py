@@ -488,8 +488,9 @@ def build_history(
             )
         prompt = record.step.prompt.replace(*swap) if swap else record.step.prompt
         history.extend(_turn(prompt, record.output))
-        start = _base_version(record.versions)
-        since = record.versions if start is None else record.versions[start + 1 :]
+        lineage = record.lineage
+        start = _base_version(lineage)
+        since = lineage if start is None else lineage[start + 1 :]
         feedback = [
             v.feedback
             for v in since
@@ -539,10 +540,11 @@ def revision_history(
     History for revising a step on feedback: the step's base output and the rounds since.
 
     The base is its latest version that isn't a feedback revision: the writer's, the
-    editor's, or the user's own edit (which earlier feedback rounds then don't follow).
+    editor's, or the user's own edit (which earlier feedback rounds then don't follow). A
+    version brought back by Restore brings back its own base and rounds (`lineage`).
     """
     history = build_history(steps, record.step.index, previous_story)
-    versions = record.versions
+    versions = record.lineage
     start = _base_version(versions)
     base = versions[start].output if start is not None else None
     if start is None or base is None:
@@ -664,7 +666,7 @@ async def _process_step(
 
 def _needs_editor(record: StepRecord) -> bool:
     """Whether the writer's latest draft hasn't been edited yet (revisions aren't edited)."""
-    versions = record.versions
+    versions = record.lineage
     drafted = max((i for i, v in enumerate(versions) if v.source == "writer"), default=-1)
     return not any(v.source == "editor" for v in versions[drafted + 1 :])
 
@@ -684,11 +686,12 @@ def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list
     The earlier steps (their labels) changed since `record` was last drafted by its writer.
 
     The draft didn't see their new text, as its feedback revisions and a rewrite will. A step
-    with no writer version (from before versions) was drafted when it was done. An earlier
-    step's new versions count once it's accepted, not while it's in review.
+    with no writer version (from before versions) was drafted when it was done; a version
+    brought back by Restore, when its own draft was. An earlier step's new versions count once
+    it's accepted, not while it's in review.
     """
     drafted = max(
-        (v.created_at for v in record.versions if v.source == "writer"),
+        (v.created_at for v in record.lineage if v.source == "writer"),
         default=record.finished_at,
     )
     if drafted is None:
