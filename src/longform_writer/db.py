@@ -38,9 +38,11 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
+    from longform_writer.config import ReasoningEffort
+
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -133,6 +135,8 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     applied_at TEXT,
     reopened_from INTEGER,
     targets TEXT,
+    reasoning TEXT,
+    max_tokens INTEGER,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -289,6 +293,11 @@ _MIGRATIONS = {
     18: ["ALTER TABLE runs ADD COLUMN custom_title TEXT"],
     # the version a restore in review brought back
     19: ["ALTER TABLE step_versions ADD COLUMN restored_from INTEGER"],
+    # a Revise round's own reasoning effort and max_tokens, chosen for it
+    20: [
+        "ALTER TABLE revision_rounds ADD COLUMN reasoning TEXT",
+        "ALTER TABLE revision_rounds ADD COLUMN max_tokens INTEGER",
+    ],
 }
 
 _RUN_SELECT = """
@@ -689,21 +698,28 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def request_edits(
-        self, run_id: str, step_index: int, editor: EditorSettings, *, accepting: bool
+        self,
+        run_id: str,
+        step_index: int,
+        editor: EditorSettings,
+        *,
+        accepting: bool,
+        redo: str | None = None,
     ) -> None:
         """
         Ask for an editor pass on a step in review: an editor version with no text yet.
 
         `editor` is the pass's own (the chapter's stays as it was); `accepting` has it
-        accepted once the edits are decided.
+        accepted once the edits are decided. `redo`, a request for some of an earlier pass's
+        edits again, is kept as the version's `feedback`.
         """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    created_at, editor_json)
+                    created_at, editor_json, feedback)
                 VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?)""",
+                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?, ?)""",
                 (
                     run_id,
                     step_index,
@@ -712,6 +728,7 @@ class Repository:
                     editor.model_id,
                     now,
                     json.dumps(asdict(editor)),
+                    redo,
                 ),
             )
             conn.execute(
@@ -979,11 +996,15 @@ class Repository:
         request: str | None = None,
         reopened_from: int | None = None,
         targets: Sequence[int] | None = None,
+        reasoning: ReasoningEffort | None = None,
+        max_tokens: int | None = None,
     ) -> int:
         """
         Open a `working` revision round; returns its number.
 
         `targets`: the steps a chat round may edit, by index (None: every chapter).
+        `reasoning`, `max_tokens`: the round's own (None: the default; a max_tokens of 0: no
+        limit).
         """
         now = _ts(_now())
         with self._connect() as conn:
@@ -993,8 +1014,8 @@ class Repository:
             ).fetchone()
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
-                    created_at, reopened_from, targets)
-                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?)""",
+                    created_at, reopened_from, targets, reasoning, max_tokens)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     number,
@@ -1004,6 +1025,8 @@ class Repository:
                     now,
                     reopened_from,
                     None if targets is None else json.dumps(list(targets)),
+                    reasoning,
+                    max_tokens,
                 ),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1395,6 +1418,8 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         applied_at=_parse_ts(row["applied_at"]),
         reopened_from=row["reopened_from"],
         targets=None if row["targets"] is None else json.loads(row["targets"]),
+        reasoning=cast("ReasoningEffort | None", row["reasoning"]),
+        max_tokens=row["max_tokens"],
     )
 
 
@@ -1447,7 +1472,12 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
 
 
 def _proposals_json(proposals: Sequence[ProposedEdit]) -> str:
-    return json.dumps([{**asdict(p.edit), "status": p.status} for p in proposals])
+    return json.dumps(
+        [
+            {**asdict(p.edit), "status": p.status, **({"comment": p.comment} if p.comment else {})}
+            for p in proposals
+        ]
+    )
 
 
 def _proposals_from_json(value: str | None) -> list[ProposedEdit] | None:
@@ -1458,6 +1488,7 @@ def _proposals_from_json(value: str | None) -> list[ProposedEdit] | None:
         ProposedEdit(
             StepEdit(find=item["find"], replace=item["replace"], reason=item["reason"]),
             cast("EditStatus", item["status"]),
+            item.get("comment"),
         )
         for item in items
     ]
