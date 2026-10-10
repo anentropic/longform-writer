@@ -20,6 +20,7 @@ from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
     REVIEWING,
+    STEP_HEADERS,
     _apply_box,
     _comment_box,
     _fingerprint,
@@ -1507,6 +1508,26 @@ class TestReview:
             {"title": "v2 · Editor's edits (ed/model)", "status": "done"},
             {"title": "v3 · Your edit", "status": "done"},  # not its own "Your edit"
             None,  # the current version
+        ]
+
+    def test_the_steps_table_gives_providers_by_session(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        write = repo.add_version
+        write("run1", 1, source="writer", model_id="run/model", output="A.", provider="Google")
+        write("run1", 2, source="writer", model_id="run/model", output="B.", provider="Google")
+        repo.add_feedback("run1", 2, model_id="run/model", feedback="More.", prompt="More.")
+        repo.fill_version("run1", 2, 2, output="B, more.", provider="Google Vertex")
+        write("run1", 3, source="writer", model_id="run/model", output="C.", provider="Google")
+        write("run1", 3, source="editor", model_id="ed/model", output="C!", provider="Anthropic")
+        rows = review_view(build_app(workspace, repo, jobs))["steps"]["data"]
+
+        column = STEP_HEADERS.index("Provider")
+        assert [row[column] for row in rows[:3]] == [
+            "Google",
+            "Google, Google Vertex",  # one session, two providers: rerouted
+            "run/model: Google\neditor ed/model: Anthropic",  # the writer's and the editor's
         ]
 
     def test_editor_versions_in_the_chat(

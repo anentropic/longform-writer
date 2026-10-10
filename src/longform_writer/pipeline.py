@@ -36,7 +36,7 @@ from longform_writer.editor import (
     redo_request,
     step_edits,
 )
-from longform_writer.llm import make_model_settings, provider_of, session_id, writer_agent
+from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
     EDITOR_PROMPT,
     REVISE_PROMPT,
@@ -735,7 +735,7 @@ async def _write(
     model_settings = make_model_settings(
         step.settings, session_id=session_id(run.id, "story", step.model_id)
     )
-    result, usage = await _attempts(
+    result, usage, provider = await _attempts(
         repo,
         run,
         step,
@@ -756,7 +756,7 @@ async def _write(
         model_id=step.model_id,
         output=clean_output(result.output),
         usage=usage,
-        provider=provider_of(result.response),
+        provider=provider,
     )
 
 
@@ -882,7 +882,7 @@ async def _run_editor(
     model_settings = make_model_settings(
         editor.settings, session_id=session_id(run.id, "editor", editor.model_id)
     )
-    result, usage = await _attempts(
+    result, usage, provider = await _attempts(
         repo,
         run,
         record.step,
@@ -903,7 +903,7 @@ async def _run_editor(
             else None
         ),
     )
-    return step_edits(result.output), usage, provider_of(result.response)
+    return step_edits(result.output), usage, provider
 
 
 async def _revise(
@@ -924,7 +924,7 @@ async def _revise(
     model_settings = make_model_settings(
         step.settings, session_id=session_id(run.id, "story", pending.model_id)
     )
-    result, usage = await _attempts(
+    result, usage, provider = await _attempts(
         repo,
         run,
         step,
@@ -943,7 +943,7 @@ async def _revise(
         pending.version,
         output=clean_output(result.output),
         usage=usage,
-        provider=provider_of(result.response),
+        provider=provider,
     )
 
 
@@ -988,16 +988,19 @@ async def _attempts[T](
     call: Callable[[], Awaitable[AgentRunResult[T]]],
     check: Callable[[AgentRunResult[T]], str | None],
     first: int = 1,
-) -> tuple[AgentRunResult[T], Usage]:
+) -> tuple[AgentRunResult[T], Usage, str | None]:
     """
     Call the model until `check` finds no problem, up to `content_retries` times.
 
-    Each failed attempt is recorded on the step with why it failed; only the writer's
-    (`label="attempt"`) count towards the step's attempts.
+    Returns the result, its usage, and the providers OpenRouter routed every attempt to
+    (joined: more than one, a reroute). Each failed attempt is recorded on the step with why
+    it failed and its provider; only the writer's (`label="attempt"`) count towards the
+    step's attempts.
     """
     settings = run.settings
     problem = "no attempts made"
     hit_token_limit = False
+    providers: list[str] = []
     for number in range(first, first + settings.content_retries):
         logger.info(
             "Run %s step %d (%s) %s %d on %s",
@@ -1017,11 +1020,13 @@ async def _attempts[T](
                 hit_token_limit |= limit
         # failed attempts cost tokens too (often all reasoning), so count every response
         usage = usage_of(messages)
+        tried = providers_of(messages)
+        providers += tried
         if result is not None:
             hit_token_limit |= result.response.finish_reason == "length"
             found = check(result)
             if found is None:
-                return result, usage
+                return result, usage, ", ".join(dict.fromkeys(providers)) or None
             problem = found
         logger.warning(
             "Run %s step %d (%s) %s %d failed: %s",
@@ -1035,7 +1040,7 @@ async def _attempts[T](
         repo.record_failed_attempt(
             run.id,
             step.index,
-            note=f"{label} {number}: {problem}",
+            note=f"{label} {number}: {problem}" + (f" (via {', '.join(tried)})" if tried else ""),
             usage=usage,
             count_attempt=label == "attempt",
         )
