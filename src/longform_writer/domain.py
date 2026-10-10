@@ -183,14 +183,24 @@ def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
     Cancel, or the Revise tab) are versions of their own.
     """
     numbers = {v.version: i for i, v in enumerate(versions)}
-    lineage: list[StepVersion] = []
-    for version in versions:
+    # by index: the lineage up to each version, as where it ends and, for each version in a
+    # lineage, the one before it, so a restore takes its origin's in one step
+    ends: list[int | None] = []
+    before: dict[int, int | None] = {}
+    end: int | None = None
+    for i, version in enumerate(versions):
         origin = numbers.get(version.restored_from) if version.restored_from else None
-        if version.source == "restore" and origin is not None:
-            lineage = version_lineage(versions[: origin + 1])
+        if version.source == "restore" and origin is not None and origin < i:
+            end = ends[origin]
         else:
-            lineage.append(version)
-    return lineage
+            before[i] = end
+            end = i
+        ends.append(end)
+    lineage: list[StepVersion] = []
+    while end is not None:
+        lineage.append(versions[end])
+        end = before[end]
+    return lineage[::-1]
 
 
 @dataclass(frozen=True)
