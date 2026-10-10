@@ -403,13 +403,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 # decision; the cards are rebuilt only when it changes
                                 review_edits_key = gr.State(None)
                                 review_ticked = gr.State([])
+                                # edits to ask the editor for again, with the author's comment
+                                review_to_redo = gr.State({})
 
                                 @gr.render(
                                     inputs=review_edits_key, triggers=[review_edits_key.change]
                                 )
                                 def review_edit_cards(key: str | None) -> None:
                                     if key:
-                                        _review_edit_cards(repo, key, review_ticked)
+                                        _review_edit_cards(repo, key, review_ticked, review_to_redo)
 
                                 with gr.Row():
                                     apply_edits_btn = gr.Button(
@@ -1064,6 +1066,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             chapter_nav,
             review_edits_key,
             review_ticked,
+            review_to_redo,
             apply_edits_btn,
             reject_edits_btn,
             review_editor,
@@ -1097,9 +1100,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 else None
             )
             key_outputs: list[Any] = (
-                [gr.update()] * 2
+                [gr.update()] * 3
                 if key == current_key
-                else [key, list(range(1, len(proposals or []) + 1))]
+                else [key, list(range(1, len(proposals or []) + 1)), {}]
             )
             then = " & accept" if review and review.accepting else ""
             chapter = review is not None and review.step.kind == "chapter"
@@ -1454,11 +1457,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return None, None, None
 
         def decide_review_edits(
-            run_id: str | None, key: str | None, numbers: Sequence[int]
+            run_id: str | None,
+            key: str | None,
+            numbers: Sequence[int],
+            redo: dict[int, str] | None = None,
         ) -> None:
             """
             Apply the ticked editor's edits (rejecting the rest), then accept if asked to.
 
+            Those in `redo` are asked of the editor again instead: accepting waits for them.
             `key` names the edits ticked ("run_id:step:version"): refused if others await now.
             """
             with review_lock:
@@ -1467,8 +1474,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 assert pending is not None
                 if key != f"{run.id}:{record.step.index}:{pending.version}":
                     raise gr.Error("These edits have been decided since: review the latest ones")
-                decided = decide_edits(repo, run.id, record.step.index, set(numbers))
-                if record.accepting:
+                decided = decide_edits(repo, run.id, record.step.index, set(numbers), redo)
+                again = sum(p.status == "redo" for p in decided)
+                if again:
+                    jobs.submit(run.id)  # the editor's pass on them
+                elif record.accepting:
                     accepted = next(r for r in repo.get_steps(run.id) if r.status == "review")
                     try:
                         promote(repo, run.id, accepted)
@@ -1480,13 +1490,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             gr.Info(
                 f"Applied {applied} of the editor's {len(decided)} edits"
                 + (f" ({stale} no longer fitted)" if stale else "")
-                + (": accepted" if record.accepting else "")
+                + (f"; asking again for {again}" if again else "")
+                + (": accepted" if record.accepting and not again else "")
             )
 
         def apply_review_edits(
-            run_id: str | None, key: str | None, numbers: list[int] | None
+            run_id: str | None,
+            key: str | None,
+            numbers: list[int] | None,
+            redo: dict[int, str] | None = None,
         ) -> None:
-            decide_review_edits(run_id, key, numbers or [])
+            """Apply the ticked edits, ask the editor again for those sent back, reject the rest."""
+            decide_review_edits(run_id, key, numbers or [], redo)
 
         def reject_review_edits(run_id: str | None, key: str | None) -> None:
             decide_review_edits(run_id, key, [])
@@ -2157,7 +2172,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         apply_edits_btn.click(
-            apply_review_edits, inputs=[selected_run, review_edits_key, review_ticked]
+            apply_review_edits,
+            inputs=[selected_run, review_edits_key, review_ticked, review_to_redo],
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         reject_edits_btn.click(
             reject_review_edits, inputs=[selected_run, review_edits_key]
@@ -2629,47 +2645,60 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
         for proposed in proposals:
             problem = fit.get(proposed.number)
             with gr.Group():
-                # explicit: Gradio doesn't infer interactivity for components made in a render
-                with gr.Row(equal_height=True):
-                    box = gr.Checkbox(
-                        value=problem is None,
-                        label=f"#{proposed.number} {proposed.edit.reason}"
-                        + (f" ⚠️ no longer fits: edit {problem}" if problem else ""),
-                        interactive=True,
-                        elem_classes="edit-apply",
-                    )
-                    again = gr.Checkbox(
-                        value=False,
-                        label="Ask again",
-                        interactive=True,
-                        elem_classes="edit-redo",
-                    )
-                comment = gr.Textbox(
-                    label="Comment (optional)",
-                    placeholder="What to change about it",
-                    visible=False,
-                    interactive=True,
+                _edit_card(
+                    f"#{proposed.number} {proposed.edit.reason}"
+                    + (f" ⚠️ no longer fits: edit {problem}" if problem else ""),
+                    proposed.number,
+                    ticked,
+                    redo,
+                    applying=problem is None,
+                    diff=edit_diff_html(record.output or "" if record else "", proposed.edit),
                 )
-                gr.HTML(edit_diff_html(record.output or "" if record else "", proposed.edit))
-            # .input, not .change: one box unticking the other mustn't count as a choice
-            n = proposed.number
-            box.input(
-                _apply_box(n),
-                inputs=[box, ticked, redo],
-                outputs=[ticked, redo, again, comment],
-                queue=False,
-            )
-            again.input(
-                _redo_box(n),
-                inputs=[again, ticked, redo, comment],
-                outputs=[ticked, redo, box, comment],
-                queue=False,
-            )
-            comment.input(_comment_box(n), inputs=[comment, redo], outputs=redo, queue=False)
 
 
-def _review_edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
-    """The editor's edits awaiting a decision on step `key` ("run_id:step:version")."""
+def _edit_card(
+    label: str, number: int, ticked: gr.State, redo: gr.State, *, applying: bool, diff: str
+) -> None:
+    """
+    A proposed edit's card: its Apply and Ask again boxes, exclusive (neither: rejected).
+
+    Ticking Ask again shows a box for a comment on what to change.
+    """
+    # explicit: Gradio doesn't infer interactivity for components made in a render
+    with gr.Row(equal_height=True):
+        box = gr.Checkbox(value=applying, label=label, interactive=True, elem_classes="edit-apply")
+        again = gr.Checkbox(
+            value=False, label="Ask again", interactive=True, elem_classes="edit-redo"
+        )
+    comment = gr.Textbox(
+        label="Comment (optional)",
+        placeholder="What to change about it",
+        visible=False,
+        interactive=True,
+    )
+    gr.HTML(diff)
+    # .input, not .change: one box unticking the other mustn't count as a choice
+    box.input(
+        _apply_box(number),
+        inputs=[box, ticked, redo],
+        outputs=[ticked, redo, again, comment],
+        queue=False,
+    )
+    again.input(
+        _redo_box(number),
+        inputs=[again, ticked, redo, comment],
+        outputs=[ticked, redo, box, comment],
+        queue=False,
+    )
+    comment.input(_comment_box(number), inputs=[comment, redo], outputs=redo, queue=False)
+
+
+def _review_edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) -> None:
+    """
+    The editor's edits awaiting a decision on step `key` ("run_id:step:version").
+
+    Each card has Apply and Ask again boxes, as a Revise card has (`_edit_cards`).
+    """
     run_id, step_index, _version = key.rsplit(":", 2)
     record = next((r for r in repo.get_steps(run_id) if r.step.index == int(step_index)), None)
     pending = record.pending_edits if record else None
@@ -2678,21 +2707,14 @@ def _review_edit_cards(repo: Repository, key: str, ticked: gr.State) -> None:
     text = record.latest_text or ""
     for number, proposed in enumerate(pending.proposals, 1):
         with gr.Group():
-            # explicit: Gradio doesn't infer interactivity for components made in a render
-            # no `edit-apply`: that's for a Revise card's row, beside its Ask again box
-            box = gr.Checkbox(
-                value=True, label=f"#{number} {proposed.edit.reason}", interactive=True
+            _edit_card(
+                f"#{number} {proposed.edit.reason}",
+                number,
+                ticked,
+                redo,
+                applying=True,
+                diff=edit_diff_html(text, proposed.edit),
             )
-            gr.HTML(edit_diff_html(text, proposed.edit))
-        box.input(_tick_box(number), inputs=[box, ticked], outputs=ticked, queue=False)
-
-
-def _tick_box(number: int) -> Any:
-    def toggle(checked: bool, ticked: list[int] | None) -> list[int]:
-        rest = [n for n in ticked or [] if n != number]
-        return sorted([*rest, number]) if checked else rest
-
-    return toggle
 
 
 def _apply_box(number: int) -> Any:
@@ -2763,8 +2785,9 @@ def _review_header(record: StepRecord, steps: Sequence[StepRecord], *, round_ope
             else ", then carry on reviewing it"
         )
         lines = [
-            f"### The editor's edits to *{record.step.label}*\n\nUntick any you don't want "
-            f"and **Apply ticked**, or **Reject all**{then}."
+            f"### The editor's edits to *{record.step.label}*\n\nUntick any you don't want, "
+            "or tick **Ask again** (with a comment, if you like) to have the editor propose "
+            f"one again, and **Apply ticked**; or **Reject all**{then}."
         ]
         if round_open:
             lines.append("*Decide on the Revise tab's proposed edits first.*")
@@ -2818,7 +2841,8 @@ def _version_messages(versions: Sequence[StepVersion], i: int) -> list[dict[str,
     elif version.source == "editor" and version.proposals is not None:
         messages.extend(_proposal_messages(version))
     elif version.source == "editor" and version.output is None:
-        messages.append({"role": "user", "content": f"*Edit it with {version.model_id}*"})
+        asked = version.feedback or f"*Edit it with {version.model_id}*"
+        messages.append({"role": "user", "content": asked})
         messages.append({"role": "assistant", "content": "*Editing…*"})
     elif version.source in ("editor", "revision"):
         who = "Editor" if version.source == "editor" else "Revise chat"
@@ -2865,7 +2889,7 @@ def _proposal_messages(version: StepVersion) -> list[dict[str, Any]]:
     """An editor pass asked for in review: its edits as proposed, then as decided."""
     proposals = version.proposals or []
     messages: list[dict[str, Any]] = [
-        {"role": "user", "content": f"*Edit it with {version.model_id}*"}
+        {"role": "user", "content": version.feedback or f"*Edit it with {version.model_id}*"}
     ]
     if version.output is None:
         messages.append(
@@ -2877,10 +2901,13 @@ def _proposal_messages(version: StepVersion) -> list[dict[str, Any]]:
         )
         return messages
     applied = [p.edit for p in proposals if p.status == "applied"]
-    declined = [p for p in proposals if p.status != "applied"]
+    declined = [p for p in proposals if p.status not in ("applied", "redo")]
+    again = [p.edit for p in proposals if p.status == "redo"]
     summary = edits_markdown(applied) or "None applied."
     if declined:
         summary += "\n\n**Not applied:**\n\n" + edits_markdown([p.edit for p in declined])
+    if again:
+        summary += "\n\n**Asked for again:**\n\n" + edits_markdown(again)
     title = (
         f"Editor ({version.model_id}): {len(applied)} of {len(proposals)} edits applied"
         if proposals

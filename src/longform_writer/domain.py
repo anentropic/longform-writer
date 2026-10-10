@@ -90,7 +90,9 @@ class ProposedEdit:
     """An edit the editor proposed for a chapter in review, and what the user made of it."""
 
     edit: StepEdit
-    status: EditStatus = "proposed"  # then applied, rejected, or stale (no longer fitting)
+    # then applied, rejected, stale (no longer fitting), or redo (asked for again)
+    status: EditStatus = "proposed"
+    comment: str | None = None  # the author's, on an edit asked for again
 
 
 @dataclass(frozen=True)

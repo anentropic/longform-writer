@@ -698,21 +698,28 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def request_edits(
-        self, run_id: str, step_index: int, editor: EditorSettings, *, accepting: bool
+        self,
+        run_id: str,
+        step_index: int,
+        editor: EditorSettings,
+        *,
+        accepting: bool,
+        redo: str | None = None,
     ) -> None:
         """
         Ask for an editor pass on a step in review: an editor version with no text yet.
 
         `editor` is the pass's own (the chapter's stays as it was); `accepting` has it
-        accepted once the edits are decided.
+        accepted once the edits are decided. `redo`, a request for some of an earlier pass's
+        edits again, is kept as the version's `feedback`.
         """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    created_at, editor_json)
+                    created_at, editor_json, feedback)
                 VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?)""",
+                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?, ?)""",
                 (
                     run_id,
                     step_index,
@@ -721,6 +728,7 @@ class Repository:
                     editor.model_id,
                     now,
                     json.dumps(asdict(editor)),
+                    redo,
                 ),
             )
             conn.execute(
@@ -1464,7 +1472,12 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
 
 
 def _proposals_json(proposals: Sequence[ProposedEdit]) -> str:
-    return json.dumps([{**asdict(p.edit), "status": p.status} for p in proposals])
+    return json.dumps(
+        [
+            {**asdict(p.edit), "status": p.status, **({"comment": p.comment} if p.comment else {})}
+            for p in proposals
+        ]
+    )
 
 
 def _proposals_from_json(value: str | None) -> list[ProposedEdit] | None:
@@ -1475,6 +1488,7 @@ def _proposals_from_json(value: str | None) -> list[ProposedEdit] | None:
         ProposedEdit(
             StepEdit(find=item["find"], replace=item["replace"], reason=item["reason"]),
             cast("EditStatus", item["status"]),
+            item.get("comment"),
         )
         for item in items
     ]

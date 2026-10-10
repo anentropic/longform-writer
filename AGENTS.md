@@ -62,7 +62,9 @@ Private Python application (not a published library). Docs live in README.md onl
   the chapter's, `steps.editor_json`, set by Step settings, else the run's; Run editor's boxes
   change it for that pass only), and whether to accept after (`accepting`); `_propose` fills its
   `proposals`, and `pipeline.decide_edits` (Apply ticked / Reject all) gives it its text, the
-  UI then promoting it if `accepting`. `StepRecord.pending` is a version without text yet
+  UI then promoting it if `accepting`. Edits ticked to Ask again (status `redo`, with a
+  `comment`) are asked of the same editor in a new pass (`editor.redo_request`, kept as its
+  `feedback` and appended to `editor_message`), which carries `accepting` over. `StepRecord.pending` is a version without text yet
   (`pending_feedback`, `pending_edits`): the review actions wait while there is one.
   Restore in review (`repo.restore_version`) adds a `restore` version recording the version it
   copies (`restored_from`), and puts the step back on the model that wrote it. Code that asks
