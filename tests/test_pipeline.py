@@ -1366,6 +1366,14 @@ class TestLineage:
         )
         assert [v.version for v in version_lineage(versions)] == [1, 2]
 
+    def test_a_long_chain_of_restores_is_followed_back_at_once(self):
+        # each restore of the one before: retracing every one from scratch would take ~2^27
+        restores = [("restore", n - 1) for n in range(3, 30)]
+        versions = self.versions(
+            ("writer", None), ("feedback", None), *restores, ("feedback", None)
+        )
+        assert [v.version for v in version_lineage(versions)] == [1, 2, 30]
+
     def test_other_restores_are_versions_of_their_own(self):
         versions = self.versions(("writer", None), ("feedback", None), ("restore", None))
         assert [v.version for v in version_lineage(versions)] == [1, 2, 3]
