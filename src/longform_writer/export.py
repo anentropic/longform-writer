@@ -84,7 +84,7 @@ def previous_story_line(previous: PreviousStory) -> str:
 
 def summary_markdown(run: RunRecord) -> str:
     """What went into the story (background, prompt) and what Finalise made of it."""
-    not_yet = "*Not generated yet: use **Complete** to run the Finalise step.*"
+    not_yet = "*Not generated yet: use **Continue** to run the Finalise step.*"
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
@@ -158,7 +158,10 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
         parts = [f"## {record.step.label}"]
         for v in record.versions:
             tokens = f" · {v.input_tokens} in / {v.output_tokens} out" if v.input_tokens else ""
-            parts.append(f"### {v.version}. {_SOURCE_LABELS[v.source]}\n\n*{v.model_id}{tokens}*")
+            origin = f" version {v.restored_from}" if v.restored_from else ""
+            parts.append(
+                f"### {v.version}. {_SOURCE_LABELS[v.source]}{origin}\n\n*{v.model_id}{tokens}*"
+            )
             if v.feedback:
                 parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
             declined = [p for p in v.proposals or [] if p.status != "applied"]
@@ -273,9 +276,13 @@ def metadata(
                         "feedback": v.feedback,
                         "edits": [asdict(edit) for edit in v.edits],
                         # an editor pass in review: everything it proposed, and the outcome
+                        "restored_from": v.restored_from,
                         "proposals": None
                         if v.proposals is None
-                        else [{**asdict(p.edit), "status": p.status} for p in v.proposals],
+                        else [
+                            {**asdict(p.edit), "status": p.status, "comment": p.comment}
+                            for p in v.proposals
+                        ],
                         "input_tokens": v.input_tokens,
                         "output_tokens": v.output_tokens,
                         "cache_read_tokens": v.cache_read_tokens,
@@ -292,6 +299,8 @@ def metadata(
                 "round": r.round,
                 "kind": r.kind,
                 "model": r.model_id,
+                "reasoning": r.reasoning,
+                "max_tokens": r.max_tokens,
                 "status": r.status,
                 "request": r.request,
                 "reply": r.reply,

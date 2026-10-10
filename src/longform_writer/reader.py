@@ -283,8 +283,15 @@ def _made_by(versions: Sequence[StepVersion]) -> list[StepVersion]:
         elif version.source == "writer":
             history = []
         elif version.source == "restore":
+            # the version it brought back (Restore in review), else the latest with its text
             match = next(
-                (j for j in range(i - 1, -1, -1) if versions[j].output == version.output), None
+                (
+                    j
+                    for j in range(i - 1, -1, -1)
+                    if versions[j].version == version.restored_from
+                    or (version.restored_from is None and versions[j].output == version.output)
+                ),
+                None,
             )
             history = histories[match] if match is not None else []
         else:

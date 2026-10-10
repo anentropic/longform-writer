@@ -183,6 +183,10 @@ class PipelineStep:
         return (self.config.prompt or self.name,)
 
 
+# a model's keys in `models` that are the app's, not sent to OpenRouter: the field each fills
+_APP_MODEL_KEYS = {"efforts": "model_efforts", "forced_tool_choice": "model_forced_tool_choice"}
+
+
 class AppConfig(_Strict):
     database_path: Path = Path("data/longform.db")
     exports_dir: Path = Path("data/exports")
@@ -192,9 +196,14 @@ class AppConfig(_Strict):
     server: ServerSettings = ServerSettings()
     ui: UISettings = UISettings()
     models: dict[str, dict[str, Any]] = Field(min_length=1)
-    """Each model's settings, sent with its requests (but its `efforts`: `model_efforts`)."""
+    """Each model's settings, sent with its requests (but the app's own, `_APP_MODEL_KEYS`)."""
     model_efforts: dict[str, tuple[ReasoningEffort, ...]] = {}
     """The reasoning efforts a model takes, from its `efforts` in `models`; unlisted: any."""
+    model_forced_tool_choice: dict[str, bool] = {}
+    """
+    From a model's `forced_tool_choice` in `models`: False if its provider refuses a tool call
+    being required (an output tool's, e.g. the editor's), so it's asked for with `auto`.
+    """
     planner: RoleConfig
     """Defaults for every step except the chapters (planning, Finalise)."""
     writer: RoleConfig
@@ -248,26 +257,29 @@ class AppConfig(_Strict):
 
     @model_validator(mode="before")
     @classmethod
-    def _efforts_from_models(cls, data: object) -> object:
-        # a model's `efforts` are the app's, not a setting to send to OpenRouter
+    def _app_keys_from_models(cls, data: object) -> object:
+        # a model's `efforts` and `forced_tool_choice` are the app's, not settings to send
         if not isinstance(data, dict):
             return data
         raw = cast("dict[str, object]", data)
-        if "model_efforts" in raw:
-            raise ValueError("list the reasoning efforts a model takes under it in `models`")
+        for key, field in _APP_MODEL_KEYS.items():
+            if field in raw:
+                raise ValueError(f"set a model's `{key}` under it in `models`")
         models = raw.get("models")
         if not isinstance(models, dict):
             return raw
         settings: dict[str, object] = {}
-        efforts: dict[str, object] = {}
+        taken: dict[str, dict[str, object]] = {field: {} for field in _APP_MODEL_KEYS.values()}
         for model_id, value in cast("dict[str, object]", models).items():
-            if isinstance(value, dict) and "efforts" in value:
+            if isinstance(value, dict):
                 own = dict(cast("dict[str, object]", value))
-                efforts[model_id] = own.pop("efforts")
+                for key, field in _APP_MODEL_KEYS.items():
+                    if key in own:
+                        taken[field][model_id] = own.pop(key)
                 settings[model_id] = own
             else:
                 settings[model_id] = value
-        return {**raw, "models": settings, "model_efforts": efforts}
+        return {**raw, "models": settings, **taken}
 
     @field_validator("models", "pipeline", mode="before")
     @classmethod

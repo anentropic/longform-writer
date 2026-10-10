@@ -33,6 +33,7 @@ from longform_writer.editor import (
     check_edits,
     editor_agent,
     editor_message,
+    redo_request,
     step_edits,
 )
 from longform_writer.llm import make_model_settings, writer_agent
@@ -493,8 +494,9 @@ def build_history(
             )
         prompt = record.step.prompt.replace(*swap) if swap else record.step.prompt
         history.extend(_turn(prompt, record.output))
-        start = _base_version(record.versions)
-        since = record.versions if start is None else record.versions[start + 1 :]
+        lineage = record.lineage
+        start = _base_version(lineage)
+        since = lineage if start is None else lineage[start + 1 :]
         feedback = [
             v.feedback
             for v in since
@@ -544,10 +546,11 @@ def revision_history(
     History for revising a step on feedback: the step's base output and the rounds since.
 
     The base is its latest version that isn't a feedback revision: the writer's, the
-    editor's, or the user's own edit (which earlier feedback rounds then don't follow).
+    editor's, or the user's own edit (which earlier feedback rounds then don't follow). A
+    version brought back by Restore brings back its own base and rounds (`lineage`).
     """
     history = build_history(steps, record.step.index, previous_story)
-    versions = record.versions
+    versions = record.lineage
     start = _base_version(versions)
     base = versions[start].output if start is not None else None
     if start is None or base is None:
@@ -669,7 +672,7 @@ async def _process_step(
 
 def _needs_editor(record: StepRecord) -> bool:
     """Whether the writer's latest draft hasn't been edited yet (revisions aren't edited)."""
-    versions = record.versions
+    versions = record.lineage
     drafted = max((i for i, v in enumerate(versions) if v.source == "writer"), default=-1)
     return not any(v.source == "editor" for v in versions[drafted + 1 :])
 
@@ -689,11 +692,12 @@ def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list
     The earlier steps (their labels) changed since `record` was last drafted by its writer.
 
     The draft didn't see their new text, as its feedback revisions and a rewrite will. A step
-    with no writer version (from before versions) was drafted when it was done. An earlier
-    step's new versions count once it's accepted, not while it's in review.
+    with no writer version (from before versions) was drafted when it was done; a version
+    brought back by Restore, when its own draft was. An earlier step's new versions count once
+    it's accepted, not while it's in review.
     """
     drafted = max(
-        (v.created_at for v in record.versions if v.source == "writer"),
+        (v.created_at for v in record.lineage if v.source == "writer"),
         default=record.finished_at,
     )
     if drafted is None:
@@ -803,7 +807,7 @@ async def _propose(
     if editor is None or chapter is None:
         raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")
     edits, usage = await _run_editor(
-        repo, run, editor, steps, record, chapter, model_factory, sleep
+        repo, run, editor, steps, record, chapter, model_factory, sleep, redo=pending.feedback
     )
     repo.propose_edits(run.id, record.step.index, pending.version, edits, usage=usage)
     if not edits:
@@ -811,28 +815,46 @@ async def _propose(
 
 
 def decide_edits(
-    repo: Repository, run_id: str, step_index: int, ticked: Collection[int]
+    repo: Repository,
+    run_id: str,
+    step_index: int,
+    ticked: Collection[int],
+    redo: Mapping[int, str] | None = None,
 ) -> list[ProposedEdit]:
     """
     Apply the ticked edits (by number, from 1) the editor proposed in review; reject the rest.
 
     A ticked edit that doesn't fit the text (overlapping another, say) is marked stale.
-    Returns every proposal with its outcome.
+    Those in `redo` (by number, with the author's comment, if any) are asked for again: the
+    same editor's next pass, against the text with the ticked edits applied, waits for the
+    decision on it, accepting the step after it if this one would have. Returns every
+    proposal with its outcome.
     """
     record = next((r for r in repo.get_steps(run_id) if r.step.index == step_index), None)
     pending = record.pending_edits if record else None
     if record is None or pending is None or pending.proposals is None:
         raise ValueError(f"Step {step_index} has no editor's edits waiting for a decision")
+    again = redo or {}
     text = record.latest_text or ""
-    chosen = [n for n in range(1, len(pending.proposals) + 1) if n in ticked]
+    chosen = [n for n in range(1, len(pending.proposals) + 1) if n in ticked and n not in again]
     problems = check_edits(text, [pending.proposals[n - 1].edit for n in chosen])
     stale = {n for i, n in enumerate(chosen) if i in problems}
     decided = [
-        ProposedEdit(p.edit, ("stale" if n in stale else "applied") if n in chosen else "rejected")
+        ProposedEdit(p.edit, "redo", again[n].strip() or None)
+        if n in again
+        else ProposedEdit(
+            p.edit, ("stale" if n in stale else "applied") if n in chosen else "rejected"
+        )
         for n, p in enumerate(pending.proposals, 1)
     ]
     output = apply_edits(text, [p.edit for p in decided if p.status == "applied"])
     repo.decide_edits(run_id, step_index, pending.version, output=output, proposals=decided)
+    if asked := [(record.step.label, p.edit, p.comment) for p in decided if p.status == "redo"]:
+        editor = pending.editor or record.editor
+        assert editor is not None  # it made these edits
+        repo.request_edits(
+            run_id, step_index, editor, accepting=record.accepting, redo=redo_request(asked)
+        )
     return decided
 
 
@@ -845,9 +867,15 @@ async def _run_editor(
     chapter: str,
     model_factory: ModelFactory,
     sleep: Sleep,
+    *,
+    redo: str | None = None,
 ) -> tuple[list[StepEdit], Usage]:
-    """The editor's edits to `chapter` (validated against it), retried as a writer's are."""
-    message = editor_message(steps, record, chapter, editor)
+    """
+    The editor's edits to `chapter` (validated against it), retried as a writer's are.
+
+    `redo` asks for some of an earlier pass's edits again (`editor.redo_request`).
+    """
+    message = editor_message(steps, record, chapter, editor, redo)
     model = model_factory(editor.model_id)
     model_settings = make_model_settings(editor.settings)
     result, usage = await _attempts(

@@ -16,6 +16,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from longform_writer.config import load_workspace
 from longform_writer.db import Repository
 from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory, StepEdit
+from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import build_history, plan_steps
 from longform_writer.reader import page_html
@@ -51,6 +52,7 @@ from .conftest import (
     make_editor,
     make_steps,
     title_llm,
+    user_prompts,
     write_workspace,
 )
 
@@ -839,7 +841,7 @@ def complete_button(app: gr.Blocks, run_id: str = "run1") -> gr.Button:
     return handler(app, "force_render")(run_id)[5]
 
 
-class TestComplete:
+class TestContinue:
     def test_hidden_for_active_and_finished_runs(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -857,9 +859,9 @@ class TestComplete:
         repo.set_status("run1", "cancelled")
         app = build_app(workspace, repo, jobs)
         button = complete_button(app)
-        assert (button.visible, button.value) == (True, "Complete")
+        assert (button.visible, button.value) == (True, "Continue")
 
-        handler(app, "complete_run")("run1")
+        handler(app, "continue_run")("run1")
         jobs.wait("run1", timeout=10)
         run = repo.get_run("run1")
         assert run is not None and (run.status, run.steps_done) == ("completed", 5)
@@ -873,9 +875,9 @@ class TestComplete:
         try:
             app = build_app(title_workspace, repo, jobs)
             button = complete_button(app)
-            assert (button.visible, button.value) == (True, "Complete (+ Title)")
+            assert (button.visible, button.value) == (True, "Continue (+ Title)")
 
-            handler(app, "complete_run")("run1")
+            handler(app, "continue_run")("run1")
             jobs.wait("run1", timeout=10)
         finally:
             jobs.shutdown()
@@ -892,7 +894,7 @@ class TestComplete:
         create_run(repo, title_workspace)
         finish_run(repo)
         button = complete_button(build_app(title_workspace, repo, jobs))
-        assert (button.visible, button.value) == (True, "Complete (redo Title)")
+        assert (button.visible, button.value) == (True, "Continue (redo Title)")
 
 
 class TestResolveTheme:
@@ -1018,6 +1020,9 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
             save("run1", REVIEWING, "test/other", None, None, None, None, None)
         with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
             save("run1", "plan", None, None, None, None, None, "high")
+        with pytest.raises(gr.Error, match="test/other takes reasoning none, low, not high"):
+            handler(app, "run_editor_pass")("run1", "test/other", "high")
+        assert repo.get_rounds("run1") == []
         steps = repo.get_steps("run1")
         assert [r.step.model_id for r in steps[:2]] == ["run/model", "test/other"]
         assert steps[1].step.settings.reasoning is None
@@ -1030,13 +1035,13 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
 def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
     """The review panel's parts of a forced render."""
     values = handler(app, "force_render")(run_id)
-    header, complete, *_rest = values[4:]
+    header, continue_btn, *_rest = values[4:]
     panel, review_header, chat, send, accept, accept_finish, cancel, regenerate = values[9:17]
     settings_panel, settings_steps, settings_btn = values[17:20]
     rework_step, review_again, fork, revisions = values[20:24]
     return {
         "header": header,
-        "complete": complete,
+        "continue": continue_btn,
         "panel": panel,
         "review_header": review_header,
         "chat": chat,
@@ -1050,10 +1055,11 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
 
 def editor_view(values: list[Any]) -> dict[str, Any]:
     """The review panel's editor parts of a render."""
-    key, ticked, apply, reject, group, note, run_editor = values[42:49]
+    key, ticked, redo, apply, reject, group, note, run_editor = values[42:50]
     return {
         "key": key,
         "ticked": ticked,
+        "redo": redo,
         "apply": apply,
         "reject": reject,
         "group": group,
@@ -1078,7 +1084,7 @@ class TestReview:
         assert view["panel"].visible
         assert "💬 Waiting for your review: *Brainstorm*" in view["header"]
         assert view["header"].count("<small>interactive · ") == 1
-        assert not view["complete"].visible  # accepting continues the run, not Complete
+        assert not view["continue"].visible  # Accept carries the run on, not Continue
         assert view["review_header"].startswith("### Reviewing *Brainstorm*")
         assert [m["role"] for m in view["chat"]] == ["assistant"]
         assert all(button.interactive for button in view["buttons"])
@@ -1235,6 +1241,64 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_ask_the_editor_again_for_some_of_its_edits(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def edits(message: str) -> Edits:
+            if REDO_ONLY in message:
+                return [{"find": "chapter", "replace": "Chapter", "reason": "Quieter."}]
+            return [
+                {"find": "Write", "replace": "Wrote", "reason": "Tense."},
+                {"find": "chapter", "replace": "CHAPTER", "reason": "Loud."},
+            ]
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(3):  # brainstorm, plan, then chapter 1: the editor proposes
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticked"], view["redo"]) == ("run1:3:2", [1, 2], {})
+
+            handler(app, "apply_review_edits")("run1", "run1:3:2", [1, 2], {2: " Too loud. "})
+            jobs.wait("run1", timeout=10)
+            chapter1 = repo.get_steps("run1")[2]
+            assert chapter1.status == "review"  # accepting waits for the edit asked again
+            asked, again = chapter1.versions[-2:]
+            assert [(p.status, p.comment) for p in asked.proposals or []] == [
+                ("applied", None),
+                ("redo", "Too loud."),
+            ]
+            assert asked.output == "[run/model] Wrote chapter 1."
+            assert again.feedback is not None and again.feedback.endswith(
+                "### 1. Chapter 1: Loud.\n\nMy comment: Too loud.\n\n"
+                "Passage:\n> chapter\n\nProposed:\n> CHAPTER"
+            )
+            # the same editor, on the text with the ticked edit applied, asked for these only
+            model_id, messages = llm.editor_calls[-1]
+            assert model_id == "ed/model"
+            assert user_prompts(messages)[-1].endswith(
+                "# Chapter 1: edit this chapter\n\n[run/model] Wrote chapter 1."
+                f"\n\n# Edits to redo\n\n{again.feedback}\n\n{REDO_ONLY}"
+            )
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticked"], view["redo"]) == ("run1:3:3", [1], {})
+            assert view["apply"].value == "Apply ticked & accept"
+            chat = review_view(app)["chat"]
+            assert (chat[-2]["role"], chat[-2]["content"]) == ("user", again.feedback)
+
+            handler(app, "apply_review_edits")("run1", "run1:3:3", [1])
+            jobs.wait("run1", timeout=10)
+            chapter1 = repo.get_steps("run1")[2]
+            assert (chapter1.status, chapter1.output) == ("done", "[run/model] Wrote Chapter 1.")
+        finally:
+            jobs.shutdown()
+
     def test_accept_during_feedback_is_rejected(
         self,
         repo: Repository,
@@ -1318,6 +1382,96 @@ class TestReview:
         jobs.wait("run1", timeout=10)
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "regenerate")("run1", None)
+
+    def test_restore_brings_a_version_back_with_its_feedback_and_model(self, repo: Repository):
+        workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
+        llm = FakeLLM()
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive")
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+            app = build_app(workspace, repo, jobs)
+            restore = handler(app, "restore_version")
+            with pytest.raises(gr.Error, match="no earlier version"):
+                restore("run1", None)
+            handler(app, "send_feedback")("run1", "Darker.")  # v2
+            jobs.wait("run1", timeout=10)
+            handler(app, "regenerate")("run1", "test/other")  # v3
+            jobs.wait("run1", timeout=10)
+            values = handler(app, "force_render")("run1")
+            assert values[50]["choices"] == [
+                ("v2 · Revision on feedback (run/model)", 2),
+                ("v1 · Writer's draft (run/model)", 1),
+            ]
+            assert values[51].interactive
+
+            # empty: the one before, back on the model that revised it
+            assert restore("run1", None) is None
+            brainstorm = repo.get_steps("run1")[0]
+            revised = brainstorm.versions[1].output
+            assert (brainstorm.versions[-1].output, brainstorm.versions[-1].restored_from) == (
+                revised,
+                2,
+            )
+            assert (brainstorm.step.model_id, brainstorm.step.settings.extras) == ("run/model", {})
+            assert review_view(app)["chat"][-1]["metadata"]["title"] == (
+                "Restored version 2 (run/model)"
+            )
+            # its feedback is the context the next round builds on
+            handler(app, "send_feedback")("run1", "Shorter.")  # v5
+            jobs.wait("run1", timeout=10)
+            model, messages = llm.calls[-1]
+            assert model == "run/model"
+            assert sum("Darker." in p for p in user_prompts(messages)) == 1
+
+            # the first draft: the feedback since is dropped
+            restore("run1", 1)
+            with pytest.raises(gr.Error, match="latest version already"):
+                restore("run1", 6)
+            handler(app, "send_feedback")("run1", "Longer.")  # v7
+            jobs.wait("run1", timeout=10)
+            prompts = user_prompts(llm.calls[-1][1])
+            assert not any("Darker." in p or "Shorter." in p for p in prompts)
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)  # the plan, which recalls only the feedback kept
+            note = "\n".join(user_prompts(llm.calls[-1][1]))
+            assert "Longer." in note and "Darker." not in note
+            with pytest.raises(gr.Error, match="no earlier version"):  # the plan's first draft
+                restore("run1", None)
+        finally:
+            jobs.shutdown()
+
+    def test_a_restored_editor_version_isnt_edited_again_on_accept(self, repo: Repository):
+        workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
+        llm = FakeLLM(edits=lambda _m: [{"find": "chapter", "replace": "CHAPTER", "reason": "R."}])
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):  # brainstorm and plan
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            handler(app, "run_review_editor")("run1")
+            jobs.wait("run1", timeout=10)
+            key = editor_view(handler(app, "force_render")("run1"))["key"]
+            handler(app, "apply_review_edits")("run1", key, [1])  # v2, the editor's
+            handler(app, "send_feedback")("run1", "Darker.")  # v3
+            jobs.wait("run1", timeout=10)
+
+            handler(app, "restore_version")("run1", 2)
+            chapter1 = repo.get_steps("run1")[2]
+            assert chapter1.step.model_id == "run/model"  # the writer's, not the editor's
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            chapter1 = repo.get_steps("run1")[2]
+            assert len(llm.editor_calls) == 1
+            assert (chapter1.status, chapter1.output) == ("done", chapter1.versions[1].output)
+        finally:
+            jobs.shutdown()
 
     def test_settings_for_the_step_in_review_then_regenerate(
         self, repo: Repository, tmp_path: Path
@@ -1501,7 +1655,7 @@ class TestReview:
     ):
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, Regenerate's model, the settings and note
-        assert clear() == (None, None, "(same model)", *KEEP, "", None, None, None)
+        assert clear() == (None, None, "(same model)", *KEEP, "", None, None, None, None)
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -1520,12 +1674,12 @@ class TestReview:
         assert (brainstorm.status, brainstorm.output, brainstorm.rewrite) == ("pending", None, True)
         assert len(brainstorm.versions) == 2  # its drafts, kept
         view = review_view(app)
-        assert not view["panel"].visible and view["complete"].visible
+        assert not view["panel"].visible and view["continue"].visible
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "cancel_review")("run1")
 
-        # Complete writes it afresh, not from the draft or its feedback
-        handler(app, "complete_run")("run1")
+        # Continue writes it afresh, not from the draft or its feedback
+        handler(app, "continue_run")("run1")
         jobs.wait("run1", timeout=10)
         brainstorm = repo.get_steps("run1")[0]
         assert brainstorm.status == "review"
@@ -1613,7 +1767,60 @@ class TestReview:
             {"role": "assistant", "content": "*Writing…*"},
         ]
         assert not any(button.interactive for button in view["buttons"])
-        assert view["complete"].visible  # which writes it
+        assert view["continue"].visible  # which writes it
+
+    def test_earlier_versions_are_folded_away_in_the_chat(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        repo.add_version("run1", 1, source="writer", model_id="run/model", output="Draft.")
+        for version, (feedback, output) in enumerate(
+            (("Darker.", "Darker draft."), ("Shorter.", "Short draft.")), 2
+        ):
+            repo.add_feedback("run1", 1, model_id="run/model", feedback=feedback, prompt=feedback)
+            repo.fill_version("run1", 1, version, output=output)
+        repo.add_feedback("run1", 1, model_id="run/model", feedback="Again.", prompt="Again.")
+        repo.set_step_status("run1", 1, "review")
+        repo.set_status("run1", "awaiting_review")
+        chat = review_view(build_app(workspace, repo, jobs))["chat"]
+
+        assert [(m["role"], m["content"], m.get("metadata")) for m in chat] == [
+            ("assistant", "Draft.", {"title": "v1 · Writer's draft (run/model)", "status": "done"}),
+            ("user", "Darker.", None),  # the feedback stays in view
+            (
+                "assistant",
+                "Darker draft.",
+                {"title": "v2 · Revision on feedback (run/model)", "status": "done"},
+            ),
+            ("user", "Shorter.", None),
+            ("assistant", "Short draft.", None),  # the current version
+            ("user", "Again.", None),
+            ("assistant", "*Revising…*", None),  # being written: not folded
+        ]
+
+    def test_a_folded_version_keeps_its_edits_title_and_takes_its_label_for_its_text(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        edits = [StepEdit(find="one", replace="One", reason="Capitalise.")]
+        repo.add_version("run1", 1, source="writer", model_id="run/model", output="Draft one.")
+        repo.add_version(
+            "run1", 1, source="editor", model_id="ed/model", output="Draft One.", edits=edits
+        )
+        repo.edit_step("run1", 1, output="My draft.")
+        repo.add_feedback("run1", 1, model_id="run/model", feedback="More.", prompt="More.")
+        repo.fill_version("run1", 1, 4, output="More draft.")
+        repo.set_step_status("run1", 1, "review")
+        repo.set_status("run1", "awaiting_review")
+        chat = review_view(build_app(workspace, repo, jobs))["chat"]
+
+        assert [m.get("metadata") for m in chat if m["role"] == "assistant"] == [
+            {"title": "v1 · Writer's draft (run/model)", "status": "done"},
+            {"title": "Editor (ed/model): 1 edits", "status": "done"},
+            {"title": "v2 · Editor's edits (ed/model)", "status": "done"},
+            {"title": "v3 · Your edit", "status": "done"},  # not its own "Your edit"
+            None,  # the current version
+        ]
 
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -1632,10 +1839,14 @@ class TestReview:
         view = review_view(build_app(workspace, repo, jobs))
 
         draft, edit_list, edited = view["chat"]
-        assert draft["metadata"]["title"] == "Writer's draft (run/model)"
-        assert edit_list["metadata"]["title"] == "Editor (ed/model): 1 edits"
+        # the draft is folded away; the current version's edits and text are open
+        assert draft["metadata"] == {
+            "title": "v1 · Writer's draft (run/model)",
+            "status": "done",
+        }
+        assert edit_list["metadata"] == {"title": "Editor (ed/model): 1 edits"}
         assert edit_list["content"] == "1. Capitalise.\n   - ~~one~~\n   - One"
-        assert edited["content"] == "Chapter One."
+        assert edited["content"] == "Chapter One." and "metadata" not in edited
         assert view["steps"]["data"][2][-2] == "writer → editor (1 edits)"
         assert "editor ed/model" in view["header"]
 
@@ -2036,6 +2247,31 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
+    def test_a_rounds_own_reasoning_and_max_tokens(self, repo: Repository, workspace: Workspace):
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
+        try:
+            (model, reasoning, max_tokens, editor_model, editor_reasoning, editor_max_tokens) = (
+                handler(app, "revise_models")("run1")[:6]
+            )
+            # the model's own reasoning, and no limit (the run has none); no editor configured
+            assert (model, reasoning, max_tokens) == ("run/model", "(default)", None)
+            assert (editor_model, editor_reasoning, editor_max_tokens) == (
+                "run/model",
+                "(default)",
+                None,
+            )
+
+            handler(app, "send_revision")("run1", "rev/model", "Past tense.", CHAPTERS, "high", 0)
+            jobs.wait("run1", timeout=10)
+            handler(app, "reject_all")("run1", "run1:1")
+            handler(app, "run_editor_pass")("run1", "ed/model", "(default)", 5000.0)
+            jobs.wait("run1", timeout=10)
+            chat, editor = repo.get_rounds("run1")
+            assert (chat.reasoning, chat.max_tokens) == ("high", 0)
+            assert (editor.reasoning, editor.max_tokens) == (None, 5000)
+        finally:
+            jobs.shutdown()
+
     def test_editor_pass_then_reject_all(self, repo: Repository, workspace: Workspace):
         def shout(_m: str) -> list[dict[str, str]]:
             return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]
@@ -2163,20 +2399,20 @@ class TestRevise:
             app = build_app(workspace, repo, jobs)
             view = revise_tab(handler(app, "force_render")("run1"))
             assert view["send"].interactive
-            assert "**Complete** carries on once you've decided" in view["note"]
+            assert "**Continue** carries on once you've decided" in view["note"]
 
             handler(app, "send_revision")("run1", "rev/model", "Change course.", [2])
             jobs.wait("run1", timeout=10)
             values = handler(app, "force_render")("run1")
-            assert not values[5].interactive  # Complete, while the edits await a decision
+            assert not values[5].interactive  # Continue, while the edits await a decision
             calls = len(llm.calls)
             with pytest.warns(UserWarning, match="Decide on the Revise tab's proposed edits"):
-                handler(app, "complete_run")("run1")  # refused: nothing written
+                handler(app, "continue_run")("run1")  # refused: nothing written
             assert len(llm.calls) == calls and not jobs.is_active("run1")
 
             handler(app, "apply_ticked")("run1", "run1:1", [1])
             assert handler(app, "force_render")("run1")[5].interactive
-            handler(app, "complete_run")("run1")
+            handler(app, "continue_run")("run1")
             jobs.wait("run1", timeout=10)
             run = repo.get_run("run1")
             assert run is not None and run.status == "completed"
@@ -2207,7 +2443,7 @@ class TestReviseWhilePaused:
             assert repo.get_steps("run1")[3].status == "review"  # chapter 2
 
             # it defaults to the planner, editing the plan (here, the editor's context steps)
-            model, _, _, targets = handler(app, "revise_models")("run1")
+            model, *_, targets = handler(app, "revise_models")("run1")
             assert model == "run/model"
             assert targets["choices"] == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
             assert targets["value"] == []  # the minimal config's editor sees no steps
@@ -2448,7 +2684,7 @@ class TestEdit:
             repo.set_status("run1", "failed")
             app = build_app(workspace, repo, jobs)
             loaded = loaded_edit(handler(app, "load_edit")("run1", 1))["loaded"]
-            # hold the save after its check, while Complete is clicked
+            # hold the save after its check, while Continue is clicked
             checked, release = threading.Event(), threading.Event()
             edit_step = repo.edit_step
 
@@ -2464,13 +2700,13 @@ class TestEdit:
             )
             save.start()
             assert checked.wait(timeout=10)
-            complete = threading.Thread(target=handler(app, "complete_run"), args=("run1",))
-            complete.start()
-            complete.join(timeout=0.2)  # without the lock, the run would start here
-            assert complete.is_alive()
+            continuing = threading.Thread(target=handler(app, "continue_run"), args=("run1",))
+            continuing.start()
+            continuing.join(timeout=0.2)  # without the lock, the run would start here
+            assert continuing.is_alive()
             release.set()
             save.join(timeout=10)
-            complete.join(timeout=10)
+            continuing.join(timeout=10)
             jobs.wait("run1", timeout=10)
 
             # the plan was written after the edit, replaying it

@@ -92,6 +92,28 @@ class TestModelEfforts:
             load_workspace(write_workspace(tmp_path, config=config))
 
 
+class TestForcedToolChoice:
+    def test_set_under_a_model_and_not_sent_with_it(self, tmp_path: Path):
+        config = MINIMAL_CONFIG.replace(
+            "  test/other:\n", "  test/other:\n    forced_tool_choice: false\n"
+        )
+        loaded = load_workspace(write_workspace(tmp_path, config=config)).config
+        assert loaded.models["test/other"] == {"openrouter_reasoning": {"effort": "low"}}
+        assert loaded.model_forced_tool_choice == {"test/other": False}
+
+    def test_not_set_apart_from_the_models(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "model_forced_tool_choice:\n  test/other: false\n"
+        with pytest.raises(ConfigError, match="forced_tool_choice` under it in `models`"):
+            load_workspace(write_workspace(tmp_path, config=config))
+
+    def test_must_be_true_or_false(self, tmp_path: Path):
+        config = MINIMAL_CONFIG.replace(
+            "  test/other:\n", "  test/other:\n    forced_tool_choice: sometimes\n"
+        )
+        with pytest.raises(ConfigError, match="model_forced_tool_choice"):
+            load_workspace(write_workspace(tmp_path, config=config))
+
+
 def test_empty_step_values_mean_defaults(workspace: Workspace):
     brainstorm = workspace.config.steps[0]
     assert brainstorm.prompt_names == ("brainstorm",)

@@ -34,6 +34,7 @@ from longform_writer.editor import (
     editor_message,
     step_edits,
 )
+from longform_writer.editor import redo_request as editor_redo_request
 from longform_writer.export import COPY_MARK, marked_title
 from longform_writer.llm import make_model_settings
 from longform_writer.pipeline import (
@@ -375,7 +376,7 @@ async def revise_story(
             [r for r in repo.get_rounds(run_id) if r.round < round_number], steps
         )
         model = model_factory(current.model_id)
-        step_settings = _settings(workspace, run, current.model_id)
+        step_settings = _settings(workspace, run, current)
         settings = make_model_settings(step_settings)
         logger.info("Run %s round %d: Revise chat on %s", run_id, round_number, current.model_id)
         with capture_run_messages() as messages:
@@ -403,7 +404,7 @@ async def revise_story(
                 )
                 raise RevisionError(
                     f"{problem}. Reasoning tokens count towards {limit}: lower the "
-                    f"reasoning effort for {current.model_id} in config.yaml"
+                    f"reasoning effort for {current.model_id}, or raise max tokens"
                 ) from e
             finally:
                 spent.add(usage_of(messages))
@@ -443,7 +444,8 @@ async def editor_pass(
             settings=run.settings,
             genre_guidance=run.genre_guidance,
             background=run.background,
-            max_tokens=workspace.config.editor.max_tokens,
+            reasoning=current.reasoning,
+            max_tokens=_editor_max_tokens(workspace, run, current),
         )
         model = model_factory(editor.model_id)
         settings = make_model_settings(editor.settings)
@@ -586,8 +588,9 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
     Open a chat round asking again for a decided round's edits sent back to redo.
 
     Returns its number (for `revise_story` to run), or None if none were sent back. It's
-    asked of the round's model; it may edit the parts the round could (a chat round with no
-    stored targets, every chapter), and those its redone edits change.
+    asked of the round's model, with its reasoning (and a chat round's max_tokens); it may
+    edit the parts the round could (a chat round with no stored targets, every chapter), and
+    those its redone edits change.
     """
     rounds = repo.get_rounds(run_id)
     source = next((r for r in rounds if r.round == round_number), None)
@@ -608,37 +611,15 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
         source.model_id,
         request=redo_request(redo, labels),
         targets=targets,
+        reasoning=source.reasoning,
+        # an editor pass's max_tokens is for editing one chapter
+        max_tokens=source.max_tokens if source.kind == "chat" else None,
     )
 
 
 def redo_request(edits: Sequence[RevisionEdit], labels: Mapping[int, str]) -> str:
-    """
-    The chat request asking for edits again, sent as the author's message.
-
-    Each edit gets a heading, then the author's comment (only if they wrote one: nothing is
-    put in their words), then its passage and replacement quoted, so each is clearly bounded.
-    """
-    items: list[str] = []
-    for i, e in enumerate(edits, 1):
-        parts = [f"### {i}. {labels.get(e.step_index, '?')}: {e.edit.reason}"]
-        if e.comment:
-            parts.append(f"My comment: {e.comment}")
-        parts += [
-            f"Passage:\n{_quoted(e.edit.find)}",
-            f"Proposed:\n{_quoted(e.edit.replace) if e.edit.replace else '(cut)'}",
-        ]
-        items.append("\n\n".join(parts))
-    return (
-        "Please redo these proposed edits. Each quotes the passage it changed and the "
-        "replacement proposed, with my comment where I have one; where I don't, try another "
-        "way. Propose a new edit in place of each, against the text as it is now.\n\n"
-        + "\n\n".join(items)
-    )
-
-
-def _quoted(text: str) -> str:
-    """Text as a markdown quote, blank lines included, so it reads as one block."""
-    return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
+    """The chat request asking for `edits` again, sent as the author's message."""
+    return editor_redo_request([(labels.get(e.step_index, "?"), e.edit, e.comment) for e in edits])
 
 
 def apply_to_copy(
@@ -723,7 +704,14 @@ def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
     unapplied = [e for e in source.edits if e.status != "applied"]
     if not unapplied:
         raise ValueError(f"Round {round_number} has no unapplied edits")
-    number = repo.start_round(run_id, source.kind, source.model_id, reopened_from=round_number)
+    number = repo.start_round(
+        run_id,
+        source.kind,
+        source.model_id,
+        reopened_from=round_number,
+        reasoning=source.reasoning,
+        max_tokens=source.max_tokens,
+    )
     repo.add_round_edits(run_id, number, [(e.step_index, e.edit) for e in unapplied])
     repo.finish_round(run_id, number, status="ready")
     return number
@@ -790,12 +778,34 @@ def _run_prompt(workspace: Workspace, run: RunRecord, prompt_name: str) -> str:
     )
 
 
-def _settings(workspace: Workspace, run: RunRecord, model_id: str) -> StepSettings:
-    max_tokens = run.settings.max_tokens
+def _settings(workspace: Workspace, run: RunRecord, current: RevisionRound) -> StepSettings:
+    """A chat round's settings: its own reasoning and max_tokens, else the defaults."""
     return StepSettings(
         temperature=run.settings.temperature,
         min_p=run.settings.min_p,
-        max_tokens=None if max_tokens is None else max(max_tokens, REVISE_MAX_TOKENS),
+        max_tokens=(
+            revise_max_tokens(run) if current.max_tokens is None else current.max_tokens or None
+        ),
         min_response_chars=0,
-        extras=dict(workspace.config.models.get(model_id, {})),
+        extras=dict(workspace.config.models.get(current.model_id, {})),
+        reasoning=current.reasoning,
     )
+
+
+def revise_max_tokens(run: RunRecord) -> int | None:
+    """The Revise chat's default max_tokens: the run's, at least REVISE_MAX_TOKENS."""
+    max_tokens = run.settings.max_tokens
+    return None if max_tokens is None else max(max_tokens, REVISE_MAX_TOKENS)
+
+
+def editor_pass_max_tokens(workspace: Workspace, run: RunRecord) -> int | None:
+    """An editor pass's default max_tokens: the run's editor's, else config.yaml's."""
+    if run.editor is not None:
+        return run.editor.settings.max_tokens
+    return workspace.config.editor.max_tokens
+
+
+def _editor_max_tokens(workspace: Workspace, run: RunRecord, current: RevisionRound) -> int | None:
+    if current.max_tokens is None:
+        return editor_pass_max_tokens(workspace, run)
+    return current.max_tokens or None
