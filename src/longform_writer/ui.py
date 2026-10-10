@@ -2787,59 +2787,78 @@ def _review_header(record: StepRecord, steps: Sequence[StepRecord], *, round_ope
 
 
 def _review_messages(record: StepRecord) -> list[dict[str, Any]]:
-    """The step's versions as a chat: drafts and edits collapsed, then feedback rounds."""
+    """
+    The step's versions as a chat: drafts, edits and feedback rounds.
+
+    Every version before the current one (the latest with text) is folded away: its replies
+    are collapsed blocks, to click open. The feedback asking for each stays in view.
+    """
     messages: list[dict[str, Any]] = []
     versions = record.versions
+    current = max((i for i, v in enumerate(versions) if v.output is not None), default=-1)
     for i, version in enumerate(versions):
-        superseded = any(v.source == "editor" for v in versions[i + 1 :])
-        if version.source == "writer" and i > 0:
-            messages.append({"role": "user", "content": _write_again(version.model_id)})
-        if version.source == "writer":
-            message: dict[str, Any] = {"role": "assistant", "content": version.output or ""}
-            if superseded:
-                message["metadata"] = {"title": f"Writer's draft ({version.model_id})"}
-            messages.append(message)
-        elif version.source == "editor" and version.proposals is not None:
-            messages.extend(_proposal_messages(version))
-        elif version.source == "editor" and version.output is None:
-            messages.append({"role": "user", "content": f"*Edit it with {version.model_id}*"})
-            messages.append({"role": "assistant", "content": "*Editing…*"})
-        elif version.source in ("editor", "revision"):
-            who = "Editor" if version.source == "editor" else "Revise chat"
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": edits_markdown(version.edits) or "No edits needed.",
-                    "metadata": {
-                        "title": f"{who} ({version.model_id}): {len(version.edits)} edits"
-                    },
-                }
-            )
-            messages.append({"role": "assistant", "content": version.output or ""})
-        elif version.source in ("restore", "manual"):
-            title = (
-                "Your edit"
-                if version.source == "manual"
-                else f"Restored version {version.restored_from} ({version.model_id})"
-                if version.restored_from
-                else f"Restored ({version.model_id})"
-            )
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": version.output or "",
-                    "metadata": {"title": title},
-                }
-            )
-        else:
-            messages.append({"role": "user", "content": version.feedback or ""})
-            messages.append({"role": "assistant", "content": version.output or "*Revising…*"})
+        part = _version_messages(versions, i)
+        messages.extend(_folded(part, _version_label(version)) if i < current else part)
     if not versions and record.output:  # from before versions were recorded
         messages.append({"role": "assistant", "content": record.output})
     if record.rewrite and versions:
         messages.append({"role": "user", "content": _write_again(record.step.model_id)})
         messages.append({"role": "assistant", "content": "*Writing…*"})
     return messages
+
+
+def _version_messages(versions: Sequence[StepVersion], i: int) -> list[dict[str, Any]]:
+    """Version `i` in the review chat: what asked for it, then its reply."""
+    version = versions[i]
+    messages: list[dict[str, Any]] = []
+    if version.source == "writer" and i > 0:
+        messages.append({"role": "user", "content": _write_again(version.model_id)})
+    if version.source == "writer":
+        messages.append({"role": "assistant", "content": version.output or ""})
+    elif version.source == "editor" and version.proposals is not None:
+        messages.extend(_proposal_messages(version))
+    elif version.source == "editor" and version.output is None:
+        messages.append({"role": "user", "content": f"*Edit it with {version.model_id}*"})
+        messages.append({"role": "assistant", "content": "*Editing…*"})
+    elif version.source in ("editor", "revision"):
+        who = "Editor" if version.source == "editor" else "Revise chat"
+        messages.append(
+            {
+                "role": "assistant",
+                "content": edits_markdown(version.edits) or "No edits needed.",
+                "metadata": {"title": f"{who} ({version.model_id}): {len(version.edits)} edits"},
+            }
+        )
+        messages.append({"role": "assistant", "content": version.output or ""})
+    elif version.source in ("restore", "manual"):
+        title = (
+            "Your edit"
+            if version.source == "manual"
+            else f"Restored version {version.restored_from} ({version.model_id})"
+            if version.restored_from
+            else f"Restored ({version.model_id})"
+        )
+        messages.append(
+            {
+                "role": "assistant",
+                "content": version.output or "",
+                "metadata": {"title": title},
+            }
+        )
+    else:
+        messages.append({"role": "user", "content": version.feedback or ""})
+        messages.append({"role": "assistant", "content": version.output or "*Revising…*"})
+    return messages
+
+
+def _folded(messages: list[dict[str, Any]], title: str) -> list[dict[str, Any]]:
+    """A version's replies as collapsed blocks: its text titled `title`, others their own."""
+    return [
+        {**m, "metadata": {**m.get("metadata", {"title": title}), "status": "done"}}
+        if m["role"] == "assistant"
+        else m
+        for m in messages
+    ]
 
 
 def _proposal_messages(version: StepVersion) -> list[dict[str, Any]]:

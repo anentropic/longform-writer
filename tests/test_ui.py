@@ -1396,6 +1396,35 @@ class TestReview:
         assert not any(button.interactive for button in view["buttons"])
         assert view["continue"].visible  # which writes it
 
+    def test_earlier_versions_are_folded_away_in_the_chat(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        repo.add_version("run1", 1, source="writer", model_id="run/model", output="Draft.")
+        for version, (feedback, output) in enumerate(
+            (("Darker.", "Darker draft."), ("Shorter.", "Short draft.")), 2
+        ):
+            repo.add_feedback("run1", 1, model_id="run/model", feedback=feedback, prompt=feedback)
+            repo.fill_version("run1", 1, version, output=output)
+        repo.add_feedback("run1", 1, model_id="run/model", feedback="Again.", prompt="Again.")
+        repo.set_step_status("run1", 1, "review")
+        repo.set_status("run1", "awaiting_review")
+        chat = review_view(build_app(workspace, repo, jobs))["chat"]
+
+        assert [(m["role"], m["content"], m.get("metadata")) for m in chat] == [
+            ("assistant", "Draft.", {"title": "v1 · Writer's draft (run/model)", "status": "done"}),
+            ("user", "Darker.", None),  # the feedback stays in view
+            (
+                "assistant",
+                "Darker draft.",
+                {"title": "v2 · Revision on feedback (run/model)", "status": "done"},
+            ),
+            ("user", "Shorter.", None),
+            ("assistant", "Short draft.", None),  # the current version
+            ("user", "Again.", None),
+            ("assistant", "*Revising…*", None),  # being written: not folded
+        ]
+
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -1413,10 +1442,14 @@ class TestReview:
         view = review_view(build_app(workspace, repo, jobs))
 
         draft, edit_list, edited = view["chat"]
-        assert draft["metadata"]["title"] == "Writer's draft (run/model)"
-        assert edit_list["metadata"]["title"] == "Editor (ed/model): 1 edits"
+        # the draft is folded away; the current version's edits and text are open
+        assert draft["metadata"] == {
+            "title": "v1 · Writer's draft (run/model)",
+            "status": "done",
+        }
+        assert edit_list["metadata"] == {"title": "Editor (ed/model): 1 edits"}
         assert edit_list["content"] == "1. Capitalise.\n   - ~~one~~\n   - One"
-        assert edited["content"] == "Chapter One."
+        assert edited["content"] == "Chapter One." and "metadata" not in edited
         assert view["steps"]["data"][2][-2] == "writer → editor (1 edits)"
         assert "editor ed/model" in view["header"]
 
