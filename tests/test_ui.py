@@ -13,6 +13,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import Finalise, NewRun, PreviousStory, StepEdit
+from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import build_history, plan_steps
 from longform_writer.reader import page_html
@@ -769,10 +770,11 @@ def review_view(app: gr.Blocks, run_id: str = "run1") -> dict[str, Any]:
 
 def editor_view(values: list[Any]) -> dict[str, Any]:
     """The review panel's editor parts of a render."""
-    key, ticked, apply, reject, group, note, run_editor = values[42:49]
+    key, ticked, redo, apply, reject, group, note, run_editor = values[42:50]
     return {
         "key": key,
         "ticked": ticked,
+        "redo": redo,
         "apply": apply,
         "reject": reject,
         "group": group,
@@ -926,6 +928,64 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_ask_the_editor_again_for_some_of_its_edits(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def edits(message: str) -> Edits:
+            if REDO_ONLY in message:
+                return [{"find": "chapter", "replace": "Chapter", "reason": "Quieter."}]
+            return [
+                {"find": "Write", "replace": "Wrote", "reason": "Tense."},
+                {"find": "chapter", "replace": "CHAPTER", "reason": "Loud."},
+            ]
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(3):  # brainstorm, plan, then chapter 1: the editor proposes
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticked"], view["redo"]) == ("run1:3:2", [1, 2], {})
+
+            handler(app, "apply_review_edits")("run1", "run1:3:2", [1, 2], {2: " Too loud. "})
+            jobs.wait("run1", timeout=10)
+            chapter1 = repo.get_steps("run1")[2]
+            assert chapter1.status == "review"  # accepting waits for the edit asked again
+            asked, again = chapter1.versions[-2:]
+            assert [(p.status, p.comment) for p in asked.proposals or []] == [
+                ("applied", None),
+                ("redo", "Too loud."),
+            ]
+            assert asked.output == "[run/model] Wrote chapter 1."
+            assert again.feedback is not None and again.feedback.endswith(
+                "### 1. Chapter 1: Loud.\n\nMy comment: Too loud.\n\n"
+                "Passage:\n> chapter\n\nProposed:\n> CHAPTER"
+            )
+            # the same editor, on the text with the ticked edit applied, asked for these only
+            model_id, messages = llm.editor_calls[-1]
+            assert model_id == "ed/model"
+            assert user_prompts(messages)[-1].endswith(
+                "# Chapter 1: edit this chapter\n\n[run/model] Wrote chapter 1."
+                f"\n\n# Edits to redo\n\n{again.feedback}\n\n{REDO_ONLY}"
+            )
+            view = editor_view(handler(app, "force_render")("run1"))
+            assert (view["key"], view["ticked"], view["redo"]) == ("run1:3:3", [1], {})
+            assert view["apply"].value == "Apply ticked & accept"
+            chat = review_view(app)["chat"]
+            assert (chat[-2]["role"], chat[-2]["content"]) == ("user", again.feedback)
+
+            handler(app, "apply_review_edits")("run1", "run1:3:3", [1])
+            jobs.wait("run1", timeout=10)
+            chapter1 = repo.get_steps("run1")[2]
+            assert (chapter1.status, chapter1.output) == ("done", "[run/model] Wrote Chapter 1.")
+        finally:
+            jobs.shutdown()
+
     def test_accept_during_feedback_is_rejected(
         self,
         repo: Repository,
@@ -1027,11 +1087,11 @@ class TestReview:
             handler(app, "regenerate")("run1", "test/other")  # v3
             jobs.wait("run1", timeout=10)
             values = handler(app, "force_render")("run1")
-            assert values[49]["choices"] == [
+            assert values[50]["choices"] == [
                 ("v2 · Revision on feedback (run/model)", 2),
                 ("v1 · Writer's draft (run/model)", 1),
             ]
-            assert values[50].interactive
+            assert values[51].interactive
 
             # empty: the one before, back on the model that revised it
             assert restore("run1", None) is None

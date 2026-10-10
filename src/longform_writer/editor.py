@@ -90,12 +90,17 @@ def step_edits(reply: EditorReply) -> list[StepEdit]:
 
 
 def editor_message(
-    steps: Sequence[StepRecord], record: StepRecord, chapter: str, editor: EditorSettings
+    steps: Sequence[StepRecord],
+    record: StepRecord,
+    chapter: str,
+    editor: EditorSettings,
+    redo: str | None = None,
 ) -> str:
     """
     The editor's user turn: the context steps' outputs, recent chapters, then the chapter.
 
-    Planning comes first, so consecutive chapters' messages share a cacheable prefix.
+    Planning comes first, so consecutive chapters' messages share a cacheable prefix. `redo`
+    (a `redo_request`) asks for some of its edits again, and for no others.
     """
     parts = [
         f"## {r.step.label}\n\n{r.output}"
@@ -113,7 +118,43 @@ def editor_message(
             for r in earlier[-editor.recent_chapters :]
         )
     parts.append(f"# {record.step.label}: edit this chapter\n\n{chapter}")
+    if redo is not None:
+        parts.append(f"# Edits to redo\n\n{redo}\n\n{REDO_ONLY}")
     return "\n\n".join(parts)
+
+
+# after the edits an editor pass is asked to redo: it's not a fresh pass over the chapter
+REDO_ONLY = "Propose only these: leave the rest of the chapter as it is."
+
+
+def redo_request(edits: Sequence[tuple[str, StepEdit, str | None]]) -> str:
+    """
+    The request asking for edits again, as (label, edit, comment), sent as the author's.
+
+    Each edit gets a heading, then the author's comment (only if they wrote one: nothing is
+    put in their words), then its passage and replacement quoted, so each is clearly bounded.
+    """
+    items: list[str] = []
+    for i, (label, edit, comment) in enumerate(edits, 1):
+        parts = [f"### {i}. {label}: {edit.reason}"]
+        if comment:
+            parts.append(f"My comment: {comment}")
+        parts += [
+            f"Passage:\n{_quoted(edit.find)}",
+            f"Proposed:\n{_quoted(edit.replace) if edit.replace else '(cut)'}",
+        ]
+        items.append("\n\n".join(parts))
+    return (
+        "Please redo these proposed edits. Each quotes the passage it changed and the "
+        "replacement proposed, with my comment where I have one; where I don't, try another "
+        "way. Propose a new edit in place of each, against the text as it is now.\n\n"
+        + "\n\n".join(items)
+    )
+
+
+def _quoted(text: str) -> str:
+    """Text as a markdown quote, blank lines included, so it reads as one block."""
+    return "\n".join(f"> {line}" if line else ">" for line in text.split("\n"))
 
 
 def _snippet(text: str, limit: int = 60) -> str:
