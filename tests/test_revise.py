@@ -525,7 +525,7 @@ async def test_a_copy_of_an_old_format_finalise_is_titled_as_one(
     assert copy is not None
     assert (copy.custom_title, copy.title, copy.teaser) == ("Old (copy)", "Old", "Old.")
     assert repo.get_steps("copy1")[-1].output == "Title: Old\nTeaser: Old."
-    # still an old-format Finalise, for Complete to redo
+    # still an old-format Finalise, for Continue to redo
     _start, added = plan_completion(title_workspace, copy, repo.get_steps("copy1"))
     assert [s.kind for s in added] == ["title"]
 

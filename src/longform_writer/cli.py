@@ -70,7 +70,13 @@ def main(argv: list[str] | None = None) -> None:
         logger.info(
             "Marked %d unfinished run(s) as interrupted; complete them from the UI", interrupted
         )
-    jobs = JobManager(repo, OpenRouterModels(api_key), max_concurrent=config.max_concurrent_runs)
+    models = OpenRouterModels(
+        api_key,
+        unforced_tool_choice=[
+            m for m, forced in config.model_forced_tool_choice.items() if not forced
+        ],
+    )
+    jobs = JobManager(repo, models, max_concurrent=config.max_concurrent_runs)
     app = build_app(workspace, repo, jobs)
     try:
         app.launch(
