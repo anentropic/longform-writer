@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, ThinkingPart
@@ -290,6 +290,27 @@ class TestChat:
         assert (high["max_tokens"], high["openrouter_reasoning"]) == (12_000, {"effort": "high"})
         # 0: no limit, not the default REVISE_MAX_TOKENS; and the model's own reasoning
         assert "max_tokens" not in unlimited and "openrouter_reasoning" not in unlimited
+
+    async def test_a_round_names_its_session_and_keeps_its_provider(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        sessions: list[object] = []
+
+        def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            extra_body = cast("dict[str, object]", (info.model_settings or {}).get("extra_body"))
+            sessions.append(extra_body["session_id"])
+            return ModelResponse(
+                parts=[ThinkingPart("Hmm...")],
+                finish_reason="length",
+                provider_details={"downstream_provider": "Moonshot AI"},
+            )
+
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.")
+        await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(all_reasoning))
+        assert sessions == [f"{run_id}:revise:rev/model"]
+        (current,) = repo.get_rounds(run_id)
+        assert (current.status, current.provider) == ("failed", "Moonshot AI")  # failed too
 
     async def test_cancelling_fails_the_round(self, repo: Repository, workspace: Workspace):
         run_id = await finished(repo, workspace)

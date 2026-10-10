@@ -122,6 +122,7 @@ class StepVersion:
     editor: EditorSettings | None = None
     # a restore version brought back in review: the version it copies (see `lineage`)
     restored_from: int | None = None
+    provider: str | None = None  # the one OpenRouter routed its request to
 
 
 @dataclass(frozen=True)
@@ -237,6 +238,7 @@ class RevisionRound:
     # its own reasoning effort and max_tokens; None: the default (0 max_tokens: no limit)
     reasoning: ReasoningEffort | None = None
     max_tokens: int | None = None
+    provider: str | None = None  # the ones OpenRouter routed its requests to, joined
 
 
 @dataclass(frozen=True)

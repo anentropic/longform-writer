@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 20
+SCHEMA_VERSION = 21
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -116,6 +116,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     proposals TEXT,
     editor_json TEXT,
     restored_from INTEGER,
+    provider TEXT,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -137,6 +138,7 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     targets TEXT,
     reasoning TEXT,
     max_tokens INTEGER,
+    provider TEXT,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -297,6 +299,11 @@ _MIGRATIONS = {
     20: [
         "ALTER TABLE revision_rounds ADD COLUMN reasoning TEXT",
         "ALTER TABLE revision_rounds ADD COLUMN max_tokens INTEGER",
+    ],
+    # the provider OpenRouter routed a version's (or round's) requests to
+    21: [
+        "ALTER TABLE step_versions ADD COLUMN provider TEXT",
+        "ALTER TABLE revision_rounds ADD COLUMN provider TEXT",
     ],
 }
 
@@ -604,11 +611,14 @@ class Repository:
         output: str,
         usage: Usage = _NO_USAGE,
         edits: Sequence[StepEdit] = (),
+        provider: str | None = None,
     ) -> None:
         """Save a writer or editor output; a writer's also counts as one of the attempts."""
         now = _ts(_now())
         with self._connect() as conn:
-            _insert_version(conn, run_id, step_index, source, model_id, output, edits, usage, now)
+            _insert_version(
+                conn, run_id, step_index, source, model_id, output, edits, usage, now, provider
+            )
             _add_usage(conn, run_id, step_index, usage)
             if source == "writer":
                 conn.execute(
@@ -683,16 +693,23 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def fill_version(
-        self, run_id: str, step_index: int, version: int, *, output: str, usage: Usage = _NO_USAGE
+        self,
+        run_id: str,
+        step_index: int,
+        version: int,
+        *,
+        output: str,
+        usage: Usage = _NO_USAGE,
+        provider: str | None = None,
     ) -> None:
         """Save the revision a pending feedback version was waiting for."""
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?, text_at = ?
+                    cache_read_tokens = ?, text_at = ?, provider = ?
                 WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (output, *usage, now, run_id, step_index, version),
+                (output, *usage, now, provider, run_id, step_index, version),
             )
             _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -745,17 +762,19 @@ class Repository:
         edits: Sequence[StepEdit],
         *,
         usage: Usage = _NO_USAGE,
+        provider: str | None = None,
     ) -> None:
         """Save the edits a pending editor version proposed, for the user to decide on."""
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """UPDATE step_versions SET proposals = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?
+                    cache_read_tokens = ?, provider = ?
                 WHERE run_id = ? AND step_index = ? AND version = ?""",
                 (
                     _proposals_json([ProposedEdit(edit) for edit in edits]),
                     *usage,
+                    provider,
                     run_id,
                     step_index,
                     version,
@@ -1062,14 +1081,15 @@ class Repository:
         reply: str | None = None,
         usage: Usage = _NO_USAGE,
         error: str | None = None,
+        provider: str | None = None,
     ) -> None:
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """UPDATE revision_rounds SET status = ?, reply = ?, error = ?,
-                    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?
+                    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, provider = ?
                 WHERE run_id = ? AND round = ?""",
-                (status, reply, error, *usage, run_id, round_number),
+                (status, reply, error, *usage, provider, run_id, round_number),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1223,12 +1243,14 @@ def _insert_version(
     edits: Sequence[StepEdit],
     usage: Usage,
     now: str | None,
+    provider: str | None = None,
 ) -> None:
     conn.execute(
         """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at, text_at)
+            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at, text_at,
+            provider)
         VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             run_id,
             step_index,
@@ -1241,6 +1263,7 @@ def _insert_version(
             *usage,
             now,
             now,
+            provider,
         ),
     )
 
@@ -1420,6 +1443,7 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         targets=None if row["targets"] is None else json.loads(row["targets"]),
         reasoning=cast("ReasoningEffort | None", row["reasoning"]),
         max_tokens=row["max_tokens"],
+        provider=row["provider"],
     )
 
 
@@ -1468,6 +1492,7 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         proposals=_proposals_from_json(row["proposals"]),
         editor=_editor_from_json(row["editor_json"]),
         restored_from=row["restored_from"],
+        provider=row["provider"],
     )
 
 
