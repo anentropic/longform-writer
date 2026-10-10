@@ -58,7 +58,7 @@ from .conftest import (
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from longform_writer.config import Workspace
+    from longform_writer.config import ReasoningEffort, Workspace
     from longform_writer.db import Repository
 
 pytestmark = pytest.mark.anyio
@@ -239,7 +239,7 @@ class TestChat:
         assert current.error == (
             f"no text: max_tokens ({REVISE_MAX_TOKENS}) used up before any text was written "
             "(likely all reasoning). Reasoning tokens count towards max_tokens: lower the "
-            "reasoning effort for rev/model in config.yaml"
+            "reasoning effort for rev/model, or raise max tokens"
         )
 
     async def test_reply_has_no_token_limit_when_the_run_has_none(
@@ -259,8 +259,37 @@ class TestChat:
         assert current.error == (
             "no text: the model's output limit used up before any text was written "
             "(likely all reasoning). Reasoning tokens count towards the model's output limit: "
-            "lower the reasoning effort for rev/model in config.yaml"
+            "lower the reasoning effort for rev/model, or raise max tokens"
         )
+
+    async def test_a_rounds_own_reasoning_and_max_tokens_are_sent(
+        self, repo: Repository, capped_workspace: Workspace
+    ):
+        workspace = capped_workspace
+        run_id = await finished(repo, workspace)
+        settings: list[dict[str, object]] = []
+
+        def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            settings.append(dict(info.model_settings or {}))
+            return ModelResponse(parts=[ThinkingPart("Hmm...")], finish_reason="length")
+
+        rounds: list[tuple[ReasoningEffort | None, int]] = [("high", 12_000), (None, 0)]
+        for reasoning, max_tokens in rounds:
+            number = repo.start_round(
+                run_id,
+                "chat",
+                "rev/model",
+                request="Hi.",
+                reasoning=reasoning,
+                max_tokens=max_tokens,
+            )
+            await revise_story(
+                repo, workspace, run_id, number, lambda _: FunctionModel(all_reasoning)
+            )
+        high, unlimited = settings
+        assert (high["max_tokens"], high["openrouter_reasoning"]) == (12_000, {"effort": "high"})
+        # 0: no limit, not the default REVISE_MAX_TOKENS; and the model's own reasoning
+        assert "max_tokens" not in unlimited and "openrouter_reasoning" not in unlimited
 
     async def test_cancelling_fails_the_round(self, repo: Repository, workspace: Workspace):
         run_id = await finished(repo, workspace)
@@ -296,7 +325,14 @@ class TestRedo:
         run_id = await finished(repo, workspace)
         answers = iter([TWO_EDITS, REDONE])
         llm = FakeLLM(revise=lambda _m: next(answers))
-        first = repo.start_round(run_id, "chat", "rev/model", request="Past tense, please.")
+        first = repo.start_round(
+            run_id,
+            "chat",
+            "rev/model",
+            request="Past tense, please.",
+            reasoning="high",
+            max_tokens=0,
+        )
         await revise_story(repo, workspace, run_id, first, llm)
 
         outcome = apply_decisions(repo, run_id, first, {1}, {2: " Rougher. "})
@@ -316,6 +352,7 @@ class TestRedo:
             [3, 4, 5],  # every chapter, as the round asked with no targets could
             "ready",
         )
+        assert (redo.reasoning, redo.max_tokens) == ("high", 0)  # asked as the round was
         assert redo.request == (
             "Please redo these proposed edits. Each quotes the passage it changed and the "
             "replacement proposed, with my comment where I have one; where I don't, try "
@@ -334,7 +371,7 @@ class TestRedo:
         self, repo: Repository, workspace: Workspace
     ):
         run_id = await finished(repo, workspace)
-        number = repo.start_round(run_id, "editor", "ed/model")
+        number = repo.start_round(run_id, "editor", "ed/model", reasoning="low", max_tokens=5000)
         await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
 
         apply_decisions(repo, run_id, number, {1}, {3: ""})  # no comment
@@ -342,6 +379,8 @@ class TestRedo:
         assert again is not None
         redo = repo.get_rounds(run_id)[-1]
         assert (redo.kind, redo.model_id, redo.targets) == ("chat", "ed/model", [5])
+        # its reasoning, but the chat's own max_tokens: the editor's was for one chapter
+        assert (redo.reasoning, redo.max_tokens) == ("low", None)
         # no comment: nothing put in the author's words, the intro covers it
         assert redo.request is not None and "My comment" not in redo.request
         assert redo.request.endswith(
@@ -407,6 +446,22 @@ def shout(_message: str) -> Edits:
 
 
 class TestEditorPass:
+    async def test_uses_its_rounds_reasoning_and_max_tokens(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        settings: list[dict[str, object]] = []
+
+        def no_edits(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            settings.append(dict(info.model_settings or {}))
+            return ModelResponse(parts=[ThinkingPart("Hmm...")], finish_reason="length")
+
+        number = repo.start_round(run_id, "editor", "ed/model", reasoning="low", max_tokens=5000)
+        await editor_pass(repo, workspace, run_id, number, lambda _: FunctionModel(no_edits))
+        assert [(s["max_tokens"], s["openrouter_reasoning"]) for s in settings] == [
+            (5000, {"effort": "low"})
+        ] * 3  # each chapter
+
     async def test_proposes_per_chapter_and_changes_nothing_until_applied(
         self, repo: Repository, workspace: Workspace
     ):
@@ -525,7 +580,7 @@ async def test_a_copy_of_an_old_format_finalise_is_titled_as_one(
     assert copy is not None
     assert (copy.custom_title, copy.title, copy.teaser) == ("Old (copy)", "Old", "Old.")
     assert repo.get_steps("copy1")[-1].output == "Title: Old\nTeaser: Old."
-    # still an old-format Finalise, for Complete to redo
+    # still an old-format Finalise, for Continue to redo
     _start, added = plan_completion(title_workspace, copy, repo.get_steps("copy1"))
     assert [s.kind for s in added] == ["title"]
 

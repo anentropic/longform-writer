@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from datetime import datetime
 
     from longform_writer.config import GenerationSettings, ReasoningEffort
@@ -90,7 +91,9 @@ class ProposedEdit:
     """An edit the editor proposed for a chapter in review, and what the user made of it."""
 
     edit: StepEdit
-    status: EditStatus = "proposed"  # then applied, rejected, or stale (no longer fitting)
+    # then applied, rejected, stale (no longer fitting), or redo (asked for again)
+    status: EditStatus = "proposed"
+    comment: str | None = None  # the author's, on an edit asked for again
 
 
 @dataclass(frozen=True)
@@ -118,6 +121,8 @@ class StepVersion:
     proposals: list[ProposedEdit] | None = None
     # an editor version in review: the editor asked for (None: before the database kept it)
     editor: EditorSettings | None = None
+    # a restore version brought back in review: the version it copies (see `lineage`)
+    restored_from: int | None = None
 
 
 @dataclass(frozen=True)
@@ -166,6 +171,40 @@ class StepRecord:
         texts = [v.output for v in self.versions if v.output is not None]
         return texts[-1] if texts else self.output
 
+    @property
+    def lineage(self) -> list[StepVersion]:
+        """Its versions leading to its latest text (see `version_lineage`)."""
+        return version_lineage(self.versions)
+
+
+def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
+    """
+    The versions leading to the latest: a version brought back stands for what came between.
+
+    A restore with `restored_from` (Restore in review) is replaced by the lineage of the
+    version it copies, so its feedback and drafting carry on from there; other restores (by
+    Cancel, or the Revise tab) are versions of their own.
+    """
+    numbers = {v.version: i for i, v in enumerate(versions)}
+    # by index: the lineage up to each version, as where it ends and, for each version in a
+    # lineage, the one before it, so a restore takes its origin's in one step
+    ends: list[int | None] = []
+    before: dict[int, int | None] = {}
+    end: int | None = None
+    for i, version in enumerate(versions):
+        origin = numbers.get(version.restored_from) if version.restored_from else None
+        if version.source == "restore" and origin is not None and origin < i:
+            end = ends[origin]
+        else:
+            before[i] = end
+            end = i
+        ends.append(end)
+    lineage: list[StepVersion] = []
+    while end is not None:
+        lineage.append(versions[end])
+        end = before[end]
+    return lineage[::-1]
+
 
 @dataclass(frozen=True)
 class RevisionEdit:
@@ -196,6 +235,9 @@ class RevisionRound:
     reopened_from: int | None = None  # the round whose unapplied edits this one offers again
     # the steps a chat round may edit, by index; None: every chapter (rounds from before)
     targets: list[int] | None = None
+    # its own reasoning effort and max_tokens; None: the default (0 max_tokens: no limit)
+    reasoning: ReasoningEffort | None = None
+    max_tokens: int | None = None
 
 
 @dataclass(frozen=True)

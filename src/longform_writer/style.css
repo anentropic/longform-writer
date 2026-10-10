@@ -30,9 +30,15 @@
   min-width: 0 !important;
 }
 .edit-redo { flex: 0 0 auto !important; width: auto !important; min-width: 9rem !important; }
-/* proposed edits: before and after passages, side by side when there's room */
-.diff-pair { display: grid; grid-template-columns: 1fr 1fr; gap: var(--spacing-md); }
-@media (max-width: 900px) { .diff-pair { grid-template-columns: 1fr; } }
+/* proposed edits: before and after passages, side by side when there's room. minmax(0, …)
+   and wrapping anywhere keep them half each: a plain 1fr column grows to fit its longest
+   unbroken run (a rule of dashes, a URL), pushing the page wider than the screen */
+.diff-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--spacing-md);
+}
+@media (max-width: 900px) { .diff-pair { grid-template-columns: minmax(0, 1fr); } }
 .diff-label {
   font-size: var(--text-xs);
   text-transform: uppercase;
@@ -40,7 +46,13 @@
   color: var(--body-text-color-subdued);
   padding: var(--spacing-sm) var(--spacing-md) 0;
 }
-.diff { white-space: pre-wrap; line-height: 1.6; padding: var(--spacing-sm) var(--spacing-md) var(--spacing-md); }
+.diff {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  padding: var(--spacing-sm) var(--spacing-md) var(--spacing-md);
+}
+.edit-apply label { overflow-wrap: anywhere; }
 .diff-context { color: var(--body-text-color-subdued); }
 .diff-del { background: #ffd7d5; color: #82071e; text-decoration: none; border-radius: 2px; }
 .diff-ins { background: #ccffd8; color: #055d20; text-decoration: none; border-radius: 2px; }

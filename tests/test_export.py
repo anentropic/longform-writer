@@ -20,7 +20,7 @@ from longform_writer.export import (
     summary_markdown,
     write_exports,
 )
-from longform_writer.pipeline import generate_run
+from longform_writer.pipeline import decide_edits, generate_run
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -252,6 +252,25 @@ async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: W
     assert "## Brainstorm" not in revisions  # one version: nothing to show
     assert "### 2. Editor\n\n*ed/model" in revisions
     assert "1. Shout.\n   - ~~chapter~~\n   - CHAPTER" in revisions
+
+
+def test_an_edit_asked_for_again_in_review_keeps_its_comment_in_metadata(
+    repo: Repository, workspace: Workspace
+):
+    run_id = create_run(repo, workspace, editor=make_editor(workspace))
+    repo.add_version(run_id, 3, source="writer", model_id="run/model", output="One two.")
+    repo.request_edits(run_id, 3, make_editor(workspace), accepting=False)
+    edits = [StepEdit("One", "Uno", "Spanish."), StepEdit("two", "dos", "Spanish.")]
+    repo.propose_edits(run_id, 3, 2, edits)
+    decide_edits(repo, run_id, 3, {1}, {2: "Keep it English."})
+    run = repo.get_run(run_id)
+    assert run is not None
+
+    proposals = metadata(run, repo.get_steps(run_id))["steps"][2]["versions"][1]["proposals"]
+    assert [(p["status"], p["comment"]) for p in proposals] == [
+        ("applied", None),
+        ("redo", "Keep it English."),
+    ]
 
 
 def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspace):

@@ -189,3 +189,9 @@ def test_the_factory_shares_one_logged_model_per_id():
     model = models("x-ai/grok-4.7")
     assert isinstance(model, LoggedModel) and model.model_name == "x-ai/grok-4.7"
     assert models("x-ai/grok-4.7") is model
+
+
+def test_the_factory_doesnt_force_tool_calls_on_models_that_refuse_it():
+    models = OpenRouterModels("not-a-key", unforced_tool_choice=["meta/muse-spark-1.3"])
+    assert models("meta/muse-spark-1.3").profile.get("supports_forced_tool_choice") is False
+    assert models("x-ai/grok-4.7").profile.get("supports_forced_tool_choice") is True

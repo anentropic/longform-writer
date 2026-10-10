@@ -18,7 +18,8 @@ Private Python application (not a published library). Docs live in README.md onl
 - Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
   `StepSettings.reasoning` effort (from a pipeline step's own `reasoning`, else the run's
   `planner_reasoning`/`writer_reasoning`; the editor's; or Step settings) replaces its level in `llm.make_model_settings` and survives a
-  model switch (`with_model`). Revise rounds use each model's own. A model's `efforts` in
+  model switch (`with_model`). A Revise round's own (`revision_rounds.reasoning`, with
+  `max_tokens`: None the default, 0 no limit) is chosen in the Revise tab. A model's `efforts` in
   `config.models` are taken out into `AppConfig.model_efforts` (not sent); the UI refuses an
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate
@@ -77,8 +78,14 @@ Private Python application (not a published library). Docs live in README.md onl
   the chapter's, `steps.editor_json`, set by Step settings, else the run's; Run editor's boxes
   change it for that pass only), and whether to accept after (`accepting`); `_propose` fills its
   `proposals`, and `pipeline.decide_edits` (Apply ticked / Reject all) gives it its text, the
-  UI then promoting it if `accepting`. `StepRecord.pending` is a version without text yet
-  (`pending_feedback`, `pending_edits`): the review actions wait while there is one. A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  UI then promoting it if `accepting`. Edits ticked to Ask again (status `redo`, with a
+  `comment`) are asked of the same editor in a new pass (`editor.redo_request`, kept as its
+  `feedback` and appended to `editor_message`), which carries `accepting` over. `StepRecord.pending` is a version without text yet
+  (`pending_feedback`, `pending_edits`): the review actions wait while there is one.
+  Restore in review (`repo.restore_version`) adds a `restore` version recording the version it
+  copies (`restored_from`), and puts the step back on the model that wrote it. Code that asks
+  what led to a step's text (feedback rounds, `_base_version`, the draft time, the editor's
+  version) reads `StepRecord.lineage`, where such a restore stands for its origin's lineage. A `pending` step's saved draft (e.g. a stopped run's) is written again if
   an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
@@ -105,7 +112,7 @@ Private Python application (not a published library). Docs live in README.md onl
   stores the steps it may edit (`targets`; None, from older rounds, means every chapter); its
   edits name their step by label (`PartEdit.part`), and each user turn starts with
   `targets_note`. Mid-run, edits to the plan shape the chapters still to come; review (and
-  Complete) waits while a round is open, and `changed_since_draft` flags a step (in review, or done in the
+  Continue) waits while a round is open, and `changed_since_draft` flags a step (in review, or done in the
   Steps tab) drafted before an earlier step's accepted text changed. Rounds run via `JobManager.submit_revision`, which leaves the run's
   status alone. Keep `prompts/revise_story.md` in sync with `revise_agent`'s validator.
   Edits sent back to redo (Ask again; status `redo`, with the author's `comment`) are asked
