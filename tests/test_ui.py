@@ -1485,6 +1485,30 @@ class TestReview:
             ("assistant", "*Revising…*", None),  # being written: not folded
         ]
 
+    def test_a_folded_version_keeps_its_edits_title_and_takes_its_label_for_its_text(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        edits = [StepEdit(find="one", replace="One", reason="Capitalise.")]
+        repo.add_version("run1", 1, source="writer", model_id="run/model", output="Draft one.")
+        repo.add_version(
+            "run1", 1, source="editor", model_id="ed/model", output="Draft One.", edits=edits
+        )
+        repo.edit_step("run1", 1, output="My draft.")
+        repo.add_feedback("run1", 1, model_id="run/model", feedback="More.", prompt="More.")
+        repo.fill_version("run1", 1, 4, output="More draft.")
+        repo.set_step_status("run1", 1, "review")
+        repo.set_status("run1", "awaiting_review")
+        chat = review_view(build_app(workspace, repo, jobs))["chat"]
+
+        assert [m.get("metadata") for m in chat if m["role"] == "assistant"] == [
+            {"title": "v1 · Writer's draft (run/model)", "status": "done"},
+            {"title": "Editor (ed/model): 1 edits", "status": "done"},
+            {"title": "v2 · Editor's edits (ed/model)", "status": "done"},
+            {"title": "v3 · Your edit", "status": "done"},  # not its own "Your edit"
+            None,  # the current version
+        ]
+
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
