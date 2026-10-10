@@ -140,8 +140,10 @@ If the editor keeps failing, the run fails with the reason in the steps table. T
 
 A finished story, or an unfinished one that's paused (for review in interactive mode, or stopped: cancelled, interrupted or failed), can be revised in the **Revise** tab, whenever nothing is being written for it:
 
-- **Send** a message to talk about the story with a model (by default the one that wrote the chapters, or the planner while the story is still being written). Ask a question, or ask for a change ("the detective's motive is unclear in chapters 3 and 7"). The model sees `prompts/revise_story.md` as instructions, the outputs of `editor.context_steps`, every chapter written so far as it is now, and the conversation so far. Its reply can include edits to the steps ticked under **May edit**: any written step but Finalise. By default that's every chapter of a finished story, or the plan (the steps in `editor.context_steps`) of an unfinished one.
-- **Run editor** has the editor go over every chapter written again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept.
+- **Send** a message to talk about the story with a model (by default the one that wrote the chapters, or the planner while the story is still being written). Ask a question, or ask for a change ("the detective's motive is unclear in chapters 3 and 7"). The model sees `prompts/revise_story.md` as instructions, the outputs of `editor.context_steps`, every chapter written so far as it is now, and the conversation so far. Its reply can include edits to the steps ticked under **May edit**: any written step but Finalise. By default that's every chapter of a finished story, or the plan (the steps in `editor.context_steps`) of an unfinished one. Beside the model, **Reasoning** (by default the model's own, from `config.yaml`) and **Max tokens** per reply, reasoning included (by default the story's max tokens, at least 32,000, or no limit if the story has none; 0 for no limit) are for the messages you send.
+- **Run editor** has the editor go over every chapter written again, as in [The chapter editor](#the-chapter-editor), but it proposes its edits rather than applying them. A chapter whose edit fails is skipped, and the other chapters' edits are kept. Its model, **Editor reasoning** and **Editor max tokens** (per chapter; 0 for no limit) start as the story's editor's, or `editor` in `config.yaml`'s for a story without one.
+
+A reasoning effort a model doesn't list in its `efforts` is refused. Each round keeps the settings it was sent with, and edits asked for again (below) are asked with the same reasoning, and a chat round's max tokens.
 
 Proposed edits appear as cards, grouped by step, each with a red/green word-level diff and some of the text around it. Untick any you don't want, or tick **Ask again** on one to have it proposed again, with an optional comment on what to change; then **Apply ticked**, or **Reject all**. Nothing changes until you do, and you decide on one batch before sending another message. Applied edits become new versions of their steps, shown in the Revisions tab. An edit that no longer matches its step's text exactly once, for example because another applied edit changed the same text, is marked *stale* and skipped. The next chat reply is told which of its edits you applied.
 
@@ -202,8 +204,8 @@ You can edit whenever nothing is running for the run: a finished story, one paus
 
 - `editor`: the chapter editor, switched on per run in the UI.
   - `model`: the default editor model for new runs. If unset, it's the run's writer model.
-  - `reasoning`: the default editor reasoning effort for new runs. If unset, the model's own.
-  - `max_tokens`: the default max tokens per editor reply for new runs, reasoning included (also used by the Revise tab's editor pass). If unset, no limit but the model's own. `generation.max_tokens` doesn't apply to the editor.
+  - `reasoning`: the default editor reasoning effort for new runs (also the Revise tab's editor pass's, for a story without an editor). If unset, the model's own.
+  - `max_tokens`: the default max tokens per editor reply for new runs, reasoning included (also the Revise tab's editor pass's, for a story without an editor). If unset, no limit but the model's own. `generation.max_tokens` doesn't apply to the editor.
   - `context_steps`: the steps, before the chapters, whose outputs the editor sees. Default: none. The shipped config uses `[final_plan, characters]`.
   - `recent_chapters`: how many of the preceding chapters the editor sees (default 2).
 - `sequel`: what **➕ Sequel** carries from the story it follows (see [Sequels](#sequels)).

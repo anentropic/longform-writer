@@ -18,7 +18,8 @@ Private Python application (not a published library). Docs live in README.md onl
 - Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
   `StepSettings.reasoning` effort (from a pipeline step's own `reasoning`, else the run's
   `planner_reasoning`/`writer_reasoning`; the editor's; or Step settings) replaces its level in `llm.make_model_settings` and survives a
-  model switch (`with_model`). Revise rounds use each model's own. A model's `efforts` in
+  model switch (`with_model`). A Revise round's own (`revision_rounds.reasoning`, with
+  `max_tokens`: None the default, 0 no limit) is chosen in the Revise tab. A model's `efforts` in
   `config.models` are taken out into `AppConfig.model_efforts` (not sent); the UI refuses an
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate

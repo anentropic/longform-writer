@@ -38,9 +38,11 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
+    from longform_writer.config import ReasoningEffort
+
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 19
+SCHEMA_VERSION = 20
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -133,6 +135,8 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     applied_at TEXT,
     reopened_from INTEGER,
     targets TEXT,
+    reasoning TEXT,
+    max_tokens INTEGER,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -289,6 +293,11 @@ _MIGRATIONS = {
     18: ["ALTER TABLE runs ADD COLUMN custom_title TEXT"],
     # the version a restore in review brought back
     19: ["ALTER TABLE step_versions ADD COLUMN restored_from INTEGER"],
+    # a Revise round's own reasoning effort and max_tokens, chosen for it
+    20: [
+        "ALTER TABLE revision_rounds ADD COLUMN reasoning TEXT",
+        "ALTER TABLE revision_rounds ADD COLUMN max_tokens INTEGER",
+    ],
 }
 
 _RUN_SELECT = """
@@ -979,11 +988,15 @@ class Repository:
         request: str | None = None,
         reopened_from: int | None = None,
         targets: Sequence[int] | None = None,
+        reasoning: ReasoningEffort | None = None,
+        max_tokens: int | None = None,
     ) -> int:
         """
         Open a `working` revision round; returns its number.
 
         `targets`: the steps a chat round may edit, by index (None: every chapter).
+        `reasoning`, `max_tokens`: the round's own (None: the default; a max_tokens of 0: no
+        limit).
         """
         now = _ts(_now())
         with self._connect() as conn:
@@ -993,8 +1006,8 @@ class Repository:
             ).fetchone()
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
-                    created_at, reopened_from, targets)
-                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?)""",
+                    created_at, reopened_from, targets, reasoning, max_tokens)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     number,
@@ -1004,6 +1017,8 @@ class Repository:
                     now,
                     reopened_from,
                     None if targets is None else json.dumps(list(targets)),
+                    reasoning,
+                    max_tokens,
                 ),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1395,6 +1410,8 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         applied_at=_parse_ts(row["applied_at"]),
         reopened_from=row["reopened_from"],
         targets=None if row["targets"] is None else json.loads(row["targets"]),
+        reasoning=cast("ReasoningEffort | None", row["reasoning"]),
+        max_tokens=row["max_tokens"],
     )
 
 
