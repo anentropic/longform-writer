@@ -663,6 +663,8 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     # back to how a version 6 database stored them
     with sqlite3.connect(repo.path) as conn:
         conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
+        conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reasoning")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
@@ -768,6 +770,8 @@ class TestPublished:
             )
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN reasoning")
             conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
@@ -808,6 +812,8 @@ class TestPublished:
         repo.copy_run("copy2", "copy3")  # its original kept: the earliest still here
         # back to how a version 12 database stored them
         with sqlite3.connect(repo.path) as conn:
+            conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN reasoning")
             conn.execute("ALTER TABLE runs DROP COLUMN custom_title")

@@ -2,7 +2,8 @@
 
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any
+from dataclasses import replace
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -13,7 +14,14 @@ from pydantic_ai.usage import RequestUsage
 
 from longform_writer.config import GenerationSettings
 from longform_writer.domain import StepSettings
-from longform_writer.llm import LoggedModel, OpenRouterModels, make_model_settings, reasoning_label
+from longform_writer.llm import (
+    LoggedModel,
+    OpenRouterModels,
+    make_model_settings,
+    provider_of,
+    reasoning_label,
+    session_id,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -182,6 +190,23 @@ async def test_a_cancelled_request_is_logged_and_still_cancelled(
     _request, cancelled = log_lines(caplog)
     assert cancelled.startswith("No reply from test/model after ")
     assert cancelled.endswith("s: cancelled")
+
+
+def test_a_session_is_sent_with_min_p_and_any_extra_body():
+    settings = replace(
+        StepSettings(temperature=0.7, min_p=0.1, max_tokens=None, min_response_chars=0),
+        extras={"extra_body": {"top_k": 40}},
+    )
+    sent = make_model_settings(settings, session_id=session_id("run1", "story", "m/one"))
+    assert sent.get("extra_body") == {"top_k": 40, "min_p": 0.1, "session_id": "run1:story:m/one"}
+    assert "session_id" not in cast(
+        "dict[str, Any]", make_model_settings(settings).get("extra_body")
+    )
+
+
+def test_provider_of_a_response():
+    routed = ModelResponse(parts=[], provider_details={"downstream_provider": "Google"})
+    assert (provider_of(routed), provider_of(ModelResponse(parts=[]))) == ("Google", None)
 
 
 def test_the_factory_shares_one_logged_model_per_id():

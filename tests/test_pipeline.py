@@ -351,6 +351,38 @@ class TestGenerateRun:
         assert quote.startswith("I can't help with that. Sorry. Sorry.")
         assert quote.endswith("Sorry.…”") and len(quote) <= 160 + 2
 
+    async def test_each_request_names_its_session_and_versions_keep_their_provider(
+        self, repo: Repository, workspace: Workspace
+    ):
+        sessions: list[object] = []
+        cut_off = [True]
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            extra_body = cast("dict[str, object]", (info.model_settings or {}).get("extra_body"))
+            sessions.append(extra_body["session_id"])
+            if cut_off:  # the first attempt, rerouted after
+                cut_off.pop()
+                return ModelResponse(
+                    parts=[TextPart("A long brainstorm that stops mid")],
+                    finish_reason="length",
+                    provider_details={"downstream_provider": "Google"},
+                )
+            return ModelResponse(
+                parts=[TextPart(last_prompt(messages))],
+                provider_details={"downstream_provider": "Google AI Studio"},
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        # one session per model the story's conversation is on: the plan is test/other's
+        assert set(sessions) == {f"{run_id}:story:run/model", f"{run_id}:story:test/other"}
+        brainstorm, plan = repo.get_steps(run_id)[:2]
+        # every attempt's provider: the failed one's in its note too
+        assert brainstorm.versions[-1].provider == "Google, Google AI Studio"
+        assert brainstorm.notes[0].endswith("(via Google)")
+        assert plan.versions[-1].provider == "Google AI Studio"
+
     @pytest.mark.parametrize(
         ("workspace_name", "limit"),
         [("capped_workspace", "max_tokens (8000)"), ("workspace", "the model's output limit")],

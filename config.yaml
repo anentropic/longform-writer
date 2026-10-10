@@ -44,7 +44,9 @@ ui:
 # Every step replays the whole conversation so far, so prompt caching saves a lot of input
 # cost. Anthropic models need it switched on (openrouter_cache_messages: true for a 5 minute
 # cache, or '1h', which outlasts pauses for review in interactive runs but costs more to
-# write). Other providers cache automatically. The Steps table shows cached input tokens.
+# write). Other providers cache automatically. The Steps table shows cached input tokens,
+# and the provider: each request names its conversation (session_id), so OpenRouter keeps it
+# on the provider holding its cache (a provider.order turns that off).
 #
 # OpenAI models don't accept temperature while they reason (and ignore min_p), so with
 # reasoning on, as it must be for the gpt-6.1 models, those settings don't apply to them.
