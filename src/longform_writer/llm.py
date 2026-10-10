@@ -3,17 +3,17 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic_ai import Agent, ModelRequest
+from pydantic_ai import Agent, ModelRequest, ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
 if TYPE_CHECKING:
-    from pydantic_ai import ModelMessage, ModelResponse
+    from pydantic_ai import ModelMessage
     from pydantic_ai.models import ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
 
@@ -159,6 +159,12 @@ def provider_of(response: ModelResponse) -> str | None:
     """The provider OpenRouter sent a request to (e.g. Google, Google AI Studio), if it said."""
     provider = (response.provider_details or {}).get("downstream_provider")
     return provider if isinstance(provider, str) else None
+
+
+def providers_of(messages: Iterable[ModelMessage]) -> list[str]:
+    """The providers of the responses among `messages`, once each, in order."""
+    found = (provider_of(m) for m in messages if isinstance(m, ModelResponse))
+    return list(dict.fromkeys(p for p in found if p))
 
 
 # the smallest reasoning budget Anthropic (and OpenRouter) take

@@ -36,7 +36,7 @@ from longform_writer.editor import (
 )
 from longform_writer.editor import redo_request as editor_redo_request
 from longform_writer.export import COPY_MARK, marked_title
-from longform_writer.llm import make_model_settings, provider_of, session_id
+from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
     Sleep,
     call_with_http_retries,
@@ -352,9 +352,7 @@ class _Spent:
         """Count a call's responses (failed attempts cost tokens too)."""
         more = usage_of(messages)
         self.usage = Usage(*(a + b for a, b in zip(self.usage, more, strict=True)))
-        for message in messages:
-            if isinstance(message, ModelResponse) and (provider := provider_of(message)):
-                self.providers.append(provider)
+        self.providers += providers_of(messages)
 
     @property
     def provider(self) -> str | None:
