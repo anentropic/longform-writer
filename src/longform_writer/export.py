@@ -270,7 +270,10 @@ def metadata(
                         "restored_from": v.restored_from,
                         "proposals": None
                         if v.proposals is None
-                        else [{**asdict(p.edit), "status": p.status} for p in v.proposals],
+                        else [
+                            {**asdict(p.edit), "status": p.status, "comment": p.comment}
+                            for p in v.proposals
+                        ],
                         "input_tokens": v.input_tokens,
                         "output_tokens": v.output_tokens,
                         "cache_read_tokens": v.cache_read_tokens,

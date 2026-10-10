@@ -2894,12 +2894,24 @@ def _version_messages(versions: Sequence[StepVersion], i: int) -> list[dict[str,
 
 
 def _folded(messages: list[dict[str, Any]], title: str) -> list[dict[str, Any]]:
-    """A version's replies as collapsed blocks: its text titled `title`, others their own."""
+    """
+    A version's replies as collapsed blocks: its text (the last) titled `title`.
+
+    Others (an editor's list of edits) keep their own titles, which say more.
+    """
+    text = max((i for i, m in enumerate(messages) if m["role"] == "assistant"), default=-1)
     return [
-        {**m, "metadata": {**m.get("metadata", {"title": title}), "status": "done"}}
+        {
+            **m,
+            "metadata": {
+                **m.get("metadata", {}),
+                **({"title": title} if i == text else {}),
+                "status": "done",
+            },
+        }
         if m["role"] == "assistant"
         else m
-        for m in messages
+        for i, m in enumerate(messages)
     ]
 
 
