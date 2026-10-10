@@ -18,7 +18,8 @@ Private Python application (not a published library). Docs live in README.md onl
 - Reasoning: a model's own setting comes from `config.models` (`settings.extras`); a step's
   `StepSettings.reasoning` effort (from a pipeline step's own `reasoning`, else the run's
   `planner_reasoning`/`writer_reasoning`; the editor's; or Step settings) replaces its level in `llm.make_model_settings` and survives a
-  model switch (`with_model`). Revise rounds use each model's own. A model's `efforts` in
+  model switch (`with_model`). A Revise round's own (`revision_rounds.reasoning`, with
+  `max_tokens`: None the default, 0 no limit) is chosen in the Revise tab. A model's `efforts` in
   `config.models` are taken out into `AppConfig.model_efforts` (not sent); the UI refuses an
   effort a model doesn't list (`effort_problem`) when a run starts, on Step settings, and on
   Regenerate
@@ -61,7 +62,9 @@ Private Python application (not a published library). Docs live in README.md onl
   the chapter's, `steps.editor_json`, set by Step settings, else the run's; Run editor's boxes
   change it for that pass only), and whether to accept after (`accepting`); `_propose` fills its
   `proposals`, and `pipeline.decide_edits` (Apply ticked / Reject all) gives it its text, the
-  UI then promoting it if `accepting`. `StepRecord.pending` is a version without text yet
+  UI then promoting it if `accepting`. Edits ticked to Ask again (status `redo`, with a
+  `comment`) are asked of the same editor in a new pass (`editor.redo_request`, kept as its
+  `feedback` and appended to `editor_message`), which carries `accepting` over. `StepRecord.pending` is a version without text yet
   (`pending_feedback`, `pending_edits`): the review actions wait while there is one.
   Restore in review (`repo.restore_version`) adds a `restore` version recording the version it
   copies (`restored_from`), and puts the step back on the model that wrote it. Code that asks

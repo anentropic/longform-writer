@@ -25,7 +25,8 @@ ui:
 # reasoning model left on its default effort can use the whole budget thinking and return
 # little or no text. The benchmark wrote without reasoning: turn it off where the model
 # allows, else use the lowest effort. A run can set its own effort (New story > Planner /
-# Writer / Editor reasoning, or Step settings), which replaces the one here, for any model.
+# Writer / Editor reasoning, Step settings, or the Revise tab's boxes), which replaces the
+# one here, for any model.
 # Models with no entry here (e.g. typed into the UI) use OpenRouter's defaults.
 #
 # `efforts` lists the reasoning efforts a model takes (OpenRouter's supported_efforts for it,
