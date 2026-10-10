@@ -29,6 +29,10 @@ Private Python application (not a published library). Docs live in README.md onl
   are a `GenerationSettings` snapshot, assembled by `AppConfig.run_defaults` and stored as
   is, so its shape doesn't follow the config's. Moved keys fail with where they went
   (`_moved_keys`)
+- OpenRouter: each request sends a `session_id` (`llm.session_id`: run, conversation and
+  model) in `extra_body`, so routing sticks to the provider holding its cache; the provider
+  that served it (`llm.provider_of`) is saved on its version (`step_versions.provider`) or
+  round (`revision_rounds.provider`, those of its requests, joined)
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`

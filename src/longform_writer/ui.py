@@ -141,6 +141,7 @@ STEP_HEADERS = [
     "Attempts",
     "In tokens",
     "Cached",
+    "Provider",
     "Out tokens",
     "Seconds",
     "Versions",
@@ -3275,11 +3276,32 @@ def _step_row(record: StepRecord, steps: Sequence[StepRecord]) -> list[str | int
         record.attempts,
         "" if record.input_tokens is None else str(record.input_tokens),
         "" if record.cache_read_tokens is None else str(record.cache_read_tokens),
+        _providers(record),
         "" if record.output_tokens is None else str(record.output_tokens),
         seconds,
         _versions_summary(record),
         "\n".join(record.notes),
     ]
+
+
+def _providers(record: StepRecord) -> str:
+    """
+    Where OpenRouter routed the step's versions, by session: its conversation and model.
+
+    Two providers in one session (a model's line) mean it was rerouted, missing the cache; the
+    writer and the editor, or two models, are sessions of their own.
+    """
+    sessions: dict[tuple[bool, str], list[str]] = {}
+    for v in record.versions:
+        if v.provider:
+            key = (v.source == "editor", v.model_id)
+            sessions.setdefault(key, []).extend(v.provider.split(", "))
+    if len(sessions) == 1:
+        return ", ".join(dict.fromkeys(next(iter(sessions.values()))))
+    return "\n".join(
+        f"{'editor ' if editor else ''}{model}: {', '.join(dict.fromkeys(providers))}"
+        for (editor, model), providers in sessions.items()
+    )
 
 
 def _step_status(record: StepRecord, steps: Sequence[StepRecord]) -> str:

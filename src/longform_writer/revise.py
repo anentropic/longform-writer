@@ -8,7 +8,7 @@ finished, or while it's paused for review: then edits to its plan shape the chap
 
 import asyncio
 import logging
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
@@ -36,7 +36,7 @@ from longform_writer.editor import (
 )
 from longform_writer.editor import redo_request as editor_redo_request
 from longform_writer.export import COPY_MARK, marked_title
-from longform_writer.llm import make_model_settings
+from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
     Sleep,
     call_with_http_retries,
@@ -343,10 +343,20 @@ def decision_note(
 
 @dataclass
 class _Spent:
-    usage: Usage = Usage()
+    """A round's usage so far, and the providers OpenRouter routed its requests to."""
 
-    def add(self, more: Usage) -> None:
+    usage: Usage = Usage()
+    providers: list[str] = field(default_factory=list[str])
+
+    def add(self, messages: Sequence[ModelMessage]) -> None:
+        """Count a call's responses (failed attempts cost tokens too)."""
+        more = usage_of(messages)
         self.usage = Usage(*(a + b for a, b in zip(self.usage, more, strict=True)))
+        self.providers += providers_of(messages)
+
+    @property
+    def provider(self) -> str | None:
+        return ", ".join(dict.fromkeys(self.providers)) or None
 
 
 async def revise_story(
@@ -377,7 +387,9 @@ async def revise_story(
         )
         model = model_factory(current.model_id)
         step_settings = _settings(workspace, run, current)
-        settings = make_model_settings(step_settings)
+        settings = make_model_settings(
+            step_settings, session_id=session_id(run_id, "revise", current.model_id)
+        )
         logger.info("Run %s round %d: Revise chat on %s", run_id, round_number, current.model_id)
         with capture_run_messages() as messages:
             try:
@@ -407,7 +419,7 @@ async def revise_story(
                     f"reasoning effort for {current.model_id}, or raise max tokens"
                 ) from e
             finally:
-                spent.add(usage_of(messages))
+                spent.add(messages)
         reply = result.output
         edits: list[tuple[int, StepEdit]] = []
         for e in reply.edits:
@@ -417,7 +429,12 @@ async def revise_story(
         repo.add_round_edits(run_id, round_number, edits)
         status: RoundStatus = "ready" if reply.edits else "done"
         repo.finish_round(
-            run_id, round_number, status=status, reply=reply.message, usage=spent.usage
+            run_id,
+            round_number,
+            status=status,
+            reply=reply.message,
+            usage=spent.usage,
+            provider=spent.provider,
         )
         return status
 
@@ -448,7 +465,9 @@ async def editor_pass(
             max_tokens=_editor_max_tokens(workspace, run, current),
         )
         model = model_factory(editor.model_id)
-        settings = make_model_settings(editor.settings)
+        settings = make_model_settings(
+            editor.settings, session_id=session_id(run_id, "editor", editor.model_id)
+        )
         steps = repo.get_steps(run_id)
         errors: list[str] = []
         proposed = 0
@@ -476,7 +495,7 @@ async def editor_pass(
                         sleep,
                     )
                 finally:
-                    spent.add(usage_of(messages))
+                    spent.add(messages)
             edits = step_edits(result.output)
             repo.add_round_edits(run_id, round_number, [(record.step.index, e) for e in edits])
             nonlocal proposed
@@ -490,7 +509,14 @@ async def editor_pass(
                 errors.append(f"{record.step.label}: {type(e).__name__}: {e}")
         status: RoundStatus = "ready" if proposed else ("failed" if errors else "done")
         error = "; ".join(errors) or None
-        repo.finish_round(run_id, round_number, status=status, usage=spent.usage, error=error)
+        repo.finish_round(
+            run_id,
+            round_number,
+            status=status,
+            usage=spent.usage,
+            error=error,
+            provider=spent.provider,
+        )
         return status
 
     await _round_job(repo, run_id, round_number, work)
@@ -512,7 +538,12 @@ async def _round_job(
         await work(run, current, spent)
     except asyncio.CancelledError:
         repo.finish_round(
-            run_id, round_number, status="failed", usage=spent.usage, error="cancelled"
+            run_id,
+            round_number,
+            status="failed",
+            usage=spent.usage,
+            error="cancelled",
+            provider=spent.provider,
         )
         raise
     except Exception as e:
@@ -523,6 +554,7 @@ async def _round_job(
             status="failed",
             usage=spent.usage,
             error=str(e) if isinstance(e, RevisionError) else f"{type(e).__name__}: {e}",
+            provider=spent.provider,
         )
 
 
