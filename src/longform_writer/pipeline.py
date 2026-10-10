@@ -36,7 +36,7 @@ from longform_writer.editor import (
     redo_request,
     step_edits,
 )
-from longform_writer.llm import make_model_settings, writer_agent
+from longform_writer.llm import make_model_settings, provider_of, session_id, writer_agent
 from longform_writer.prompts import (
     EDITOR_PROMPT,
     REVISE_PROMPT,
@@ -732,7 +732,9 @@ async def _write(
     history = build_history(steps, step.index, run.previous_story)
     prompt = step_prompt(steps, step, run.previous_story)
     model = model_factory(step.model_id)
-    model_settings = make_model_settings(step.settings)
+    model_settings = make_model_settings(
+        step.settings, session_id=session_id(run.id, "story", step.model_id)
+    )
     result, usage = await _attempts(
         repo,
         run,
@@ -754,6 +756,7 @@ async def _write(
         model_id=step.model_id,
         output=clean_output(result.output),
         usage=usage,
+        provider=provider_of(result.response),
     )
 
 
@@ -769,7 +772,7 @@ async def _edit(
     """Have the editor edit the chapter's latest draft, applying its edits (one-shot runs)."""
     chapter = record.versions[-1].output
     assert chapter is not None
-    edits, usage = await _run_editor(
+    edits, usage, provider = await _run_editor(
         repo, run, editor, steps, record, chapter, model_factory, sleep
     )
     repo.add_version(
@@ -780,6 +783,7 @@ async def _edit(
         output=apply_edits(chapter, edits),
         usage=usage,
         edits=edits,
+        provider=provider,
     )
 
 
@@ -801,10 +805,12 @@ async def _propose(
     chapter = record.latest_text
     if editor is None or chapter is None:
         raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")
-    edits, usage = await _run_editor(
+    edits, usage, provider = await _run_editor(
         repo, run, editor, steps, record, chapter, model_factory, sleep, redo=pending.feedback
     )
-    repo.propose_edits(run.id, record.step.index, pending.version, edits, usage=usage)
+    repo.propose_edits(
+        run.id, record.step.index, pending.version, edits, usage=usage, provider=provider
+    )
     if not edits:
         repo.decide_edits(run.id, record.step.index, pending.version, output=chapter, proposals=[])
 
@@ -864,15 +870,18 @@ async def _run_editor(
     sleep: Sleep,
     *,
     redo: str | None = None,
-) -> tuple[list[StepEdit], Usage]:
+) -> tuple[list[StepEdit], Usage, str | None]:
     """
-    The editor's edits to `chapter` (validated against it), retried as a writer's are.
+    The editor's edits to `chapter` (validated against it), its usage and provider.
 
-    `redo` asks for some of an earlier pass's edits again (`editor.redo_request`).
+    Retried as a writer's are. `redo` asks for some of an earlier pass's edits again
+    (`editor.redo_request`).
     """
     message = editor_message(steps, record, chapter, editor, redo)
     model = model_factory(editor.model_id)
-    model_settings = make_model_settings(editor.settings)
+    model_settings = make_model_settings(
+        editor.settings, session_id=session_id(run.id, "editor", editor.model_id)
+    )
     result, usage = await _attempts(
         repo,
         run,
@@ -894,7 +903,7 @@ async def _run_editor(
             else None
         ),
     )
-    return step_edits(result.output), usage
+    return step_edits(result.output), usage, provider_of(result.response)
 
 
 async def _revise(
@@ -911,7 +920,10 @@ async def _revise(
     prompt = pending.prompt
     history = revision_history(steps, record, run.previous_story)
     model = model_factory(pending.model_id)
-    model_settings = make_model_settings(step.settings)
+    # the story's conversation: its history is the steps', as the writer's is
+    model_settings = make_model_settings(
+        step.settings, session_id=session_id(run.id, "story", pending.model_id)
+    )
     result, usage = await _attempts(
         repo,
         run,
@@ -926,7 +938,12 @@ async def _revise(
         check=lambda result: _text_problem(step, result),
     )
     repo.fill_version(
-        run.id, step.index, pending.version, output=clean_output(result.output), usage=usage
+        run.id,
+        step.index,
+        pending.version,
+        output=clean_output(result.output),
+        usage=usage,
+        provider=provider_of(result.response),
     )
 
 

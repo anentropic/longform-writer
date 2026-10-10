@@ -805,7 +805,7 @@ class TestReview:
         assert all(button.interactive for button in view["buttons"])
         status, attempts, *_tokens_and_seconds, versions, notes = view["steps"]["data"][0][3:]
         assert (status, attempts, versions, notes) == ("review", 1, "writer", "")
-        assert view["steps"]["headers"][5:8] == ["In tokens", "Cached", "Out tokens"]
+        assert view["steps"]["headers"][5:9] == ["In tokens", "Cached", "Provider", "Out tokens"]
 
     def test_feedback_then_accept_then_finish(
         self, repo: Repository, workspace: Workspace, jobs: JobManager

@@ -108,15 +108,26 @@ def _chars(messages: Sequence[ModelMessage]) -> int:
     return total
 
 
-def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
-    """Build model settings; per-model extras from config may add any OpenRouter setting."""
+def make_model_settings(
+    settings: StepSettings, *, session_id: str | None = None
+) -> OpenRouterModelSettings:
+    """
+    Build model settings; per-model extras from config may add any OpenRouter setting.
+
+    `session_id` (`session_id`) has OpenRouter keep routing a conversation to the provider
+    holding its prompt cache.
+    """
     extras = dict(settings.extras)
     extra_body = cast("dict[str, Any]", extras.pop("extra_body", None) or {})
     merged: dict[str, Any] = {
         **extras,
         "temperature": settings.temperature,
         # min_p isn't a standard OpenAI param; OpenRouter accepts it in the body
-        "extra_body": {**extra_body, "min_p": settings.min_p},
+        "extra_body": {
+            **extra_body,
+            "min_p": settings.min_p,
+            **({"session_id": session_id} if session_id else {}),
+        },
     }
     if settings.max_tokens is not None:  # else the model's own output limit
         merged["max_tokens"] = settings.max_tokens
@@ -132,6 +143,22 @@ def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
             cast("dict[str, Any]", reasoning), settings.max_tokens
         )
     return cast("OpenRouterModelSettings", merged)
+
+
+def session_id(run_id: str, conversation: str, model_id: str) -> str:
+    """
+    OpenRouter's session for one of a run's conversations (`story`, `editor`, `revise`).
+
+    One per model too: each provider caches a model's prompts apart. Without one, OpenRouter
+    only keeps to a provider after a cache hit, so the first follow-up may go elsewhere.
+    """
+    return f"{run_id}:{conversation}:{model_id}"[:256]  # OpenRouter's limit
+
+
+def provider_of(response: ModelResponse) -> str | None:
+    """The provider OpenRouter sent a request to (e.g. Google, Google AI Studio), if it said."""
+    provider = (response.provider_details or {}).get("downstream_provider")
+    return provider if isinstance(provider, str) else None
 
 
 # the smallest reasoning budget Anthropic (and OpenRouter) take

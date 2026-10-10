@@ -141,6 +141,7 @@ STEP_HEADERS = [
     "Attempts",
     "In tokens",
     "Cached",
+    "Provider",
     "Out tokens",
     "Seconds",
     "Versions",
@@ -3275,6 +3276,8 @@ def _step_row(record: StepRecord, steps: Sequence[StepRecord]) -> list[str | int
         record.attempts,
         "" if record.input_tokens is None else str(record.input_tokens),
         "" if record.cache_read_tokens is None else str(record.cache_read_tokens),
+        # where OpenRouter routed its versions' requests: a change of provider loses the cache
+        ", ".join(dict.fromkeys(v.provider for v in record.versions if v.provider)),
         "" if record.output_tokens is None else str(record.output_tokens),
         seconds,
         _versions_summary(record),
