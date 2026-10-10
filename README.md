@@ -95,7 +95,7 @@ Every output a step goes through is kept as a version: the writer's, the editor'
 
 ### Interactive mode
 
-An interactive run pauses after every step, including each chapter, and the Write tab shows a review panel with the step's output. You can:
+An interactive run pauses after every step, including each chapter, and the Write tab shows a review panel with the step's output. Its chat shows how the step got there: the earlier versions are collapsed blocks, titled as in **Restore version** (for example *v2 · Revision on feedback*), that you can click to open or close. Your feedback stays in view, and the current version is open below it. You can:
 
 - **Send feedback**: the step's model replies with a complete revision. Send more feedback to keep refining it.
 - **Regenerate**: write the step again from scratch, from its original prompt, on the model chosen in **Regenerate with** (by default the same one). A different model becomes the step's model, so it also writes any revisions on feedback after. The earlier drafts stay in the review chat, and the feedback given on them is dropped. Only this step changes model: the rest keep their own. It's written with the step's settings: to change them, use **Step settings** (below) on the step in review first.
