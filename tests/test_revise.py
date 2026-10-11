@@ -1099,3 +1099,21 @@ class TestRoundsOnTheStepInReview:
             f"# Chapter 1: edit this chapter\n\n{CHAPTER_1}\n\n"
             "# The author's note\n\nWatch the dialogue."
         )
+
+
+async def test_a_refused_round_says_so(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[], finish_reason="content_filter", provider_details={"finish_reason": "refusal"}
+        )
+
+    number = repo.start_round(run_id, "chat", "rev/model", request="Darker.")
+    await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(refuse))
+    (current,) = repo.get_rounds(run_id)
+    assert (current.status, current.error) == (
+        "failed",
+        "refused by rev/model's safety filter (finish reason: refusal): ask in other words, "
+        "or on another model",
+    )

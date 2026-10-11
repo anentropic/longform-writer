@@ -85,13 +85,16 @@ class LoggedModel(WrapperModel):
                 else f"{type(e).__name__}: {e}",
             )
             raise
+        # the provider's own reason too (e.g. `refusal`, behind OpenRouter's `content_filter`)
+        native = (response.provider_details or {}).get("finish_reason")
         logger.info(
-            "Reply from %s in %.1fs: %s tokens in, %s out, finish %s",
+            "Reply from %s in %.1fs: %s tokens in, %s out, finish %s%s",
             name,
             time.monotonic() - start,
             f"{response.usage.input_tokens:,}",
             f"{response.usage.output_tokens:,}",
             response.finish_reason or "unknown",
+            f" ({native})" if native and native != response.finish_reason else "",
         )
         return response
 

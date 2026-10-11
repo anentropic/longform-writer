@@ -26,7 +26,7 @@ from pydantic_ai import (
     UserPromptPart,
     capture_run_messages,
 )
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import ContentFilterError, UnexpectedModelBehavior
 
 from longform_writer.domain import RequestSettings, StepEdit, StepSettings, Usage
 from longform_writer.editor import (
@@ -45,7 +45,9 @@ from longform_writer.pipeline import (
     call_with_http_retries,
     chapter_editor,
     describe_model_failure,
+    last_native_reason,
     promote,
+    refusal_problem,
     render_run_prompt,
     requested_editor,
     usage_of,
@@ -411,6 +413,12 @@ async def revise_story(
                     run.settings,
                     sleep,
                 )
+            except ContentFilterError as e:
+                reason = last_native_reason(messages)
+                raise RevisionError(
+                    f"{refusal_problem(current.model_id, reason)}: ask in other words, or on "
+                    "another model"
+                ) from e
             except UnexpectedModelBehavior as e:
                 problem, out_of_tokens = describe_model_failure(e, step_settings.max_tokens)
                 if not out_of_tokens:
@@ -527,6 +535,9 @@ async def editor_pass(
                 continue
             try:
                 await edit(record, record.latest_text or "")
+            except ContentFilterError:  # declined: the others' edits are kept
+                logger.warning("Editor pass on %s refused", record.step.label)
+                errors.append(f"{record.step.label}: {refusal_problem(current.model_id, None)}")
             except Exception as e:  # one chapter failing shouldn't lose the others' edits
                 logger.warning("Editor pass on %s failed: %s", record.step.label, e)
                 errors.append(f"{record.step.label}: {type(e).__name__}: {e}")

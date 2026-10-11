@@ -15,7 +15,12 @@ from pydantic_ai import (
     UserPromptPart,
     capture_run_messages,
 )
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelAPIError,
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+)
 
 from longform_writer.domain import (
     EditorSettings,
@@ -69,6 +74,39 @@ _UNOPENED_THINK = re.compile(r"^.*?</think>", re.IGNORECASE | re.DOTALL)
 
 class StepFailedError(RuntimeError):
     pass
+
+
+class RefusedError(StepFailedError):
+    """The provider's safety filter declined the request: asking again won't help."""
+
+
+# words in an error from OpenRouter that say the request was refused, not that it failed
+_REFUSAL_WORDS = ("refus", "content filter", "content_filter", "moderation", "flagged", "safety")
+
+
+def native_finish_reason(response: ModelResponse) -> str | None:
+    """Why the provider behind OpenRouter says it stopped, e.g. `refusal` for a decline."""
+    reason = (response.provider_details or {}).get("finish_reason")
+    return str(reason) if reason else None
+
+
+def is_refusal_error(error: ModelHTTPError) -> bool:
+    """Whether an error from OpenRouter says the request was refused (e.g. by moderation)."""
+    text = f"{error.body or ''} {error.message}".casefold()
+    return any(word in text for word in _REFUSAL_WORDS) or "restricted content" in text
+
+
+def refusal_problem(model_id: str, reason: str | None, partial: str = "") -> str:
+    """A failed attempt's note on a refusal, with the text written before it stopped, if any."""
+    why = f" (finish reason: {reason})" if reason else ""
+    return f"refused by {model_id}'s safety filter{why}" + _quote(partial)
+
+
+REFUSAL_HINT = (
+    "Not retried: the same request is likely to be refused again. Rework what leads up to it "
+    "(e.g. the plan, or Rewrite with guidance), or write it on another model (Step settings, "
+    "or Regenerate with another model)"
+)
 
 
 # Replayed after a step revised on feedback (interactive runs), in place of its drafts
@@ -976,22 +1014,40 @@ async def _attempts[T](
             model_id,
         )
         result: AgentRunResult[T] | None = None
+        refused = False
         with capture_run_messages() as messages:
             try:
                 result = await call_with_http_retries(call, settings, sleep)
+            except ContentFilterError:
+                # declined before any text: the reason is on the response it raised for
+                refused = True
+                problem = refusal_problem(model_id, last_native_reason(messages))
             except UnexpectedModelBehavior as e:
                 problem, limit = describe_model_failure(e, max_tokens)
                 hit_token_limit |= limit
+            except ModelHTTPError as e:
+                if not is_refusal_error(e):
+                    raise
+                refused = True
+                problem = refusal_problem(model_id, f"HTTP {e.status_code}: {e.body or e.message}")
         # failed attempts cost tokens too (often all reasoning), so count every response
         usage = usage_of(messages)
         tried = providers_of(messages)
         providers += tried
         if result is not None:
-            hit_token_limit |= result.response.finish_reason == "length"
-            found = check(result)
-            if found is None:
+            response = result.response
+            hit_token_limit |= response.finish_reason == "length"
+            if response.finish_reason == "content_filter":
+                # stopped partway: what it wrote is a fragment, however long
+                refused = True
+                problem = refusal_problem(
+                    model_id, native_finish_reason(response), str(result.output)
+                )
+            elif (found := check(result)) is None:
                 return result, usage, ", ".join(dict.fromkeys(providers)) or None
-            problem = found
+            else:
+                reason = native_finish_reason(response)
+                problem = found + (f" (finish reason: {reason})" if reason else "")
         logger.warning(
             "Run %s step %d (%s) %s %d failed: %s",
             run.id,
@@ -1008,12 +1064,20 @@ async def _attempts[T](
             usage=usage,
             count_attempt=label == "attempt",
         )
+        if refused:
+            raise RefusedError(f"Step {step.index} ({step.label}) {problem}. {REFUSAL_HINT}")
 
     hint = f". {reasoning_hint(max_tokens, model_id)}" if hit_token_limit else ""
     raise StepFailedError(
         f"Step {step.index} ({step.label}) failed after {settings.content_retries} {label}s: "
         f"{problem}{hint}"
     )
+
+
+def last_native_reason(messages: Sequence[ModelMessage]) -> str | None:
+    """The native finish reason of the last response among `messages`, if any."""
+    responses = [m for m in messages if isinstance(m, ModelResponse)]
+    return native_finish_reason(responses[-1]) if responses else None
 
 
 def describe_model_failure(
@@ -1048,7 +1112,8 @@ async def call_with_http_retries[T](
         try:
             return await call()
         except ModelHTTPError as e:
-            if e.status_code in _FATAL_HTTP_STATUSES or attempt == settings.http_retries:
+            fatal = e.status_code in _FATAL_HTTP_STATUSES or is_refusal_error(e)
+            if fatal or attempt == settings.http_retries:
                 raise
             delay = settings.retry_backoff_seconds * 2**attempt
             if e.status_code == 429:
