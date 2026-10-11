@@ -38,7 +38,7 @@ from longform_writer.editor import (
     step_edits,
 )
 from longform_writer.editor import redo_request as editor_redo_request
-from longform_writer.export import COPY_MARK, marked_title
+from longform_writer.export import COPY_MARK, marked_title, parts_label
 from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
     Sleep,
@@ -60,7 +60,6 @@ if TYPE_CHECKING:
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditStatus,
-        PlannedStep,
         RevisionEdit,
         RevisionRound,
         RoundStatus,
@@ -207,24 +206,6 @@ def round_targets(current: RevisionRound, steps: Sequence[StepRecord]) -> list[S
     if current.targets is None:
         return [r for r in written if r.step.kind == "chapter"]
     return [r for r in written if r.step.index in current.targets]
-
-
-def parts_label(steps: Sequence[PlannedStep]) -> str:
-    """E.g. 'Final plan, Characters, Chapters 1–3, 5': chapters by number, in runs."""
-    names = [s.label for s in steps if s.kind != "chapter" or s.chapter_number is None]
-    numbers = sorted(
-        s.chapter_number for s in steps if s.kind == "chapter" and s.chapter_number is not None
-    )
-    if numbers:
-        spans: list[list[int]] = []
-        for number in numbers:
-            if spans and number == spans[-1][-1] + 1:
-                spans[-1].append(number)
-            else:
-                spans.append([number])
-        listed = ", ".join(str(s[0]) if len(s) == 1 else f"{s[0]}–{s[-1]}" for s in spans)
-        names.append(f"{'Chapter' if len(numbers) == 1 else 'Chapters'} {listed}")
-    return ", ".join(names)
 
 
 def targets_note(current: RevisionRound, steps: Sequence[StepRecord]) -> str:

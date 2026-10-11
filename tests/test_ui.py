@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
@@ -15,7 +16,7 @@ from longform_writer.config import load_workspace
 from longform_writer.domain import Finalise, NewRun, PreviousStory, StepEdit
 from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
-from longform_writer.pipeline import build_history, plan_steps
+from longform_writer.pipeline import build_history, plan_steps, sees_full_previous_story
 from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
@@ -455,6 +456,66 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
     box, note = handler(app, "show_sequel")(previous)
     assert box.visible
     assert note.startswith('**Sequel to "The Last Witness"**: the planning steps read its full')
+
+
+def test_a_sequels_writer_sees_all_is_changed_in_step_settings(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    previous = PreviousStory("The Last Witness", ("Chapter one.",), run_id="old", planning=())
+    create_run(repo, workspace, "plain")
+    repo.create_run(
+        NewRun(
+            id="sequel",
+            planner_model="run/model",
+            writer_model="run/model",
+            genre_name="Noir",
+            genre_guidance=workspace.genres["Noir"].steps,
+            story_prompt="What came next.",
+            settings=workspace.config.run_defaults,
+            mode="interactive",
+            previous_story=previous,
+        ),
+        plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="What came next.",
+            planner_model="run/model",
+            writer_model="run/model",
+            settings=workspace.config.run_defaults,
+            previous_story=previous,
+        ),
+    )
+    app = build_app(workspace, repo, jobs)
+    assert not handler(app, "sees_all_setting")("plain").visible  # not a sequel
+    box = handler(app, "sees_all_setting")("sequel")
+    assert box.visible and box.value is False
+    with pytest.raises(gr.Error, match="once nothing is running"):  # still pending
+        handler(app, "set_sees_all")("sequel", True)
+    repo.set_status("sequel", "awaiting_review")
+    repo.set_status("plain", "awaiting_review")
+    with pytest.raises(gr.Error, match="isn't a sequel"):
+        handler(app, "set_sees_all")("plain", True)
+
+    handler(app, "set_sees_all")("sequel", True)
+    run = repo.get_run("sequel")
+    assert run is not None and run.previous_story is not None
+    # the change is recorded, for what each chapter saw
+    assert replace(run.previous_story, changes=()) == replace(previous, writer_sees_all=True)
+    assert [sees_all for _, sees_all in run.previous_story.changes] == [True]
+    chapter = next(r for r in repo.get_steps("sequel") if r.step.kind == "chapter")
+    assert sees_full_previous_story(
+        repo.get_steps("sequel"), chapter.step.index, run.previous_story
+    )
+    assert handler(app, "sees_all_setting")("sequel").value is True
+
+    handler(app, "set_sees_all")("sequel", False)
+    run = repo.get_run("sequel")
+    assert run is not None and run.previous_story is not None
+    assert replace(run.previous_story, changes=()) == previous
+    assert [sees_all for _, sees_all in run.previous_story.changes] == [True, False]
+    # Reuse starts a new story: the changes were this one's
+    form = unpack_form(handler(app, "select_in_table")(["sequel"], select(0, 0)))
+    assert form["previous_story"] == previous
 
 
 def test_sequel_carries_the_outputs_of_sequel_context_steps(tmp_path: Path, repo: Repository):
