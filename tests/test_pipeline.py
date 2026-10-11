@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import VersionSource
+    from longform_writer.llm import ModelFactory
 
 
 class TestPlanSteps:
@@ -1349,3 +1350,99 @@ def test_requested_settings_take_the_requests_and_a_new_models_own():
         temperature=0.2,
         min_p=0.1,
     )
+
+
+@pytest.mark.anyio
+class TestRefusals:
+    """A provider's safety filter declining a step: recorded as such, and not asked again."""
+
+    @staticmethod
+    def refusing(text: str = "") -> tuple[ModelFactory, list[str]]:
+        """Models that write `text` and are then refused, and the prompts they were sent."""
+        calls: list[str] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(last_prompt(messages))
+            return ModelResponse(
+                parts=[TextPart(text)] if text else [],
+                finish_reason="content_filter",
+                provider_details={"finish_reason": "refusal"},
+            )
+
+        return (lambda model_id: FunctionModel(respond, model_name=model_id)), calls
+
+    async def test_a_refusal_before_any_text_isnt_retried(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = create_run(repo, workspace)
+        factory, calls = self.refusing()
+        await generate_run(run_id, repo, factory)
+
+        assert len(calls) == 1  # not the three content retries
+        brainstorm = repo.get_steps(run_id)[0]
+        assert brainstorm.notes == [
+            "attempt 1: refused by run/model's safety filter (finish reason: refusal)"
+        ]
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed"
+        assert run.error is not None and run.error.startswith(
+            "RefusedError: Step 1 (Brainstorm) refused by run/model's safety filter "
+            "(finish reason: refusal). Not retried"
+        )
+
+    async def test_text_cut_off_by_a_refusal_isnt_taken_for_the_step(
+        self, repo: Repository, workspace: Workspace
+    ):
+        # long enough to pass min_response_chars: it would otherwise pass as the whole step
+        run_id = create_run(repo, workspace)
+        factory, calls = self.refusing("The rain fell on the city as")
+        await generate_run(run_id, repo, factory)
+
+        assert len(calls) == 1
+        brainstorm = repo.get_steps(run_id)[0]
+        assert (brainstorm.status, brainstorm.output, brainstorm.versions) == ("pending", None, [])
+        assert brainstorm.notes == [
+            "attempt 1: refused by run/model's safety filter (finish reason: refusal): "
+            "“The rain fell on the city as”"
+        ]
+
+    async def test_an_error_saying_its_refused_isnt_retried(
+        self, repo: Repository, workspace: Workspace
+    ):
+        calls: list[int] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(1)
+            # a status that's otherwise retried
+            raise ModelHTTPError(502, "test/model", body="Request flagged by moderation")
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        assert len(calls) == 1
+        (note,) = repo.get_steps(run_id)[0].notes
+        assert note == (
+            "attempt 1: refused by run/model's safety filter "
+            "(finish reason: HTTP 502: Request flagged by moderation)"
+        )
+
+    async def test_a_failed_attempt_names_the_providers_own_finish_reason(
+        self, repo: Repository, workspace: Workspace
+    ):
+        replies = iter(["Hm.", "A long enough brainstorm."])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(
+                parts=[TextPart(next(replies, last_prompt(messages)))],
+                provider_details={"finish_reason": "end_turn"},
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert brainstorm.notes == [
+            "attempt 1: response too short (3 chars, need at least 5): “Hm.” "
+            "(finish reason: end_turn)"
+        ]
+        assert brainstorm.output == "A long enough brainstorm."
