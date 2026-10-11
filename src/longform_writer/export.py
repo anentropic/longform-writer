@@ -179,7 +179,7 @@ _SOURCE_LABELS: dict[VersionSource, str] = {
     "writer": "Writer",
     "editor": "Editor",
     "feedback": "Revision on feedback",
-    "revision": "Edits from the Revise chat",
+    "revision": "Suggested edits",
     "restore": "Restored",
     "manual": "Edited by you",
 }
@@ -350,6 +350,8 @@ def metadata(
                 "model": r.model_id,
                 "reasoning": r.reasoning,
                 "max_tokens": r.max_tokens,
+                "temperature": r.temperature,
+                "min_p": r.min_p,
                 "provider": r.provider,
                 "status": r.status,
                 "request": r.request,
@@ -361,6 +363,8 @@ def metadata(
                 "created_at": r.created_at.isoformat(),
                 "applied_at": r.applied_at.isoformat() if r.applied_at else None,
                 "reopened_from": r.reopened_from,
+                "redo_of": r.redo_of,
+                "targets": r.targets,
                 "edits": [
                     {
                         "number": e.number,
