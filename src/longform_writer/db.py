@@ -318,7 +318,7 @@ _MIGRATIONS = {
         "ALTER TABLE revision_rounds ADD COLUMN redo_of INTEGER",
         # its usage stays the step's, where it was counted
         """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status, error,
-            created_at, targets, reasoning, max_tokens, provider)
+            created_at, targets, reasoning, max_tokens, provider, temperature, min_p)
         SELECT v.run_id,
             (SELECT COALESCE(MAX(r.round), 0) + 1 FROM revision_rounds r
                 WHERE r.run_id = v.run_id),
@@ -328,7 +328,9 @@ _MIGRATIONS = {
                 THEN 'interrupted: the app was upgraded while it was running' END,
             v.created_at, json_array(v.step_index),
             json_extract(v.editor_json, '$.settings.reasoning'),
-            json_extract(v.editor_json, '$.settings.max_tokens'), v.provider
+            json_extract(v.editor_json, '$.settings.max_tokens'), v.provider,
+            json_extract(v.editor_json, '$.settings.temperature'),
+            json_extract(v.editor_json, '$.settings.min_p')
         FROM step_versions v WHERE v.source = 'editor' AND v.output IS NULL""",
         """INSERT INTO revision_edits (run_id, round, number, step_index, find, replace, reason)
         SELECT v.run_id,

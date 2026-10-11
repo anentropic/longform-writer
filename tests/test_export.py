@@ -270,12 +270,24 @@ def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspac
 
 async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspace):
     run, steps = await generated(repo, workspace)
-    number = repo.start_round(run.id, "chat", "rev/model", request="Fix.")
+    number = repo.start_round(
+        run.id,
+        "chat",
+        "rev/model",
+        request="Fix.",
+        targets=[3],
+        temperature=0.4,
+        min_p=0.2,
+        redo_of=7,
+    )
     repo.add_round_edits(run.id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
     repo.finish_round(run.id, number, status="ready", reply="Done.")
 
     (current,) = metadata(run, steps, repo.get_rounds(run.id))["revision_rounds"]
     assert (current["kind"], current["request"], current["reply"]) == ("chat", "Fix.", "Done.")
+    # the request's own settings, and what it may edit and asks again for
+    assert (current["temperature"], current["min_p"]) == (0.4, 0.2)
+    assert (current["targets"], current["redo_of"]) == ([3], 7)
     assert current["edits"] == [
         {
             "number": 1,

@@ -977,6 +977,18 @@ async def test_default_targets_are_the_step_in_review_the_chapters_or_the_plan(
     assert default_targets(finished_run, repo.get_steps(finished_id), ["plan"]) == [3, 4, 5]
 
 
+async def test_finalise_in_review_is_the_default_though_edits_cant_edit_it(
+    repo: Repository, title_workspace: Workspace
+):
+    run_id = await finished(repo, title_workspace, title_llm())
+    repo.review_step(run_id, 6)
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+    assert default_targets(run, steps, []) == [6]  # to rewrite or regenerate
+    assert 6 not in [index for _, index in target_choices(steps)]
+
+
 def test_parts_label_lists_chapters_by_runs(workspace: Workspace):
     steps = make_steps(workspace, n_chapters=3)
     assert parts_label([steps[i] for i in (1, 2, 3, 4)]) == "Plan, Chapters 1–3"

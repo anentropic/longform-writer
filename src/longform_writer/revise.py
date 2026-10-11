@@ -187,14 +187,15 @@ def default_targets(
     run: RunRecord, steps: Sequence[StepRecord], plan_steps: Collection[str]
 ) -> list[int]:
     """
-    What a round edits unless told otherwise: the step in review, or a finished story's chapters.
+    What a request works on unless told otherwise: the step in review, else a story's chapters.
 
     An unfinished one (paused, or stopped) gets its plan (`plan_steps`, the editor's context
     steps) instead, to change where the chapters still to come go.
     """
-    written = [r for r in steps if _editable(r)]
-    if reviewing := [r.step.index for r in written if r.status == "review"]:
+    # the step in review whatever it is (Finalise too, to rewrite or regenerate)
+    if reviewing := [r.step.index for r in steps if r.status == "review"]:
         return reviewing
+    written = [r for r in steps if _editable(r)]
     if run.status == "completed":
         return [r.step.index for r in written if r.step.kind == "chapter"]
     return [r.step.index for r in written if r.step.name in plan_steps]

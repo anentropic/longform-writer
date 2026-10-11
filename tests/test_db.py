@@ -860,7 +860,8 @@ def _pending_editor_pass(
         """INSERT INTO step_versions (run_id, step_index, version, source, model_id, feedback,
             created_at, proposals, editor_json)
         VALUES ('run1', ?, 2, 'editor', 'ed/model', 'Redo these.', '2026-01-01T00:00:00+00:00',
-            ?, '{"settings": {"reasoning": "high", "max_tokens": 900}}')""",
+            ?, '{"settings": {"reasoning": "high", "max_tokens": 900, "temperature": 0.4,
+                "min_p": 0.2}}')""",
         (
             step_index,
             None
@@ -903,6 +904,7 @@ class TestEditorPassesInReviewBecomeRounds:
             900,
             "Redo these.",
         )
+        assert (current.temperature, current.min_p) == (0.4, 0.2)  # for Ask again
         assert [(e.number, e.step_index, e.edit.replace) for e in current.edits] == [
             (1, 3, "Uno"),
             (2, 3, "dos"),
