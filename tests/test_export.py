@@ -19,7 +19,8 @@ from longform_writer.export import (
     summary_markdown,
     write_exports,
 )
-from longform_writer.pipeline import decide_edits, generate_run
+from longform_writer.pipeline import generate_run
+from longform_writer.revise import apply_decisions
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -246,15 +247,17 @@ def test_an_edit_asked_for_again_in_review_keeps_its_comment_in_metadata(
 ):
     run_id = create_run(repo, workspace, editor=make_editor(workspace))
     repo.add_version(run_id, 3, source="writer", model_id="run/model", output="One two.")
-    repo.request_edits(run_id, 3, make_editor(workspace), accepting=False)
+    repo.set_step_status(run_id, 3, "review")
+    number = repo.start_round(run_id, "editor", "ed/model", targets=[3])
     edits = [StepEdit("One", "Uno", "Spanish."), StepEdit("two", "dos", "Spanish.")]
-    repo.propose_edits(run_id, 3, 2, edits)
-    decide_edits(repo, run_id, 3, {1}, {2: "Keep it English."})
+    repo.add_round_edits(run_id, number, [(3, e) for e in edits])
+    repo.finish_round(run_id, number, status="ready")
+    apply_decisions(repo, run_id, number, {1}, {2: "Keep it English."})
     run = repo.get_run(run_id)
     assert run is not None
 
-    proposals = metadata(run, repo.get_steps(run_id))["steps"][2]["versions"][1]["proposals"]
-    assert [(p["status"], p["comment"]) for p in proposals] == [
+    (decided,) = metadata(run, repo.get_steps(run_id), repo.get_rounds(run_id))["revision_rounds"]
+    assert [(e["status"], e["comment"]) for e in decided["edits"]] == [
         ("applied", None),
         ("redo", "Keep it English."),
     ]

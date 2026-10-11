@@ -1,6 +1,7 @@
 """Tests for SQLite persistence."""
 
 import dataclasses
+import json
 import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -18,7 +19,7 @@ from longform_writer.domain import (
     Usage,
 )
 
-from .conftest import create_run, finish_run, make_editor, make_steps
+from .conftest import create_run, finish_run, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -663,6 +664,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     # back to how a version 6 database stored them
     with sqlite3.connect(repo.path) as conn:
         conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
+        _drop_round_settings(conn)
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
         conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
@@ -770,6 +772,7 @@ class TestPublished:
             )
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
             conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
@@ -812,6 +815,7 @@ class TestPublished:
         repo.copy_run("copy2", "copy3")  # its original kept: the earliest still here
         # back to how a version 12 database stored them
         with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
             conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
@@ -842,18 +846,82 @@ class TestPublished:
         assert pending == (None,)
 
 
-def test_step_settings_leave_a_pending_editor_pass_on_its_editor(
-    repo: Repository, workspace: Workspace
-):
-    create_run(repo, workspace, mode="interactive")
-    repo.add_version("run1", 3, source="writer", model_id="m", output="Draft.")
-    repo.set_step_status("run1", 3, "review")
-    editor = make_editor(workspace)
-    repo.request_edits("run1", 3, editor, accepting=False)
-    step = repo.get_steps("run1")[2].step
-    repo.set_step_settings("run1", [(3, "new/model", step.settings)])
+def _drop_round_settings(conn: sqlite3.Connection) -> None:
+    """Back to a version 21 database's rounds: no temperature, min_p or redo_of."""
+    for column in ("temperature", "min_p", "redo_of"):
+        conn.execute(f"ALTER TABLE revision_rounds DROP COLUMN {column}")
 
-    record = repo.get_steps("run1")[2]
-    assert record.step.model_id == "new/model"
-    pending = record.pending_edits
-    assert pending is not None and pending.model_id == "ed/model"
+
+def _pending_editor_pass(
+    conn: sqlite3.Connection, step_index: int, proposals: list[dict[str, str]] | None
+) -> None:
+    """An editor pass in review as a version 21 database kept it: a version with no text."""
+    conn.execute(
+        """INSERT INTO step_versions (run_id, step_index, version, source, model_id, feedback,
+            created_at, proposals, editor_json)
+        VALUES ('run1', ?, 2, 'editor', 'ed/model', 'Redo these.', '2026-01-01T00:00:00+00:00',
+            ?, '{"settings": {"reasoning": "high", "max_tokens": 900}}')""",
+        (
+            step_index,
+            None
+            if proposals is None
+            else json.dumps([{**p, "status": "proposed"} for p in proposals]),
+        ),
+    )
+    conn.execute(
+        "UPDATE steps SET accepting = 1 WHERE run_id = 'run1' AND step_index = ?", (step_index,)
+    )
+
+
+class TestEditorPassesInReviewBecomeRounds:
+    def test_one_awaiting_a_decision_is_a_ready_round(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace, mode="interactive")
+        repo.add_version("run1", 3, source="writer", model_id="m", output="One two.")
+        repo.set_step_status("run1", 3, "review")
+        with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
+            _pending_editor_pass(
+                conn,
+                3,
+                [
+                    {"find": "One", "replace": "Uno", "reason": "Spanish."},
+                    {"find": "two", "replace": "dos", "reason": "Spanish."},
+                ],
+            )
+            conn.execute("PRAGMA user_version = 21")
+
+        migrated = Repository(repo.path)
+        (current,) = migrated.get_rounds("run1")
+        assert (current.kind, current.status, current.model_id, current.targets) == (
+            "editor",
+            "ready",
+            "ed/model",
+            [3],
+        )
+        assert (current.reasoning, current.max_tokens, current.request) == (
+            "high",
+            900,
+            "Redo these.",
+        )
+        assert [(e.number, e.step_index, e.edit.replace) for e in current.edits] == [
+            (1, 3, "Uno"),
+            (2, 3, "dos"),
+        ]
+        chapter = migrated.get_steps("run1")[2]
+        assert [v.source for v in chapter.versions] == ["writer"]  # the pass is the round's
+        assert chapter.accepting  # still accepted once it's decided
+
+    def test_one_the_editor_hadnt_finished_is_failed(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace, mode="interactive")
+        repo.add_version("run1", 3, source="writer", model_id="m", output="One two.")
+        repo.set_step_status("run1", 3, "review")
+        with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
+            _pending_editor_pass(conn, 3, None)
+            conn.execute("PRAGMA user_version = 21")
+
+        migrated = Repository(repo.path)
+        (current,) = migrated.get_rounds("run1")
+        assert current.status == "failed" and current.error is not None
+        chapter = migrated.get_steps("run1")[2]
+        assert chapter.pending is None and not chapter.accepting

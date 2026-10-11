@@ -3,7 +3,10 @@ Revising a story: the Revise chat and editor passes.
 
 Both propose edits in rounds. Nothing changes until the user decides which to apply; the
 applied ones become new versions of the steps they edit. A story can be revised once it's
-finished, or while it's paused for review: then edits to its plan shape the chapters to come.
+finished, or while it's paused (for review, or stopped): then edits to its plan shape the
+chapters to come. A round may edit the step in review too: its edits apply to its latest
+version, which Accept then promotes. Accept's own editor pass is such a round, with the step
+`accepting` (see `accept_if_decided`).
 """
 
 import asyncio
@@ -25,7 +28,7 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-from longform_writer.domain import StepEdit, StepSettings, Usage
+from longform_writer.domain import RequestSettings, StepEdit, StepSettings, Usage
 from longform_writer.editor import (
     Edit,
     apply_edits,
@@ -40,9 +43,11 @@ from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
     Sleep,
     call_with_http_retries,
+    chapter_editor,
     describe_model_failure,
-    plan_editor,
+    promote,
     render_run_prompt,
+    requested_editor,
     usage_of,
 )
 from longform_writer.prompts import REVISE_STORY_PROMPT
@@ -147,7 +152,7 @@ def reply_problems(parts: Mapping[str, str], edits: Sequence[PartEdit]) -> list[
 
 
 def chapters_of(steps: Sequence[StepRecord]) -> dict[int, StepRecord]:
-    """The written chapters by number (not one in review: that's a draft)."""
+    """The written chapters by number (not one in review: that's a draft, until accepted)."""
     return {
         r.step.chapter_number: r
         for r in steps
@@ -167,21 +172,29 @@ def _editable(record: StepRecord) -> bool:
     """
     Whether a round can edit the step: it's written (if only to nothing, by an edit).
 
-    Not Finalise, whose text is parsed into the run's title and summary: Redo Finalise.
+    The step in review counts, by its latest version, unless one's on its way (a revision on
+    feedback, or Regenerate). Not Finalise, whose text is parsed into the run's title and
+    summary: Regenerate it, or edit it by hand.
     """
-    return record.status == "done" and record.output is not None and record.step.kind != "title"
+    if record.step.kind == "title":
+        return False
+    if record.status == "review":
+        return record.pending is None and not record.rewrite and record.latest_text is not None
+    return record.status == "done" and record.output is not None
 
 
 def default_targets(
     run: RunRecord, steps: Sequence[StepRecord], plan_steps: Collection[str]
 ) -> list[int]:
     """
-    What the Revise chat edits unless told otherwise: a finished story's chapters.
+    What a round edits unless told otherwise: the step in review, or a finished story's chapters.
 
-    An unfinished one (paused for review, or stopped) gets its plan (`plan_steps`, the editor's
-    context steps) instead, to change where the chapters still to come go.
+    An unfinished one (paused, or stopped) gets its plan (`plan_steps`, the editor's context
+    steps) instead, to change where the chapters still to come go.
     """
     written = [r for r in steps if _editable(r)]
+    if reviewing := [r.step.index for r in written if r.status == "review"]:
+        return reviewing
     if run.status == "completed":
         return [r.step.index for r in written if r.step.kind == "chapter"]
     return [r.step.index for r in written if r.step.name in plan_steps]
@@ -232,23 +245,34 @@ def story_context(
     """
     The planning steps the reviser sees (with any it may edit), then every chapter's text.
 
-    In a story still being written, a line says which chapters are still to come.
+    In a story still being written, a line says which chapters are still to come. The step
+    in review is a draft, shown (by its latest version) only if the round may edit it.
     """
+
+    def shown(r: StepRecord) -> bool:
+        return r.status == "done" or (r.status == "review" and r.step.index in targets)
+
     plan = [
-        f"## {r.step.label}\n\n{r.output}"
+        f"## {r.step.label}\n\n{r.latest_text}"
         for r in steps
         if r.step.kind != "chapter"
-        and r.status == "done"
-        and r.output
+        and shown(r)
+        and r.latest_text
         and (r.step.name in context_steps or r.step.index in targets)
     ]
-    chapters = [f"## {r.step.label}\n\n{r.output}" for r in chapters_of(steps).values()]
-    to_come = [r.step for r in steps if r.step.kind == "chapter" and r.status != "done"]
-    if to_come:
-        chapters.insert(
-            0, f"(Not written yet: {parts_label(to_come)}. They'll be written from the plan.)"
+    chapters = [
+        f"## {r.step.label}\n\n{r.latest_text}"
+        for r in steps
+        if r.step.kind == "chapter" and shown(r) and r.latest_text
+    ]
+    notes: list[str] = []
+    if to_come := [r.step for r in steps if r.step.kind == "chapter" and not shown(r)]:
+        notes.append(
+            f"(Not written yet: {parts_label(to_come)}. They'll be written from the plan.)"
         )
-    parts = [*(["# The plan", *plan] if plan else []), "# The story", *chapters]
+    if drafts := [r.step for r in steps if r.status == "review" and r.step.index in targets]:
+        notes.append(f"({parts_label(drafts)}: a draft the author is reviewing, not accepted yet.)")
+    parts = [*(["# The plan", *plan] if plan else []), "# The story", *notes, *chapters]
     return "\n\n".join(parts)
 
 
@@ -399,7 +423,7 @@ async def revise_story(
                         model=model,
                         message_history=history,
                         instructions=instructions,
-                        deps={label: r.output or "" for label, r in editable.items()},
+                        deps={label: r.latest_text or "" for label, r in editable.items()},
                         model_settings=settings,
                     ),
                     run.settings,
@@ -450,30 +474,37 @@ async def editor_pass(
     *,
     sleep: Sleep = asyncio.sleep,
 ) -> None:
-    """Run the editor over every chapter, proposing its edits rather than applying them."""
+    """
+    Run the editor over the round's chapters, proposing its edits rather than applying them.
+
+    Each chapter's editor (`chapter_editor`) is on the round's model and settings, with its
+    note (`request`). A redo round asks each for its own edits sent back (`redo_of`). A
+    chapter in review it proposes nothing for gets an editor version all the same, so Accept
+    doesn't run the editor over it again.
+    """
 
     async def work(run: RunRecord, current: RevisionRound, spent: _Spent) -> RoundStatus:
-        editor = plan_editor(
-            workspace,
-            model_id=current.model_id,
-            genre_name=run.genre_name,
-            story_prompt=run.story_prompt,
-            settings=run.settings,
-            genre_guidance=run.genre_guidance,
-            background=run.background,
-            reasoning=current.reasoning,
-            max_tokens=_editor_max_tokens(workspace, run, current),
-        )
-        model = model_factory(editor.model_id)
-        settings = make_model_settings(
-            editor.settings, session_id=session_id(run_id, "editor", editor.model_id)
-        )
         steps = repo.get_steps(run_id)
+        request = round_request(current)
+        models = workspace.config.models
+        redo = _redo_edits(repo, run_id, current)
         errors: list[str] = []
         proposed = 0
 
         async def edit(record: StepRecord, chapter: str) -> None:
-            message = editor_message(steps, record, chapter, editor)
+            editor = requested_editor(chapter_editor(workspace, run, record), request, models)
+            again = redo.get(record.step.index) if redo is not None else None
+            message = editor_message(
+                steps,
+                record,
+                chapter,
+                editor,
+                redo=editor_redo_request(again) if again else None,
+                note=None if redo is not None else current.request,
+            )
+            settings = make_model_settings(
+                editor.settings, session_id=session_id(run_id, "editor", editor.model_id)
+            )
             logger.info(
                 "Run %s round %d: editor pass, %s on %s",
                 run_id,
@@ -486,7 +517,7 @@ async def editor_pass(
                     result = await call_with_http_retries(
                         lambda: editor_agent.run(
                             message,
-                            model=model,
+                            model=model_factory(editor.model_id),
                             deps=chapter,
                             instructions=editor.instructions,
                             model_settings=settings,
@@ -498,12 +529,22 @@ async def editor_pass(
                     spent.add(messages)
             edits = step_edits(result.output)
             repo.add_round_edits(run_id, round_number, [(record.step.index, e) for e in edits])
+            if not edits and record.status == "review":
+                repo.add_version(
+                    run_id,
+                    record.step.index,
+                    source="editor",
+                    model_id=editor.model_id,
+                    output=chapter,
+                )
             nonlocal proposed
             proposed += len(edits)
 
-        for record in chapters_of(steps).values():
+        for record in editor_chapters(current, steps):
+            if redo is not None and record.step.index not in redo:
+                continue
             try:
-                await edit(record, record.output or "")
+                await edit(record, record.latest_text or "")
             except Exception as e:  # one chapter failing shouldn't lose the others' edits
                 logger.warning("Editor pass on %s failed: %s", record.step.label, e)
                 errors.append(f"{record.step.label}: {type(e).__name__}: {e}")
@@ -520,6 +561,45 @@ async def editor_pass(
         return status
 
     await _round_job(repo, run_id, round_number, work)
+
+
+def editor_chapters(current: RevisionRound, steps: Sequence[StepRecord]) -> list[StepRecord]:
+    """The chapters an editor pass goes over: its targets (every one written, if it has none)."""
+    return [
+        r
+        for r in steps
+        if r.step.kind == "chapter"
+        and _editable(r)
+        and (r.status == "done" if current.targets is None else r.step.index in current.targets)
+    ]
+
+
+def _redo_edits(
+    repo: Repository, run_id: str, current: RevisionRound
+) -> dict[int, list[tuple[str, StepEdit, str | None]]] | None:
+    """A redo round's edits to ask for again, by step, for `editor_redo_request`; else None."""
+    if current.redo_of is None:
+        return None
+    source = next((r for r in repo.get_rounds(run_id) if r.round == current.redo_of), None)
+    labels = {r.step.index: r.step.label for r in repo.get_steps(run_id)}
+    redo: dict[int, list[tuple[str, StepEdit, str | None]]] = {}
+    for e in source.edits if source else []:
+        if e.status == "redo":
+            redo.setdefault(e.step_index, []).append(
+                (labels.get(e.step_index, "?"), e.edit, e.comment)
+            )
+    return redo
+
+
+def round_request(current: RevisionRound) -> RequestSettings:
+    """The model and settings a round was asked with."""
+    return RequestSettings(
+        model_id=current.model_id,
+        reasoning=current.reasoning,
+        max_tokens=current.max_tokens,
+        temperature=current.temperature,
+        min_p=current.min_p,
+    )
 
 
 async def _round_job(
@@ -568,17 +648,18 @@ def apply_decisions(
     """
     Apply a ready round's ticked edits and reject the rest; returns each edit's outcome.
 
-    Ticked edits are checked against each chapter's current text first: one that no longer
-    matches it exactly once, or overlaps another ticked edit, is marked stale instead. Edits
-    in `redo` (by number, with the author's comment, maybe empty) are marked to be proposed
-    again: `start_redo` then asks for them.
+    Ticked edits are checked against each step's current text first (the step in review's
+    latest version): one that no longer matches it exactly once, or overlaps another ticked
+    edit, is marked stale instead. Edits in `redo` (by number, with the author's comment,
+    maybe empty) are marked to be proposed again: `start_redo` then asks for them.
     """
     current = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
     if current is None or current.status != "ready":
         raise ValueError(f"Round {round_number} has no edits waiting for a decision")
     redo = redo or {}
     _check_exclusive(ticked, redo)
-    outputs = {r.step.index: r.output or "" for r in repo.get_steps(run_id)}
+    steps = repo.get_steps(run_id)
+    outputs = {r.step.index: r.latest_text or "" for r in steps}
     statuses: dict[int, EditStatus] = {}
     by_step: dict[int, list[RevisionEdit]] = {}
     for proposed in current.edits:
@@ -597,6 +678,13 @@ def apply_decisions(
             statuses[proposal.number] = "stale" if i in problems else "applied"
         if good:
             updates.append((step_index, apply_edits(text, good), good))
+    if current.kind == "editor":  # so Accept doesn't run the editor over it again
+        changed = {index for index, _, _ in updates}
+        updates += [
+            (r.step.index, outputs[r.step.index], [])
+            for r in editor_chapters(current, steps)
+            if r.status == "review" and r.step.index not in changed
+        ]
     statuses = dict(sorted(statuses.items()))
     repo.apply_round(
         run_id,
@@ -617,12 +705,12 @@ def _check_exclusive(ticked: Collection[int], redo: Mapping[int, str]) -> None:
 
 def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
     """
-    Open a chat round asking again for a decided round's edits sent back to redo.
+    Open a round asking again for a decided round's edits sent back to redo.
 
-    Returns its number (for `revise_story` to run), or None if none were sent back. It's
-    asked of the round's model, with its reasoning (and a chat round's max_tokens); it may
-    edit the parts the round could (a chat round with no stored targets, every chapter), and
-    those its redone edits change.
+    Returns its number, or None if none were sent back. They're asked of whoever proposed
+    them, with the round's model and settings: an editor pass's of the editor (each chapter's,
+    for its own edits); a chat round's of the chat, which may edit the parts the round could
+    (with no stored targets, every chapter) and those its redone edits change.
     """
     rounds = repo.get_rounds(run_id)
     source = next((r for r in rounds if r.round == round_number), None)
@@ -639,13 +727,15 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
     labels = {r.step.index: r.step.label for r in steps}
     return repo.start_round(
         run_id,
-        "chat",
+        source.kind,
         source.model_id,
         request=redo_request(redo, labels),
         targets=targets,
         reasoning=source.reasoning,
-        # an editor pass's max_tokens is for editing one chapter
-        max_tokens=source.max_tokens if source.kind == "chat" else None,
+        max_tokens=source.max_tokens,
+        temperature=source.temperature,
+        min_p=source.min_p,
+        redo_of=round_number,
     )
 
 
@@ -696,7 +786,7 @@ def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, s
 
     Checked per chapter in proposal order, like `apply_decisions` will.
     """
-    outputs = {r.step.index: r.output or "" for r in steps}
+    outputs = {r.step.index: r.latest_text or "" for r in steps}
     by_step: dict[int, list[RevisionEdit]] = {}
     for proposed in current.edits:
         by_step.setdefault(proposed.step_index, []).append(proposed)
@@ -741,8 +831,11 @@ def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
         source.kind,
         source.model_id,
         reopened_from=round_number,
+        targets=source.targets,
         reasoning=source.reasoning,
         max_tokens=source.max_tokens,
+        temperature=source.temperature,
+        min_p=source.min_p,
     )
     repo.add_round_edits(run_id, number, [(e.step_index, e.edit) for e in unapplied])
     repo.finish_round(run_id, number, status="ready")
@@ -811,10 +904,12 @@ def _run_prompt(workspace: Workspace, run: RunRecord, prompt_name: str) -> str:
 
 
 def _settings(workspace: Workspace, run: RunRecord, current: RevisionRound) -> StepSettings:
-    """A chat round's settings: its own reasoning and max_tokens, else the defaults."""
+    """A chat round's settings: its own, else the defaults (the story's, and the model's)."""
     return StepSettings(
-        temperature=run.settings.temperature,
-        min_p=run.settings.min_p,
+        temperature=(
+            run.settings.temperature if current.temperature is None else current.temperature
+        ),
+        min_p=run.settings.min_p if current.min_p is None else current.min_p,
         max_tokens=(
             revise_max_tokens(run) if current.max_tokens is None else current.max_tokens or None
         ),
@@ -830,14 +925,17 @@ def revise_max_tokens(run: RunRecord) -> int | None:
     return None if max_tokens is None else max(max_tokens, REVISE_MAX_TOKENS)
 
 
-def editor_pass_max_tokens(workspace: Workspace, run: RunRecord) -> int | None:
-    """An editor pass's default max_tokens: the run's editor's, else config.yaml's."""
-    if run.editor is not None:
-        return run.editor.settings.max_tokens
-    return workspace.config.editor.max_tokens
+def accept_if_decided(repo: Repository, run_id: str) -> bool:
+    """
+    Accept the step in review if it's `accepting` and the editor's rounds on it are decided.
 
-
-def _editor_max_tokens(workspace: Workspace, run: RunRecord, current: RevisionRound) -> int | None:
-    if current.max_tokens is None:
-        return editor_pass_max_tokens(workspace, run)
-    return current.max_tokens or None
+    Returns whether it was (the run then carries on). Called once a round is decided, and
+    when one finishes (with nothing to decide, it's decided).
+    """
+    if any(r.status in ("working", "ready") for r in repo.get_rounds(run_id)):
+        return False
+    record = next((r for r in repo.get_steps(run_id) if r.status == "review"), None)
+    if record is None or not record.accepting or record.pending is not None:
+        return False
+    promote(repo, run_id, record)
+    return True

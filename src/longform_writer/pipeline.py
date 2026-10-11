@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -21,21 +21,13 @@ from longform_writer.domain import (
     EditorSettings,
     Finalise,
     PlannedStep,
-    ProposedEdit,
     StepEdit,
     StepKind,
     StepRecord,
     StepSettings,
     Usage,
 )
-from longform_writer.editor import (
-    apply_edits,
-    check_edits,
-    editor_agent,
-    editor_message,
-    redo_request,
-    step_edits,
-)
+from longform_writer.editor import apply_edits, editor_agent, editor_message, step_edits
 from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
     EDITOR_PROMPT,
@@ -57,7 +49,7 @@ if TYPE_CHECKING:
         Workspace,
     )
     from longform_writer.db import Repository
-    from longform_writer.domain import PreviousStory, RunRecord, StepVersion
+    from longform_writer.domain import PreviousStory, RequestSettings, RunRecord, StepVersion
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -373,6 +365,63 @@ def plan_editor(
     )
 
 
+def chapter_editor(
+    workspace: Workspace, run: RunRecord, record: StepRecord | None
+) -> EditorSettings:
+    """
+    A chapter's editor (from Step settings); else the story's; else config.yaml's.
+
+    The last uses `prompts/editor.md` as it is now, on `editor`'s model (else the writer's).
+    """
+    config = workspace.config.editor
+    return (
+        (record.editor if record is not None else None)
+        or run.editor
+        or plan_editor(
+            workspace,
+            model_id=config.model or run.writer_model,
+            genre_name=run.genre_name,
+            story_prompt=run.story_prompt,
+            settings=run.settings,
+            genre_guidance=run.genre_guidance,
+            background=run.background,
+            reasoning=config.reasoning,
+            max_tokens=config.max_tokens,
+        )
+    )
+
+
+def requested_settings(
+    model_id: str,
+    settings: StepSettings,
+    request: RequestSettings,
+    models: Mapping[str, Mapping[str, object]],
+) -> StepSettings:
+    """
+    `settings` (for `model_id`) as a request asks: on another model, it brings its own.
+
+    Its reasoning replaces theirs; its other settings, when it has them.
+    """
+    if request.model_id != model_id:
+        settings = replace(settings, extras=dict(models.get(request.model_id, {})))
+    settings = replace(settings, reasoning=request.reasoning)
+    if request.max_tokens is not None:
+        settings = replace(settings, max_tokens=request.max_tokens or None)
+    if request.temperature is not None:
+        settings = replace(settings, temperature=request.temperature)
+    if request.min_p is not None:
+        settings = replace(settings, min_p=request.min_p)
+    return settings
+
+
+def requested_editor(
+    editor: EditorSettings, request: RequestSettings, models: Mapping[str, Mapping[str, object]]
+) -> EditorSettings:
+    """An editor on a request's model and settings; its instructions and context as they are."""
+    settings = requested_settings(editor.model_id, editor.settings, request, models)
+    return replace(editor, model_id=request.model_id, settings=settings)
+
+
 def render_run_prompt(
     workspace: Workspace,
     prompt_name: str,
@@ -637,7 +686,7 @@ async def _process_step(
     if not record.versions or record.rewrite or _stale_draft(steps, record):
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
-    # in review, the editor only proposes edits, when asked (`request_edits`, e.g. by Accept)
+    # in review, the editor only proposes edits, in a round (e.g. Accept's: see revise.py)
     if (
         run.editor is not None
         and record.step.kind == "chapter"
@@ -647,15 +696,9 @@ async def _process_step(
     ):
         await _edit(repo, run, record.editor or run.editor, steps, record, model_factory, sleep)
         steps, record = current()
-    if (pending := record.pending_edits) is not None and pending.proposals is None:
-        await _propose(repo, run, steps, record, pending, model_factory, sleep)
-        steps, record = current()
     if (pending := record.pending_feedback) is not None:
         await _revise(repo, run, steps, record, pending, model_factory, sleep)
         steps, record = current()
-    if record.accepting and record.pending is None:  # the editor proposed nothing
-        promote(repo, run.id, record)
-        return False
     # a step put back in review (`review_step`) is reviewed in a one-shot run too
     if run.mode == "interactive" or record.status == "review":
         if record.status != "review":
@@ -787,78 +830,6 @@ async def _edit(
     )
 
 
-async def _propose(
-    repo: Repository,
-    run: RunRecord,
-    steps: list[StepRecord],
-    record: StepRecord,
-    pending: StepVersion,
-    model_factory: ModelFactory,
-    sleep: Sleep,
-) -> None:
-    """
-    Have the chapter's editor propose edits to its text in review, for the user to decide on.
-
-    If it proposes none, the pass is decided at once, leaving the text as it was.
-    """
-    editor = pending.editor or record.editor  # the step's: a pass asked for before v17
-    chapter = record.latest_text
-    if editor is None or chapter is None:
-        raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")
-    edits, usage, provider = await _run_editor(
-        repo, run, editor, steps, record, chapter, model_factory, sleep, redo=pending.feedback
-    )
-    repo.propose_edits(
-        run.id, record.step.index, pending.version, edits, usage=usage, provider=provider
-    )
-    if not edits:
-        repo.decide_edits(run.id, record.step.index, pending.version, output=chapter, proposals=[])
-
-
-def decide_edits(
-    repo: Repository,
-    run_id: str,
-    step_index: int,
-    ticked: Collection[int],
-    redo: Mapping[int, str] | None = None,
-) -> list[ProposedEdit]:
-    """
-    Apply the ticked edits (by number, from 1) the editor proposed in review; reject the rest.
-
-    A ticked edit that doesn't fit the text (overlapping another, say) is marked stale.
-    Those in `redo` (by number, with the author's comment, if any) are asked for again: the
-    same editor's next pass, against the text with the ticked edits applied, waits for the
-    decision on it, accepting the step after it if this one would have. Returns every
-    proposal with its outcome.
-    """
-    record = next((r for r in repo.get_steps(run_id) if r.step.index == step_index), None)
-    pending = record.pending_edits if record else None
-    if record is None or pending is None or pending.proposals is None:
-        raise ValueError(f"Step {step_index} has no editor's edits waiting for a decision")
-    again = redo or {}
-    text = record.latest_text or ""
-    chosen = [n for n in range(1, len(pending.proposals) + 1) if n in ticked and n not in again]
-    problems = check_edits(text, [pending.proposals[n - 1].edit for n in chosen])
-    stale = {n for i, n in enumerate(chosen) if i in problems}
-    decided = [
-        ProposedEdit(p.edit, "redo", again[n].strip() or None)
-        if n in again
-        else ProposedEdit(
-            p.edit, ("stale" if n in stale else "applied") if n in chosen else "rejected"
-        )
-        for n, p in enumerate(pending.proposals, 1)
-    ]
-    output = apply_edits(text, [p.edit for p in decided if p.status == "applied"])
-    repo.decide_edits(run_id, step_index, pending.version, output=output, proposals=decided)
-    if asked := [(record.step.label, p.edit, p.comment) for p in decided if p.status == "redo"]:
-        editor = pending.editor or record.editor
-        assert editor is not None  # it made these edits
-        repo.request_edits(
-            run_id, step_index, editor, accepting=record.accepting, redo=redo_request(asked)
-        )
-    return decided
-
-
 async def _run_editor(
     repo: Repository,
     run: RunRecord,
@@ -868,16 +839,9 @@ async def _run_editor(
     chapter: str,
     model_factory: ModelFactory,
     sleep: Sleep,
-    *,
-    redo: str | None = None,
 ) -> tuple[list[StepEdit], Usage, str | None]:
-    """
-    The editor's edits to `chapter` (validated against it), its usage and provider.
-
-    Retried as a writer's are. `redo` asks for some of an earlier pass's edits again
-    (`editor.redo_request`).
-    """
-    message = editor_message(steps, record, chapter, editor, redo)
+    """The editor's edits to `chapter` (validated against it), its usage and provider."""
+    message = editor_message(steps, record, chapter, editor)
     model = model_factory(editor.model_id)
     model_settings = make_model_settings(
         editor.settings, session_id=session_id(run.id, "editor", editor.model_id)

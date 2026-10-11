@@ -1,9 +1,7 @@
 """Tests for step planning, history replay and the generation loop."""
 
 import asyncio
-import json
-import sqlite3
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
@@ -25,8 +23,10 @@ from longform_writer.domain import (
     NewRun,
     PlannedStep,
     PreviousStory,
+    RequestSettings,
     StepEdit,
     StepRecord,
+    StepSettings,
     StepVersion,
     version_lineage,
 )
@@ -37,13 +37,13 @@ from longform_writer.pipeline import (
     build_history,
     changed_since_draft,
     clean_output,
-    decide_edits,
     generate_run,
     parse_finalise,
     plan_completion,
     plan_editor,
     plan_steps,
     promote,
+    requested_settings,
     revise_prompt,
     revision_history,
 )
@@ -1111,16 +1111,11 @@ class TestInteractive:
         run = repo.get_run(run_id)
         assert run is not None and (run.status, run.steps_done) == ("completed", 5)
 
-    async def test_editor_waits_for_accept_then_its_edits_for_a_decision(
+    async def test_the_editor_leaves_drafts_in_review_alone(
         self, repo: Repository, editor_workspace: Workspace
     ):
-        def two(_message: str) -> Edits:
-            return [
-                {"find": "Revise", "replace": "REVISE", "reason": "Loud."},
-                {"find": "it", "replace": "IT", "reason": "R."},
-            ]
-
-        llm = FakeLLM(edits=two)
+        # in review, it proposes edits in a round instead (see test_revise.py)
+        llm = FakeLLM(edits=shout)
         editor = make_editor(editor_workspace)
         run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
         await generate_run(run_id, repo, llm)
@@ -1132,106 +1127,8 @@ class TestInteractive:
         assert [v.source for v in chapter1.versions] == ["writer"]
         feedback(repo, editor_workspace, run_id, 3, "Longer.")
         await generate_run(run_id, repo, llm)
+        assert repo.get_steps(run_id)[2].status == "review"
         assert not llm.editor_calls
-
-        # Accept asks for an editor pass, on the editor it's given: the pass's own
-        other = replace(editor, model_id="other/ed")
-        repo.request_edits(run_id, 3, other, accepting=True)
-        await generate_run(run_id, repo, llm)
-        run = repo.get_run(run_id)
-        assert run is not None and run.status == "awaiting_review"
-        chapter1 = repo.get_steps(run_id)[2]
-        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", None, True)
-        pending = chapter1.pending_edits
-        assert pending is not None and pending.proposals is not None
-        assert pending.editor == other
-        assert [p.status for p in pending.proposals] == ["proposed", "proposed"]
-        model, messages = llm.editor_calls[0]
-        assert model == "other/ed"
-        assert user_prompts(messages)[-1].endswith("[run/model] Revise it: Longer.")
-
-        decided = decide_edits(repo, run_id, 3, [2])
-        assert [p.status for p in decided] == ["rejected", "applied"]
-        chapter1 = repo.get_steps(run_id)[2]
-        latest = chapter1.versions[-1]
-        assert latest.output == "[run/model] Revise IT: Longer."
-        assert latest.edits == [decided[1].edit] and latest.proposals == decided
-        await accept_current(repo, run_id, llm)  # as Apply ticked does, once accepting
-        assert repo.get_steps(run_id)[2].output == "[run/model] Revise IT: Longer."
-
-    async def test_editor_proposing_nothing_accepts_at_once(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        llm = FakeLLM()
-        editor = make_editor(editor_workspace)
-        run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
-        await generate_run(run_id, repo, llm)
-        for _ in range(2):
-            await accept_current(repo, run_id, llm)
-        repo.request_edits(run_id, 3, editor, accepting=True)
-        await generate_run(run_id, repo, llm)
-
-        steps = repo.get_steps(run_id)
-        assert steps[2].status == "done" and not steps[2].accepting
-        assert steps[2].versions[-1].proposals == []
-        assert steps[3].status == "review"  # on to chapter 2, in the same job
-
-    async def test_editor_asked_for_in_review_leaves_it_in_review(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        llm = FakeLLM(edits=shout)
-        run_id = create_run(repo, editor_workspace, mode="interactive")  # no editor of its own
-        await generate_run(run_id, repo, llm)
-        for _ in range(2):
-            await accept_current(repo, run_id, llm)
-        repo.request_edits(run_id, 3, make_editor(editor_workspace), accepting=False)
-        await generate_run(run_id, repo, llm)
-        decide_edits(repo, run_id, 3, [1])
-
-        chapter1 = repo.get_steps(run_id)[2]
-        assert chapter1.status == "review" and chapter1.pending is None
-        assert chapter1.versions[-1].output == "[run/model] Write CHAPTER 1."
-
-    async def test_editor_pass_asked_for_before_v17_uses_the_chapters_editor(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        llm = FakeLLM(edits=shout)
-        run_id = create_run(repo, editor_workspace, mode="interactive")
-        await generate_run(run_id, repo, llm)
-        for _ in range(2):
-            await accept_current(repo, run_id, llm)
-        editor = replace(make_editor(editor_workspace), model_id="old/ed")
-        repo.request_edits(run_id, 3, editor, accepting=False)
-        # as a version 16 database kept it: on the step, not the version
-        with sqlite3.connect(repo.path) as conn:
-            conn.execute("UPDATE step_versions SET editor_json = NULL WHERE run_id = ?", (run_id,))
-            conn.execute(
-                "UPDATE steps SET editor_json = ? WHERE run_id = ? AND step_index = 3",
-                (json.dumps(asdict(editor)), run_id),
-            )
-        await generate_run(run_id, repo, llm)
-        assert [model for model, _ in llm.editor_calls] == ["old/ed"]
-
-    async def test_failing_editor_in_review_is_retried_on_resuming(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        good = FakeLLM()
-        run_id = create_run(repo, editor_workspace, mode="interactive")
-        await generate_run(run_id, repo, good)
-        for _ in range(2):
-            await accept_current(repo, run_id, good)
-        repo.request_edits(run_id, 3, make_editor(editor_workspace), accepting=True)
-        bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
-        await generate_run(run_id, repo, bad)
-        run = repo.get_run(run_id)
-        assert run is not None and run.status == "failed"
-        chapter1 = repo.get_steps(run_id)[2]
-        assert chapter1.pending_edits is not None and chapter1.accepting
-
-        await generate_run(run_id, repo, FakeLLM(edits=shout))
-        chapter1 = repo.get_steps(run_id)[2]
-        pending = chapter1.pending_edits
-        assert pending is not None and pending.proposals is not None
 
     async def test_regenerated_step_is_written_again_on_its_new_model(
         self, repo: Repository, editor_workspace: Workspace
@@ -1424,3 +1321,31 @@ class TestLineage:
         repo.restore_version("run1", 3, 1, model_id="m", settings=steps[2].step.settings)
         steps = repo.get_steps("run1")
         assert changed_since_draft(steps, steps[2]) == ["Brainstorm"]
+
+
+def test_requested_settings_take_the_requests_and_a_new_models_own():
+    settings = StepSettings(
+        temperature=0.7,
+        min_p=0.05,
+        max_tokens=4000,
+        min_response_chars=5,
+        extras={"a": 1},
+        reasoning="high",
+    )
+    models = {"other/model": {"b": 2}}
+    same = requested_settings("m", settings, RequestSettings("m", "high"), models)
+    assert same == settings  # nothing new asked for
+    moved = requested_settings(
+        "m",
+        settings,
+        RequestSettings("other/model", None, 0, temperature=0.2, min_p=0.1),
+        models,
+    )
+    assert moved == replace(
+        settings,
+        extras={"b": 2},
+        reasoning=None,  # the model's own
+        max_tokens=None,  # 0: no limit
+        temperature=0.2,
+        min_p=0.1,
+    )
