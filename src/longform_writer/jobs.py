@@ -32,6 +32,8 @@ class JobManager:
         # runs whose job is revision work (which mustn't change the run's status), with the
         # cleanup to run if it's cancelled
         self._revisions: dict[str, Callable[[], None]] = {}
+        # set once a job's done callback (its follow-up, if any) has run
+        self._settled: dict[concurrent.futures.Future[None], threading.Event] = {}
         self._lock = threading.Lock()
         self._shutting_down = False
         self._thread = threading.Thread(
@@ -49,15 +51,20 @@ class JobManager:
         work: Callable[[ModelFactory], Awaitable[None]],
         *,
         on_cancel: Callable[[], None],
+        then: Callable[[], None] | None = None,
     ) -> bool:
         """
         Run revision work on a finished run (given the model factory), leaving its status alone.
 
         `on_cancel` runs if the job is cancelled, even before the work starts (the work may
-        also have cleaned up after itself by then, so it should be idempotent). Returns False
-        if the run already has a job, in which case nothing is started.
+        also have cleaned up after itself by then, so it should be idempotent). `then` runs
+        once the work is done (not if it's cancelled or crashes), with the job gone, so it may
+        start another (e.g. `submit`, to carry the run on). Returns False if the run already
+        has a job, in which case nothing is started.
         """
-        return self._start(run_id, lambda: work(self._model_factory), on_cancel=on_cancel)
+        return self._start(
+            run_id, lambda: work(self._model_factory), on_cancel=on_cancel, then=then
+        )
 
     def _start(
         self,
@@ -65,6 +72,7 @@ class JobManager:
         work: Callable[[], Awaitable[None]],
         *,
         on_cancel: Callable[[], None] | None = None,
+        then: Callable[[], None] | None = None,
     ) -> bool:
         """Start a job: a run's (which tracks it in the run's status), or revision work."""
         with self._lock:
@@ -72,13 +80,16 @@ class JobManager:
                 return False
             if on_cancel is None:
                 self._repo.set_status(run_id, "pending")
+                # e.g. started by a revision's follow-up, before that job is forgotten
+                self._revisions.pop(run_id, None)
             else:
                 self._revisions[run_id] = on_cancel
             future = asyncio.run_coroutine_threadsafe(
                 self._execute(run_id, work, on_cancel), self._loop
             )
             self._futures[run_id] = future
-        future.add_done_callback(lambda _: self._forget(run_id, future))
+            self._settled[future] = threading.Event()
+        future.add_done_callback(lambda _: self._finish(run_id, future, then))
         return True
 
     def cancel(self, run_id: str) -> bool:
@@ -105,12 +116,20 @@ class JobManager:
             return self._is_active(run_id)
 
     def wait(self, run_id: str, timeout: float | None = None) -> None:
-        """Block until the run's job finishes (for tests and scripts)."""
-        with self._lock:
-            future = self._futures.get(run_id)
-        if future is not None:
+        """
+        Block until the run's job finishes, and any its follow-up starts (tests and scripts).
+
+        `timeout` is for each job.
+        """
+        while True:
+            with self._lock:
+                future = self._futures.get(run_id)
+                settled = self._settled.get(future) if future is not None else None
+            if future is None or settled is None:
+                return
             with contextlib.suppress(concurrent.futures.CancelledError):
                 future.result(timeout)
+            settled.wait(timeout)
 
     def shutdown(self) -> None:
         """Stop all runs, leaving them `interrupted` (resumable) rather than `cancelled`."""
@@ -131,6 +150,32 @@ class JobManager:
     def _is_active(self, run_id: str) -> bool:
         future = self._futures.get(run_id)
         return future is not None and not future.done()
+
+    def _finish(
+        self,
+        run_id: str,
+        future: concurrent.futures.Future[None],
+        then: Callable[[], None] | None,
+    ) -> None:
+        """
+        Once a job's done: its follow-up, if it finished, then forget it.
+
+        The follow-up runs first, so a job it starts is the run's before this one is
+        forgotten (`wait` follows it); this one, being done, no longer counts as active.
+        """
+        try:
+            with self._lock:
+                follow = not self._shutting_down
+            if follow and then is not None and not future.cancelled() and not future.exception():
+                then()
+        except Exception:
+            logger.exception("Follow-up to the job for run %s failed", run_id)
+        finally:
+            self._forget(run_id, future)
+            with self._lock:
+                settled = self._settled.pop(future, None)
+            if settled is not None:
+                settled.set()
 
     def _forget(self, run_id: str, future: concurrent.futures.Future[None]) -> None:
         with self._lock:

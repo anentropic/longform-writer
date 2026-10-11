@@ -30,7 +30,7 @@ _LOCATION = re.compile(r'data-location="([^"]*)"')
 # what the chapter's versions say about how it was written, beyond its writer's draft
 _REWORKED = {
     "feedback": "revised on feedback",
-    "revision": "revised in the Revise tab",
+    "revision": "revised with suggested edits",
     "manual": "edited by hand",
 }
 

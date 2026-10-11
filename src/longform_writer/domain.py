@@ -19,10 +19,11 @@ type StepStatus = Literal["pending", "review", "done"]
 # revision: edits applied from the Revise chat; restore: the text from before a revision
 # round, put back; manual: text the user wrote in the Edit tab
 type VersionSource = Literal["writer", "editor", "feedback", "revision", "restore", "manual"]
+# chat: a Revise chat reply; editor: an editor pass over chapters (Accept's, in review, too)
 type RoundKind = Literal["chat", "editor"]
 # working: model calls running; ready: edits await a decision; done: decided (or none proposed)
 type RoundStatus = Literal["working", "ready", "done", "failed"]
-# redo: sent back to the Revise chat to be proposed again (with the author's comment)
+# redo: sent back to be proposed again by whoever proposed it (with the author's comment)
 type EditStatus = Literal["proposed", "applied", "rejected", "stale", "redo"]
 
 ACTIVE_STATUSES: frozenset[RunStatus] = frozenset({"pending", "running"})
@@ -49,6 +50,22 @@ class StepSettings:
     words_per_chapter: int | None = None
     # replaces the model's own reasoning setting (from `extras`), and stays on another model
     reasoning: ReasoningEffort | None = None
+
+
+@dataclass(frozen=True)
+class RequestSettings:
+    """
+    The model and settings chosen for one request: a feedback revision, Regenerate, a round.
+
+    `reasoning` is used as it is (None: the model's own); the others keep the default when
+    None, and a `max_tokens` of 0 is no limit.
+    """
+
+    model_id: str
+    reasoning: ReasoningEffort | None = None
+    max_tokens: int | None = None
+    temperature: float | None = None
+    min_p: float | None = None
 
 
 @dataclass(frozen=True)
@@ -87,7 +104,11 @@ class StepEdit:
 
 @dataclass(frozen=True)
 class ProposedEdit:
-    """An edit the editor proposed for a chapter in review, and what the user made of it."""
+    """
+    An edit the editor proposed for a chapter in review, and what the user made of it.
+
+    From before schema 22, when an editor pass in review was a version's: now it's a round's.
+    """
 
     edit: StepEdit
     # then applied, rejected, stale (no longer fitting), or redo (asked for again)
@@ -100,15 +121,16 @@ class StepVersion:
     """
     One output a step went through: the writer's, the editor's, or a revision on feedback.
 
-    The step's promoted output is its latest version's. An editor version asked for in
-    review has no output at first: the editor is working (`proposals` None), then its edits
-    await the user's decision (`proposals`), which gives it its text and `edits`.
+    The step's promoted output is its latest version's. A feedback version has no output
+    until its revision is written. Editor versions decided in review before schema 22 keep
+    what they proposed (`proposals`) and the editor asked for (`editor`); since, an editor
+    pass is a round (`RevisionRound`), its applied edits a version.
     """
 
     version: int
     source: VersionSource
     model_id: str
-    output: str | None  # None while a feedback revision, or an editor's in review, is pending
+    output: str | None  # None while a feedback revision is pending
     created_at: datetime
     feedback: str | None = None  # the user's message (feedback versions)
     prompt: str | None = None  # the rendered revise prompt sent for it (feedback versions)
@@ -116,9 +138,9 @@ class StepVersion:
     input_tokens: int | None = None
     output_tokens: int | None = None
     cache_read_tokens: int | None = None
-    # an editor version in review: the edits it proposed, numbered from 1 (else None)
+    # an editor version decided in review before schema 22: the edits it proposed, numbered
+    # from 1 (else None), and the editor asked for
     proposals: list[ProposedEdit] | None = None
-    # an editor version in review: the editor asked for (None: before the database kept it)
     editor: EditorSettings | None = None
     # a restore version brought back in review: the version it copies (see `lineage`)
     restored_from: int | None = None
@@ -143,12 +165,12 @@ class StepRecord:
     rewrite: bool = False
     # a chapter's own editor (from Step settings), else the story's
     editor: EditorSettings | None = None
-    # accepted, once the editor's edits are decided (Accept with an editor)
+    # in review: accepted once the editor's round on it is decided (Accept with an editor)
     accepting: bool = False
 
     @property
     def pending(self) -> StepVersion | None:
-        """Its latest version, while it has no text yet: a pending revision or editor pass."""
+        """Its latest version, while it has no text yet: a revision on feedback, pending."""
         if self.versions and self.versions[-1].output is None:
             return self.versions[-1]
         return None
@@ -158,12 +180,6 @@ class StepRecord:
         """The feedback version still waiting for its revision, if any."""
         pending = self.pending
         return pending if pending is not None and pending.source == "feedback" else None
-
-    @property
-    def pending_edits(self) -> StepVersion | None:
-        """The editor version asked for in review, while it's working or awaits a decision."""
-        pending = self.pending
-        return pending if pending is not None and pending.source == "editor" else None
 
     @property
     def latest_text(self) -> str | None:
@@ -183,7 +199,7 @@ def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
 
     A restore with `restored_from` (Restore in review) is replaced by the lineage of the
     version it copies, so its feedback and drafting carry on from there; other restores (by
-    Cancel, or the Revise tab) are versions of their own.
+    Cancel, or Restore to before this round) are versions of their own.
     """
     numbers = {v.version: i for i, v in enumerate(versions)}
     # by index: the lineage up to each version, as where it ends and, for each version in a
@@ -219,26 +235,38 @@ class RevisionEdit:
 
 @dataclass(frozen=True)
 class RevisionRound:
-    """One Revise chat reply, or one editor pass, over a finished story or one paused for review."""
+    """
+    One Revise chat reply, or one editor pass, proposing edits to a story's written steps.
+
+    A round may edit done steps and the step in review (its latest version), in a story
+    finished or paused. Its settings are its own: None keeps the default (each chapter
+    editor's, for an editor pass), a max_tokens of 0 is no limit.
+    """
 
     round: int
     kind: RoundKind
     model_id: str
     status: RoundStatus
     created_at: datetime
-    request: str | None = None  # the user's message (chat)
+    # the user's message (chat), or note for the editor; a redo round's request for its edits
+    request: str | None = None
     reply: str | None = None  # the model's message (chat)
     error: str | None = None
     usage: Usage = Usage()
     edits: list[RevisionEdit] = field(default_factory=list[RevisionEdit])
     applied_at: datetime | None = None  # when its edits were applied (None if none were)
     reopened_from: int | None = None  # the round whose unapplied edits this one offers again
-    # the steps a chat round may edit, by index; None: every chapter (rounds from before)
+    # the steps it may edit (an editor pass: the chapters it goes over), by index; None:
+    # every chapter (rounds from before)
     targets: list[int] | None = None
-    # its own reasoning effort and max_tokens; None: the default (0 max_tokens: no limit)
     reasoning: ReasoningEffort | None = None
     max_tokens: int | None = None
     provider: str | None = None  # the ones OpenRouter routed its requests to, joined
+    temperature: float | None = None
+    min_p: float | None = None
+    # the round whose edits sent back to redo this one asks for again (an editor pass's: each
+    # chapter's editor is asked for its own)
+    redo_of: int | None = None
 
 
 @dataclass(frozen=True)
