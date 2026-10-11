@@ -1446,3 +1446,20 @@ class TestRefusals:
             "(finish reason: end_turn)"
         ]
         assert brainstorm.output == "A long enough brainstorm."
+
+    async def test_a_reply_with_no_text_names_the_providers_own_finish_reason(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(
+                parts=[ThinkingPart("Hmm...")],
+                finish_reason="length",
+                provider_details={"finish_reason": "max_tokens"},
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        note = repo.get_steps(run_id)[0].notes[0]
+        assert note.startswith("attempt 1: no text: ")
+        assert note.endswith("(finish reason: max_tokens)")
