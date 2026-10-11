@@ -831,6 +831,7 @@ VIEW = [
     "chat",
     "review_actions",
     "accept",
+    "accept_next",
     "accept_finish",
     "cancel",
     "send",
@@ -933,6 +934,20 @@ KEEP = (None,) * 9  # with the editor's model, reasoning and max tokens
 
 
 class TestReview:
+    def test_accepting_the_last_step_says_the_story_is_finished(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace, mode="interactive")
+        steps = repo.get_steps("run1")
+        for record in steps[:-1]:
+            repo.promote_step("run1", record.step.index, output="Done.")
+        repo.add_version("run1", steps[-1].step.index, source="writer", model_id="m", output="X.")
+        repo.set_step_status("run1", steps[-1].step.index, "review")
+        repo.set_status("run1", "awaiting_review")
+        assert review_view(build_app(workspace, repo, jobs))["accept_next"] == (
+            "Next: the story's finished"
+        )
+
     def test_interactive_run_waits_with_the_review_panel(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -948,6 +963,7 @@ class TestReview:
         assert view["review_header"].startswith("### Reviewing *Brainstorm*")
         assert [m["role"] for m in view["chat"]] == ["assistant"]
         assert all(button.interactive for button in view["buttons"])
+        assert view["accept_next"] == "Next: *Plan*"  # under Accept & continue
         assert view["work_steps"]["choices"] == [("Brainstorm (in review)", 1)]
         assert view["focus"] == "run1:1"  # choosing the step in review
         status, attempts, *_tokens_and_seconds, versions, notes = view["steps"]["data"][0][3:]
@@ -1274,6 +1290,26 @@ class TestReview:
             "[run/model] Revise it: Darker.",
         )
 
+    def test_each_kind_of_request_has_a_switch_and_regenerate_greys_out_the_message(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        choose = handler(build_app(workspace, repo, jobs), "choose_action")
+        for kind, with_editor, from_text, action in [
+            (SUGGEST_EDITS, False, True, SUGGEST_EDITS),
+            (SUGGEST_EDITS, True, True, EDITOR),
+            (REWRITE, True, True, REWRITE),  # the other kind's switch doesn't count
+            (REWRITE, False, False, REGENERATE),
+        ]:
+            chosen, editor_box, text_box, message = choose(kind, with_editor, from_text)
+            assert chosen == action
+            # only the kind's own switch can be ticked
+            assert (editor_box.interactive, text_box.interactive) == (
+                kind == SUGGEST_EDITS,
+                kind == REWRITE,
+            )
+            assert message.interactive is (action != REGENERATE)
+        assert choose(REWRITE, False, False)[3].label == "Message (not used by Regenerate)"
+
     def test_regenerate_with_another_model(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
@@ -1283,8 +1319,12 @@ class TestReview:
         app = build_app(workspace, repo, jobs)
         feedback(app, repo, "Darker.")
         jobs.wait("run1", timeout=10)
-        with pytest.raises(gr.Error, match="Regenerate writes the step from its prompt alone"):
-            send(app, REGENERATE, [1], "Darker still.")
+        # its Message is greyed out: what's left in it isn't used, and is kept
+        assert send(app, REGENERATE, [1], "Darker still.") == "Darker still."
+        jobs.wait("run1", timeout=10)
+        brainstorm = repo.get_steps("run1")[0]
+        assert brainstorm.versions[-1].source == "writer"
+        assert all(v.feedback != "Darker still." for v in brainstorm.versions)
 
         model = next(iter(workspace.config.models))
         assert regenerate(app, repo, f" {model} ") == ""
@@ -1293,7 +1333,7 @@ class TestReview:
         brainstorm = repo.get_steps("run1")[0]
         assert (brainstorm.status, brainstorm.step.model_id) == ("review", model)
         assert brainstorm.step.settings.extras == workspace.config.models[model]
-        assert [(m["role"], m["content"]) for m in view["chat"]][3:] == [
+        assert [(m["role"], m["content"]) for m in view["chat"]][5:] == [
             ("user", f"*Write it again with {model}*"),
             ("assistant", f"[{model}] {brainstorm.step.prompt}"),
         ]
@@ -1305,7 +1345,7 @@ class TestReview:
         jobs.wait("run1", timeout=10)
         brainstorm = repo.get_steps("run1")[0]
         assert [v.model_id for v in brainstorm.versions][-1] == model
-        assert len(brainstorm.versions) == 4
+        assert len(brainstorm.versions) == 5  # with the Regenerate above
 
         handler(app, "accept_finish")("run1")
         jobs.wait("run1", timeout=10)
