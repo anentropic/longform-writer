@@ -8,18 +8,19 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import PreviousStory, StepEdit
+from longform_writer.domain import NewRun, PreviousStory, StepEdit
 from longform_writer.export import (
     file_stem,
     metadata,
     planning_markdown,
+    previous_story_line,
     revisions_markdown,
     story_markdown,
     story_title,
     summary_markdown,
     write_exports,
 )
-from longform_writer.pipeline import decide_edits, generate_run
+from longform_writer.pipeline import decide_edits, generate_run, plan_steps
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -126,7 +127,55 @@ def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Wo
         "chapters": 2,
         "planning": ["Characters"],
         "writer_sees_all": False,
+        "changes": [],
+        "chapters_saw_all": [],  # none written yet
     }
+
+
+def test_a_sequels_summary_says_which_chapters_saw_the_previous_story(
+    repo: Repository, workspace: Workspace
+):
+    previous = PreviousStory("The Last Witness", ("One.", "Two."), run_id="run0")
+    settings = workspace.config.run_defaults.model_copy(update={"n_chapters": 3})
+    repo.create_run(
+        NewRun(
+            id="sequel",
+            planner_model="run/model",
+            writer_model="run/model",
+            genre_name="Noir",
+            genre_guidance=workspace.genres["Noir"].steps,
+            story_prompt="What came next.",
+            settings=settings,
+            previous_story=previous,
+        ),
+        plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="What came next.",
+            planner_model="run/model",
+            writer_model="run/model",
+            settings=settings,
+            previous_story=previous,
+        ),
+    )
+    chapters = [r.step.index for r in repo.get_steps("sequel") if r.step.kind == "chapter"]
+    repo.add_version("sequel", chapters[0], source="writer", model_id="m", output="C1.")
+    repo.set_writer_sees_all("sequel", sees_all=True)
+    repo.set_writer_sees_all("sequel", sees_all=True)  # unchanged: not recorded again
+    repo.add_version("sequel", chapters[1], source="writer", model_id="m", output="C2.")
+    run = repo.get_run("sequel")
+    assert run is not None and run.previous_story is not None
+    assert [sees_all for _, sees_all in run.previous_story.changes] == [True]
+    steps = repo.get_steps("sequel")
+
+    # chapter 1 was written before the change; chapter 3, still to come, will see it in full
+    assert previous_story_line(run.previous_story, steps) == (
+        '*Sequel to "The Last Witness": its full text (2 chapters) went to the planning steps '
+        "and Chapters 2–3; the other chapters and Finalise saw only its last chapter.*"
+    )
+    meta = metadata(run, steps)["previous_story"]
+    assert (meta["writer_sees_all"], meta["chapters_saw_all"]) == (True, [2])
+    assert [change["writer_sees_all"] for change in meta["changes"]] == [True]
 
 
 def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):

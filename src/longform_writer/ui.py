@@ -1045,7 +1045,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if has_story
                 else "*No chapters written yet.*",
                 f"{run.id}:{_digest(planning_markdown(run, steps))}",
-                summary_markdown(run),
+                summary_markdown(run, steps),
                 {"headers": STEP_HEADERS, "data": [_step_row(r, steps) for r in steps]},
             ]
 
@@ -1254,7 +1254,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     ),
                 )
                 if sequel
-                else run.previous_story
+                # what it was changed to mid-story is the original's history, not the copy's
+                else run.previous_story and replace(run.previous_story, changes=())
             )
             return [
                 run.planner_model,
@@ -1625,10 +1626,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def set_sees_all(run_id: str | None, sees_all: bool) -> None:
             """Have a sequel's chapters written from now on see the previous story in full."""
-            run = paused_run(run_id, "Changing what the writer sees")
-            if run.previous_story is None:
-                raise gr.Error("This story isn't a sequel")
-            repo.set_writer_sees_all(run.id, sees_all=bool(sees_all))
+            with review_lock:  # not while feedback, Regenerate, Accept or Continue start a job
+                run = paused_run(run_id, "Changing what the writer sees")
+                if run.previous_story is None:
+                    raise gr.Error("This story isn't a sequel")
+                repo.set_writer_sees_all(run.id, sees_all=bool(sees_all))
             gr.Info(
                 "The chapters written from now on "
                 + ("re-read the previous story in full" if sees_all else "get its last chapter")
