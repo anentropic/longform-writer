@@ -141,7 +141,8 @@ Private Python application (not a published library). Docs live in README.md onl
   call handlers by function name via `handler(app, name)` and read renders by name (`VIEW` in
   tests/test_ui.py); keep all three in step when editing. Tabs: New story, Workspace (every
   run: `render`; its Write tab is the one place to review and rework steps: `send_work` with
-  an action, Suggest edits, Editor, Rewrite or Regenerate), Library (published runs,
+  an action, Suggest edits, Editor, Rewrite or Regenerate, chosen as a kind (`WORK_KINDS`)
+  and its switch: `_work_action`, held in the `work_action` State), Library (published runs,
   `runs.published_at`)
 - The Library tab's reader (`reader.py`) is one `gr.HTML`: `page_html` builds a page from its
   location (`library`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
