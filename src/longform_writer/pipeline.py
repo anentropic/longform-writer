@@ -96,6 +96,11 @@ def is_refusal_error(error: ModelHTTPError) -> bool:
     return any(word in text for word in _REFUSAL_WORDS) or "restricted content" in text
 
 
+def http_refusal_reason(error: ModelHTTPError) -> str:
+    """An OpenRouter error refusing the request, as its finish reason in a note."""
+    return f"HTTP {error.status_code}: {error.body or error.message}"
+
+
 def refusal_problem(model_id: str, reason: str | None, partial: str = "") -> str:
     """A failed attempt's note on a refusal, with the text written before it stopped, if any."""
     why = f" (finish reason: {reason})" if reason else ""
@@ -1025,11 +1030,13 @@ async def _attempts[T](
             except UnexpectedModelBehavior as e:
                 problem, limit = describe_model_failure(e, max_tokens)
                 hit_token_limit |= limit
+                if reason := last_native_reason(messages):
+                    problem += f" (finish reason: {reason})"
             except ModelHTTPError as e:
                 if not is_refusal_error(e):
                     raise
                 refused = True
-                problem = refusal_problem(model_id, f"HTTP {e.status_code}: {e.body or e.message}")
+                problem = refusal_problem(model_id, http_refusal_reason(e))
         # failed attempts cost tokens too (often all reasoning), so count every response
         usage = usage_of(messages)
         tried = providers_of(messages)

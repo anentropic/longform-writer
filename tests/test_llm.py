@@ -131,6 +131,23 @@ async def test_each_request_is_logged_as_sent_and_its_reply_when_done(
 
 
 @pytest.mark.anyio
+async def test_a_reply_logs_the_providers_own_finish_reason(caplog: pytest.LogCaptureFixture):
+    def stopped(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[TextPart("A reply.")],
+            finish_reason="stop",
+            provider_details={"finish_reason": "end_turn"},
+        )
+
+    model = LoggedModel(FunctionModel(stopped, model_name="test/model"))
+    with caplog.at_level(logging.INFO, logger="longform_writer.llm"):
+        await Agent(output_type=str).run("Hello.", model=model)
+
+    _request, done = log_lines(caplog)
+    assert done.endswith("finish stop (end_turn)")
+
+
+@pytest.mark.anyio
 async def test_an_agents_own_retries_are_logged_too(caplog: pytest.LogCaptureFixture):
     model = LoggedModel(FunctionModel(reply, model_name="test/model"))
     agent = Agent(output_type=str, retries=1)
