@@ -112,6 +112,9 @@ REWRITE = "Rewrite"
 EDITOR = "Editor"
 REGENERATE = "Regenerate"
 WORK_ACTIONS = [SUGGEST_EDITS, EDITOR, REWRITE, REGENERATE]
+# chosen as two kinds, each with a switch: edits (the editor's instructions, or the chat's), or
+# the step written again (from its current text on the message, or from its prompt alone)
+WORK_KINDS = [SUGGEST_EDITS, REWRITE]
 # reasoning dropdowns: the effort levels, after DEFAULT_CHOICE (each model's own, config.yaml's)
 REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
 REASONING_INFO = (
@@ -426,6 +429,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 feedback_options=None,
                                 group_consecutive_messages=False,
                             )
+                            # the step in review's way on, first; Next: what Accept writes
+                            with gr.Row(elem_classes="review-actions") as review_actions:
+                                with gr.Column(min_width=0, elem_classes="accept-col"):
+                                    accept_btn = gr.Button("Accept & continue", variant="primary")
+                                    accept_next = gr.Markdown(elem_classes="accept-next")
+                                accept_finish_btn = gr.Button("Accept & finish one-shot")
+                                cancel_review_btn = gr.Button("Cancel review")
                             # "run_id:round" while a round's edits await a decision; the
                             # cards below are rebuilt only when it changes, keeping ticks
                             proposal_key = gr.State(None)
@@ -433,45 +443,62 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # edits to ask for again, by number, with the author's comment
                             to_redo = gr.State({})
 
-                            @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
-                            def proposed_edits(key: str | None) -> None:
-                                if key:
-                                    _edit_cards(repo, key, ticked, to_redo)
+                            # the cards and their buttons: hidden by style.css while empty, so
+                            # they leave no gap
+                            with gr.Column(elem_classes="edit-cards"):
 
-                            with gr.Row():
-                                apply_btn = gr.Button(
-                                    "Apply ticked", variant="primary", visible=False
-                                )
-                                copy_btn = gr.Button("Apply ticked to a copy", visible=False)
-                                reject_btn = gr.Button("Reject all", visible=False)
+                                @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
+                                def proposed_edits(key: str | None) -> None:
+                                    if key:
+                                        _edit_cards(repo, key, ticked, to_redo)
+
+                                with gr.Row():
+                                    apply_btn = gr.Button(
+                                        "Apply ticked", variant="primary", visible=False
+                                    )
+                                    copy_btn = gr.Button("Apply ticked to a copy", visible=False)
+                                    reject_btn = gr.Button("Reject all", visible=False)
                             # "run_id:step" of the step in review ('-': none): the steps and
                             # the request's settings are chosen afresh when it changes
                             work_focus = gr.State(None)
                             # a request: what to do, to which steps, and with what
+                            # the request chosen (one of WORK_ACTIONS), from the kind and
+                            # its switch below
+                            work_action = gr.State(SUGGEST_EDITS)
+                            # what it works on, then the message, then what to do with it
                             with gr.Group():
-                                work_box = gr.Textbox(
-                                    lines=3,
-                                    max_lines=12,
-                                    label="Message",
-                                    placeholder="What should change? Suggest edits replies "
-                                    "with edits to apply or reject (or just answers); Rewrite "
-                                    "with the whole step again.",
+                                work_steps = gr.Dropdown(
+                                    [],
+                                    value=[],
+                                    multiselect=True,
+                                    label="Steps",
+                                    info="What it works on: the step in review, unless you "
+                                    "choose others",
+                                )
+                                work_box = _message_box(
+                                    SUGGEST_EDITS, lines=3, max_lines=12, elem_id="work-message"
                                 )
                                 with gr.Row(equal_height=True):
-                                    work_action = gr.Radio(
-                                        WORK_ACTIONS,
-                                        value=SUGGEST_EDITS,
-                                        label="Action",
+                                    work_kind = gr.Radio(
+                                        WORK_KINDS, value=SUGGEST_EDITS, label="Action", scale=1
+                                    )
+                                    # each kind's switch; the other kind's is greyed out
+                                    work_with_editor = gr.Checkbox(
+                                        value=False,
+                                        elem_classes="work-switch",
+                                        label="Suggest edits with the editor's instructions",
+                                        info="prompts/editor.md, on chapters only. Your "
+                                        "message becomes an optional note",
                                         scale=2,
                                     )
-                                    work_steps = gr.Dropdown(
-                                        [],
-                                        value=[],
-                                        multiselect=True,
-                                        label="Steps",
-                                        info="What it works on: the step in review, unless "
-                                        "you choose others",
-                                        scale=3,
+                                    work_from_text = gr.Checkbox(
+                                        value=True,
+                                        elem_classes="work-switch",
+                                        interactive=False,
+                                        label="Rewrite from the current text",
+                                        info="Off: Regenerate from the step's prompt alone, "
+                                        "without your message",
+                                        scale=2,
                                     )
                                 with gr.Row(equal_height=True):
                                     work_model = gr.Dropdown(
@@ -501,10 +528,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     )
                                     send_btn = gr.Button("Send", variant="primary", scale=1)
                                 work_note = gr.Markdown()
-                            with gr.Row(elem_classes="review-actions") as review_actions:
-                                accept_btn = gr.Button("Accept & continue", variant="primary")
-                                accept_finish_btn = gr.Button("Accept & finish one-shot")
-                                cancel_review_btn = gr.Button("Cancel review")
                             with gr.Group(), gr.Row(equal_height=True):
                                 restore_choice = gr.Dropdown(
                                     [],
@@ -955,6 +978,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _work_messages(review, rounds, steps),
                 gr.Row(visible=review is not None),
                 gr.Button(interactive=can_accept),
+                _next_after(steps, review),
                 gr.Button(interactive=can_accept),
                 gr.Button(interactive=free and review is not None),
                 gr.Button(interactive=free),
@@ -1004,6 +1028,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             work_chat,
             review_actions,
             accept_btn,
+            accept_next,
             accept_finish_btn,
             cancel_review_btn,
             send_btn,
@@ -1387,7 +1412,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             Suggest edits and Editor propose edits (a round), to decide on; Rewrite and
             Regenerate write one step again, putting it back in review if it's done.
             """
-            text = (message or "").strip()
+            # Regenerate's Message is greyed out: what's in it is kept for later, not used
+            text = "" if action == REGENERATE else (message or "").strip()
             boxes = (model_id, reasoning, max_tokens, temperature, min_p)
             with review_lock:
                 run = idle_run(run_id, "Reworking the story")
@@ -1407,7 +1433,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     write_again(run, records, text, request, rewrite=action == REWRITE)
                 else:
                     raise gr.Error(f"Choose what to do: {', '.join(WORK_ACTIONS)}")
-            return ""
+            return (message or "") if action == REGENERATE else ""
 
         def suggest_edits(
             run: RunRecord,
@@ -1476,11 +1502,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error(f"{what} writes one step at a time: choose one")
             if rewrite and not text:
                 raise gr.Error("Write what should change first")
-            if not rewrite and text:
-                raise gr.Error(
-                    "Regenerate writes the step from its prompt alone: clear the message, "
-                    "or Rewrite the step with it"
-                )
             record = into_review(run, records[0])
             step = record.step
             settings = requested_settings(step.model_id, step.settings, request, config.models)
@@ -1862,6 +1883,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 value=default_targets(run, steps, config.editor.context_steps),
             )
 
+        def choose_action(
+            kind: str | None, with_editor: bool, from_text: bool
+        ) -> tuple[str, Any, Any, Any]:
+            """
+            The request a kind and its switch choose, with the switches and Message to match.
+
+            The other kind's switch is greyed out, and the Message is for Regenerate.
+            """
+            action = _work_action(kind, with_editor=with_editor, from_text=from_text)
+            return (
+                action,
+                gr.Checkbox(interactive=kind == SUGGEST_EDITS),
+                gr.Checkbox(interactive=kind == REWRITE),
+                _message_box(action),
+            )
+
         def work_defaults(
             run_id: str | None, action: str | None, indexes: list[int] | None
         ) -> tuple[Any, ...]:
@@ -2179,8 +2216,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             inputs=[selected_run, work_action, work_steps],
             outputs=work_defaults_outputs,
         )
-        for chooser in (work_action, work_steps):
+        work_steps.input(
+            work_defaults,
+            inputs=[selected_run, work_action, work_steps],
+            outputs=work_defaults_outputs,
+        )
+        work_switches: list[Any] = [work_kind, work_with_editor, work_from_text]
+        for chooser in work_switches:
             chooser.input(
+                choose_action,
+                inputs=work_switches,
+                outputs=[work_action, work_with_editor, work_from_text, work_box],
+            ).then(
                 work_defaults,
                 inputs=[selected_run, work_action, work_steps],
                 outputs=work_defaults_outputs,
@@ -2460,10 +2507,48 @@ def _action_note(action: str) -> str:
         "conversation, and replies with the whole step. A done step goes back in review. "
         "Starts from the step's model and settings, which the ones chosen replace.",
         REGENERATE: "Writes the step again from its prompt, from the earlier steps as they "
-        "are now (leave the message empty). A done step goes back in review. Starts from the "
+        "are now: your message isn't used. A done step goes back in review. Starts from the "
         "step's model and settings, which the ones chosen replace.",
     }
     return f"*{notes[action]}*" if action in notes else ""
+
+
+def _next_after(steps: Sequence[StepRecord], review: StepRecord | None) -> str:
+    """Under Accept & continue: the step written next once the one in review is accepted."""
+    if review is None:
+        return ""
+    after = next(
+        (r for r in steps if r.step.index > review.step.index and r.status != "done"), None
+    )
+    return f"Next: *{after.step.label}*" if after else "Next: the story's finished"
+
+
+def _work_action(kind: str | None, *, with_editor: bool, from_text: bool) -> str:
+    """The request (one of WORK_ACTIONS) a kind (WORK_KINDS) and its switch choose."""
+    if kind == REWRITE:
+        return REWRITE if from_text else REGENERATE
+    return EDITOR if with_editor else SUGGEST_EDITS
+
+
+# the Message box as each request uses it: Regenerate's is greyed out
+_MESSAGE_PLACEHOLDERS = {
+    SUGGEST_EDITS: "Required: what to ask about or change. The chat replies with edits to "
+    "apply or reject (or just answers).",
+    EDITOR: "Optional: a note on what the editor should look for.",
+    REWRITE: "Required: what should change. The step comes back rewritten whole.",
+    REGENERATE: "Not used: Regenerate writes the step from its prompt alone.",
+}
+
+
+def _message_box(action: str, **kwargs: Any) -> Any:
+    """The Message box for a request (`kwargs`: the rest of a new one)."""
+    used = action != REGENERATE
+    return gr.Textbox(
+        label="Message" if used else "Message (not used by Regenerate)",
+        placeholder=_MESSAGE_PLACEHOLDERS.get(action, ""),
+        interactive=used,
+        **kwargs,
+    )
 
 
 def _work_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
