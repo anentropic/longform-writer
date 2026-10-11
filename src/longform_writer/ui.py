@@ -574,6 +574,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         info="0: no limit. Empty: each keeps its own",
                                     )
                                 settings_btn = gr.Button("Save settings")
+                                # a sequel's, for every chapter written from now on: saved at once
+                                settings_sees_all = gr.Checkbox(
+                                    value=False,
+                                    label="Writer sees the full previous story (sequel)",
+                                    info="For the whole story, saved when ticked: the chapters "
+                                    "written from now on (and the one in review's feedback and "
+                                    "Regenerate) re-read it in full. Off: they get the "
+                                    "background and its last chapter",
+                                    visible=False,
+                                )
                             with (
                                 gr.Accordion("Rework a step", open=False),
                                 gr.Row(equal_height=True),
@@ -1605,6 +1615,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error(f"{action} is available once nothing is running for this run")
             return run
 
+        def sees_all_setting(run_id: str | None) -> Any:
+            """The selected run's Writer sees the full previous story box: a sequel's only."""
+            run = repo.get_run(run_id) if run_id else None
+            previous = run.previous_story if run else None
+            return gr.Checkbox(
+                value=previous.writer_sees_all if previous else False, visible=previous is not None
+            )
+
+        def set_sees_all(run_id: str | None, sees_all: bool) -> None:
+            """Have a sequel's chapters written from now on see the previous story in full."""
+            run = paused_run(run_id, "Changing what the writer sees")
+            if run.previous_story is None:
+                raise gr.Error("This story isn't a sequel")
+            repo.set_writer_sees_all(run.id, sees_all=bool(sees_all))
+            gr.Info(
+                "The chapters written from now on "
+                + ("re-read the previous story in full" if sees_all else "get its last chapter")
+            )
+
         def save_settings(
             run_id: str | None,
             target: str | None,
@@ -2278,6 +2307,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         redo_finalise_btn.click(redo_finalise, inputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
+        selected_run.change(sees_all_setting, inputs=selected_run, outputs=settings_sees_all)
+        # .input: the run's own value, shown on selecting it, isn't a change to save
+        settings_sees_all.input(set_sees_all, inputs=[selected_run, settings_sees_all])
         selected_run.change(
             revise_models,
             inputs=selected_run,

@@ -1212,6 +1212,16 @@ class Repository:
                 (title, _ts(_now()), run_id),
             )
 
+    def set_writer_sees_all(self, run_id: str, *, sees_all: bool) -> None:
+        """Whether a sequel's chapters written from now on see its previous story in full."""
+        with self._connect() as conn:
+            conn.execute(
+                """UPDATE runs SET updated_at = ?, previous_story_json =
+                    json_set(previous_story_json, '$.writer_sees_all', json(?))
+                WHERE id = ? AND previous_story_json IS NOT NULL""",
+                (_ts(_now()), "true" if sees_all else "false", run_id),
+            )
+
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
         with self._connect() as conn:
             _save_finalise(conn, run_id, finalise)
