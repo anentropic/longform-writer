@@ -266,6 +266,17 @@ class PreviousStory:
     run_id: str | None = None  # the run it was taken from (None: unknown, from older sequels)
     # its outputs of `sequel.context_steps` (e.g. its character sketches), as (label, text)
     planning: tuple[tuple[str, str], ...] = ()
+    # when `writer_sees_all` was changed mid-story (Step settings), and to what, in order
+    changes: tuple[tuple[datetime, bool], ...] = ()
+
+    def sees_all_at(self, when: datetime) -> bool:
+        """`writer_sees_all` as it was at `when`: what a chapter written then saw."""
+        sees_all = not self.changes[0][1] if self.changes else self.writer_sees_all
+        for at, changed_to in self.changes:
+            if at > when:
+                break
+            sees_all = changed_to
+        return sees_all
 
 
 @dataclass(frozen=True)

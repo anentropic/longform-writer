@@ -494,7 +494,9 @@ def test_a_sequels_writer_sees_all_is_changed_in_step_settings(
     handler(app, "set_sees_all")("sequel", True)
     run = repo.get_run("sequel")
     assert run is not None and run.previous_story is not None
-    assert run.previous_story == replace(previous, writer_sees_all=True)
+    # the change is recorded, for what each chapter saw
+    assert replace(run.previous_story, changes=()) == replace(previous, writer_sees_all=True)
+    assert [sees_all for _, sees_all in run.previous_story.changes] == [True]
     chapter = next(r for r in repo.get_steps("sequel") if r.step.kind == "chapter")
     assert sees_full_previous_story(
         repo.get_steps("sequel"), chapter.step.index, run.previous_story
@@ -503,7 +505,12 @@ def test_a_sequels_writer_sees_all_is_changed_in_step_settings(
 
     handler(app, "set_sees_all")("sequel", False)
     run = repo.get_run("sequel")
-    assert run is not None and run.previous_story == previous
+    assert run is not None and run.previous_story is not None
+    assert replace(run.previous_story, changes=()) == previous
+    assert [sees_all for _, sees_all in run.previous_story.changes] == [True, False]
+    # Reuse starts a new story: the changes were this one's
+    form = unpack_form(handler(app, "select_in_table")(["sequel"], select(0, 0)))
+    assert form["previous_story"] == previous
 
 
 def test_sequel_carries_the_outputs_of_sequel_context_steps(tmp_path: Path, repo: Repository):
