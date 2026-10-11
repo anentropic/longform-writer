@@ -26,7 +26,7 @@ Your job is to make small, targeted edits that fix real problems. You are not re
 - Synonym cycling to avoid repeating a name or word ("the detective... the investigator... the sleuth").
 - AI vocabulary: tapestry, testament, delve, intricate, vibrant, palpable, unspoken, symphony, dance (figurative), echo (figurative), whisper (for non-speech).
 - Purple prose: stacked adjectives and metaphors that obscure rather than show.
-- Weird scents and tastes: chosen for the vibe of the words without regard for whether they make sense in context
+- Lists of weird scents or tastes: AI likes to decorate phrases with lists of scents which are often thematically appropriate but physically implausible, and overused - too many, too often. More effective if fewer, plausible, scents are used.
 - Monotonous rhythm: runs of sentences with the same length and shape. Vary it where it drags, but don't chop prose that's working.
 - Dialogue that explains the plot, states feelings outright, or sounds like everyone talks the same way.
 

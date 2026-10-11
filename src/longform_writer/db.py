@@ -445,7 +445,7 @@ class Repository:
                     run.settings.model_dump_json(),
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
-                    json.dumps(asdict(run.previous_story)) if run.previous_story else None,
+                    _previous_story_json(run.previous_story) if run.previous_story else None,
                     run.custom_title,
                 ),
             )
@@ -1212,6 +1212,27 @@ class Repository:
                 (title, _ts(_now()), run_id),
             )
 
+    def set_writer_sees_all(self, run_id: str, *, sees_all: bool) -> None:
+        """
+        Whether a sequel's chapters written from now on see its previous story in full.
+
+        A change is recorded (`PreviousStory.changes`), so what each chapter saw is known.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT previous_story_json FROM runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            data = cast("dict[str, Any] | None", json.loads(row[0]) if row and row[0] else None)
+            if data is None or data["writer_sees_all"] == sees_all:
+                return
+            data["writer_sees_all"] = sees_all
+            data["changes"] = [*data.get("changes", []), [now, sees_all]]
+            conn.execute(
+                "UPDATE runs SET previous_story_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(data), now, run_id),
+            )
+
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
         with self._connect() as conn:
             _save_finalise(conn, run_id, finalise)
@@ -1460,16 +1481,28 @@ def _editor_from_json(value: str | None) -> EditorSettings | None:
     )
 
 
+def _previous_story_json(previous: PreviousStory) -> str:
+    data = asdict(previous)
+    data["changes"] = [[_ts(at), sees_all] for at, sees_all in previous.changes]
+    return json.dumps(data)
+
+
 def _previous_story_from_json(value: str | None) -> PreviousStory | None:
     if value is None:
         return None
     data = cast("dict[str, Any]", json.loads(value))
+    changes: list[tuple[datetime, bool]] = []
+    for at, sees_all in data.get("changes", ()):
+        when = _parse_ts(at)
+        assert when is not None
+        changes.append((when, bool(sees_all)))
     return PreviousStory(
         title=data["title"],
         chapters=tuple(data["chapters"]),
         writer_sees_all=data["writer_sees_all"],
         run_id=data.get("run_id"),
         planning=tuple((label, text) for label, text in data.get("planning", ())),
+        changes=tuple(changes),
     )
 
 
