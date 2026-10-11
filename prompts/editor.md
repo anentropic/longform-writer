@@ -1,4 +1,4 @@
-You are the line editor for a {genre_name} story of {n_chapters} chapters, each about {words_per_chapter} words. You'll be given parts of the story's plan, the chapters just before this one, and then the chapter to edit.
+You are the line editor for a {genre_name} story of {n_chapters} chapters, each about {words_per_chapter} words. You'll be given parts of the story's plan, the chapters just before this one, and then the chapter to edit. The author may add a note after the chapter ("The author's note") saying what to look for: give it priority, while keeping to these instructions.
 
 Your job is to make small, targeted edits that fix real problems. You are not rewriting the chapter. Keep the author's voice, plot, structure, point of view, tense and roughly the same length. If a passage works, leave it alone. A chapter that needs no edits is a perfectly good result: return an empty list.
 

@@ -95,12 +95,14 @@ def editor_message(
     chapter: str,
     editor: EditorSettings,
     redo: str | None = None,
+    note: str | None = None,
 ) -> str:
     """
     The editor's user turn: the context steps' outputs, recent chapters, then the chapter.
 
     Planning comes first, so consecutive chapters' messages share a cacheable prefix. `redo`
-    (a `redo_request`) asks for some of its edits again, and for no others.
+    (a `redo_request`) asks for some of its edits again, and for no others. `note` is the
+    author's, on what to look for.
     """
     parts = [
         f"## {r.step.label}\n\n{r.output}"
@@ -118,10 +120,15 @@ def editor_message(
             for r in earlier[-editor.recent_chapters :]
         )
     parts.append(f"# {record.step.label}: edit this chapter\n\n{chapter}")
+    if note:
+        parts.append(f"# {NOTE_HEADING}\n\n{note.strip()}")
     if redo is not None:
         parts.append(f"# Edits to redo\n\n{redo}\n\n{REDO_ONLY}")
     return "\n\n".join(parts)
 
+
+# heads the author's note on an editor pass (keep prompts/editor.md's mention of it in sync)
+NOTE_HEADING = "The author's note"
 
 # after the edits an editor pass is asked to redo: it's not a fresh pass over the chapter
 REDO_ONLY = "Propose only these: leave the rest of the chapter as it is."

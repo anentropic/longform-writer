@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -139,6 +139,9 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     reasoning TEXT,
     max_tokens INTEGER,
     provider TEXT,
+    temperature REAL,
+    min_p REAL,
+    redo_of INTEGER,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -304,6 +307,48 @@ _MIGRATIONS = {
     21: [
         "ALTER TABLE step_versions ADD COLUMN provider TEXT",
         "ALTER TABLE revision_rounds ADD COLUMN provider TEXT",
+    ],
+    # a round's own temperature and min_p, and the round an editor pass redoes edits of; an
+    # editor pass asked for in review, not decided yet, becomes a round of its own (as every
+    # editor pass now is), its edits to decide on there. One the editor hadn't finished is
+    # failed, as the app stopping fails a round: Accept or Run editor asks again
+    22: [
+        "ALTER TABLE revision_rounds ADD COLUMN temperature REAL",
+        "ALTER TABLE revision_rounds ADD COLUMN min_p REAL",
+        "ALTER TABLE revision_rounds ADD COLUMN redo_of INTEGER",
+        # its usage stays the step's, where it was counted
+        """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status, error,
+            created_at, targets, reasoning, max_tokens, provider, temperature, min_p)
+        SELECT v.run_id,
+            (SELECT COALESCE(MAX(r.round), 0) + 1 FROM revision_rounds r
+                WHERE r.run_id = v.run_id),
+            'editor', v.model_id, v.feedback,
+            CASE WHEN v.proposals IS NULL THEN 'failed' ELSE 'ready' END,
+            CASE WHEN v.proposals IS NULL
+                THEN 'interrupted: the app was upgraded while it was running' END,
+            v.created_at, json_array(v.step_index),
+            json_extract(v.editor_json, '$.settings.reasoning'),
+            json_extract(v.editor_json, '$.settings.max_tokens'), v.provider,
+            json_extract(v.editor_json, '$.settings.temperature'),
+            json_extract(v.editor_json, '$.settings.min_p')
+        FROM step_versions v WHERE v.source = 'editor' AND v.output IS NULL""",
+        """INSERT INTO revision_edits (run_id, round, number, step_index, find, replace, reason)
+        SELECT v.run_id,
+            (SELECT MAX(r.round) FROM revision_rounds r WHERE r.run_id = v.run_id),
+            p.key + 1, v.step_index, json_extract(p.value, '$.find'),
+            json_extract(p.value, '$.replace'), json_extract(p.value, '$.reason')
+        FROM step_versions v, json_each(v.proposals) p
+        WHERE v.source = 'editor' AND v.output IS NULL AND v.proposals IS NOT NULL""",
+        # a ready round with nothing proposed has nothing to decide
+        """UPDATE revision_rounds SET status = 'done' WHERE status = 'ready'
+            AND NOT EXISTS (SELECT 1 FROM revision_edits e
+                WHERE e.run_id = revision_rounds.run_id AND e.round = revision_rounds.round)""",
+        """UPDATE steps SET accepting = 0 WHERE accepting = 1 AND NOT EXISTS (
+            SELECT 1 FROM step_versions v
+            WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+                AND v.source = 'editor' AND v.output IS NULL AND v.proposals IS NOT NULL
+                AND json_array_length(v.proposals) > 0)""",
+        "DELETE FROM step_versions WHERE source = 'editor' AND output IS NULL",
     ],
 }
 
@@ -678,11 +723,25 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def add_feedback(
-        self, run_id: str, step_index: int, *, model_id: str, feedback: str, prompt: str
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        model_id: str,
+        feedback: str,
+        prompt: str,
+        settings: StepSettings | None = None,
     ) -> None:
-        """Queue a revision: a feedback version with no output until the model replies."""
+        """
+        Queue a revision: a feedback version with no output until the model replies.
+
+        With `settings`, the step's model and settings become `model_id` and them first, for
+        this revision and what follows (as Regenerate's do).
+        """
         now = _ts(_now())
         with self._connect() as conn:
+            if settings is not None:
+                _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
                 """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
                     feedback, prompt, created_at)
@@ -712,103 +771,6 @@ class Repository:
                 (output, *usage, now, provider, run_id, step_index, version),
             )
             _add_usage(conn, run_id, step_index, usage)
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-
-    def request_edits(
-        self,
-        run_id: str,
-        step_index: int,
-        editor: EditorSettings,
-        *,
-        accepting: bool,
-        redo: str | None = None,
-    ) -> None:
-        """
-        Ask for an editor pass on a step in review: an editor version with no text yet.
-
-        `editor` is the pass's own (the chapter's stays as it was); `accepting` has it
-        accepted once the edits are decided. `redo`, a request for some of an earlier pass's
-        edits again, is kept as the version's `feedback`.
-        """
-        now = _ts(_now())
-        with self._connect() as conn:
-            conn.execute(
-                """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    created_at, editor_json, feedback)
-                VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?, ?)""",
-                (
-                    run_id,
-                    step_index,
-                    run_id,
-                    step_index,
-                    editor.model_id,
-                    now,
-                    json.dumps(asdict(editor)),
-                    redo,
-                ),
-            )
-            conn.execute(
-                "UPDATE steps SET accepting = ? WHERE run_id = ? AND step_index = ?",
-                (int(accepting), run_id, step_index),
-            )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-
-    def propose_edits(
-        self,
-        run_id: str,
-        step_index: int,
-        version: int,
-        edits: Sequence[StepEdit],
-        *,
-        usage: Usage = _NO_USAGE,
-        provider: str | None = None,
-    ) -> None:
-        """Save the edits a pending editor version proposed, for the user to decide on."""
-        now = _ts(_now())
-        with self._connect() as conn:
-            conn.execute(
-                """UPDATE step_versions SET proposals = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?, provider = ?
-                WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (
-                    _proposals_json([ProposedEdit(edit) for edit in edits]),
-                    *usage,
-                    provider,
-                    run_id,
-                    step_index,
-                    version,
-                ),
-            )
-            _add_usage(conn, run_id, step_index, usage)
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-
-    def decide_edits(
-        self,
-        run_id: str,
-        step_index: int,
-        version: int,
-        *,
-        output: str,
-        proposals: Sequence[ProposedEdit],
-    ) -> None:
-        """Give a pending editor version its text: the applied `proposals` (by status)."""
-        now = _ts(_now())
-        applied = [p.edit for p in proposals if p.status == "applied"]
-        with self._connect() as conn:
-            conn.execute(
-                """UPDATE step_versions SET output = ?, edits = ?, proposals = ?, text_at = ?
-                WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (
-                    output,
-                    json.dumps([asdict(edit) for edit in applied]),
-                    _proposals_json(proposals),
-                    now,
-                    run_id,
-                    step_index,
-                    version,
-                ),
-            )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def review_step(self, run_id: str, step_index: int, *, rewrite: bool = False) -> None:
@@ -945,6 +907,14 @@ class Repository:
                 )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
+    def set_accepting(self, run_id: str, step_index: int, *, accepting: bool) -> None:
+        """Have a step in review accepted once the editor's round on it is decided, or not."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE steps SET accepting = ? WHERE run_id = ? AND step_index = ?",
+                (int(accepting), run_id, step_index),
+            )
+
     def set_step_status(self, run_id: str, step_index: int, status: StepStatus) -> None:
         now = _ts(_now())
         with self._connect() as conn:
@@ -1017,13 +987,16 @@ class Repository:
         targets: Sequence[int] | None = None,
         reasoning: ReasoningEffort | None = None,
         max_tokens: int | None = None,
+        temperature: float | None = None,
+        min_p: float | None = None,
+        redo_of: int | None = None,
     ) -> int:
         """
         Open a `working` revision round; returns its number.
 
-        `targets`: the steps a chat round may edit, by index (None: every chapter).
-        `reasoning`, `max_tokens`: the round's own (None: the default; a max_tokens of 0: no
-        limit).
+        `targets`: the steps it may edit, by index (None: every chapter). `reasoning`,
+        `max_tokens`, `temperature`, `min_p`: the round's own (None: the default; a max_tokens
+        of 0: no limit). `redo_of`: the round whose edits sent back it asks for again.
         """
         now = _ts(_now())
         with self._connect() as conn:
@@ -1033,8 +1006,9 @@ class Repository:
             ).fetchone()
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
-                    created_at, reopened_from, targets, reasoning, max_tokens)
-                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?)""",
+                    created_at, reopened_from, targets, reasoning, max_tokens, temperature, min_p,
+                    redo_of)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     number,
@@ -1046,6 +1020,9 @@ class Repository:
                     None if targets is None else json.dumps(list(targets)),
                     reasoning,
                     max_tokens,
+                    temperature,
+                    min_p,
+                    redo_of,
                 ),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1083,6 +1060,7 @@ class Repository:
         error: str | None = None,
         provider: str | None = None,
     ) -> None:
+        """Record a round's outcome; a failed one isn't accepted on (see `_unaccept`)."""
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
@@ -1091,6 +1069,8 @@ class Repository:
                 WHERE run_id = ? AND round = ?""",
                 (status, reply, error, *usage, provider, run_id, round_number),
             )
+            if status == "failed":
+                _unaccept(conn, run_id)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def get_rounds(self, run_id: str) -> list[RevisionRound]:
@@ -1129,8 +1109,9 @@ class Repository:
         Record the decision on a round's edits and apply the accepted ones, all at once.
 
         `statuses` maps edit numbers to their outcome; `updates` gives each changed step as
-        (step index, new text, edits applied), saved as a version that becomes its output.
-        `comments` are the author's, on edits sent back to be redone, by number.
+        (step index, new text, edits applied), saved as a version that becomes a done step's
+        output (a step in review's is its latest, for Accept). `comments` are the author's,
+        on edits sent back to be redone, by number.
         """
         now = _ts(_now())
         notes = comments or {}
@@ -1145,16 +1126,15 @@ class Repository:
                 _insert_version(
                     conn, run_id, step_index, source, model_id, output, edits, _NO_USAGE, now
                 )
-                conn.execute(
-                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
-                    (output, run_id, step_index),
-                )
+                _set_done_output(conn, run_id, step_index, output)
             # applied_at stays unset if nothing was applied (all rejected or stale), as
-            # migration 7 leaves such rounds: there's nothing to restore from before them
+            # migration 7 leaves such rounds: there's nothing to restore from before them (an
+            # editor pass's unchanged version of the step in review doesn't count)
+            applied = any(status == "applied" for status in statuses.values())
             conn.execute(
                 """UPDATE revision_rounds SET status = 'done', applied_at = ?
                 WHERE run_id = ? AND round = ?""",
-                (now if updates else None, run_id, round_number),
+                (now if applied else None, run_id, round_number),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1177,10 +1157,7 @@ class Repository:
                     _NO_USAGE,
                     now,
                 )
-                conn.execute(
-                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
-                    (output, run_id, step_index),
-                )
+                _set_done_output(conn, run_id, step_index, output)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def fail_round_if_working(self, run_id: str, round_number: int, *, error: str) -> None:
@@ -1192,16 +1169,25 @@ class Repository:
                 (error, run_id, round_number),
             )
             if cursor.rowcount:
+                _unaccept(conn, run_id)
                 conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def fail_working_rounds(self) -> int:
         """Mark revision rounds left working by a previous process as failed; call at startup."""
         with self._connect() as conn:
+            runs = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT run_id FROM revision_rounds WHERE status = 'working'"
+                )
+            ]
             cursor = conn.execute(
                 """UPDATE revision_rounds SET status = 'failed',
                     error = 'interrupted: the app stopped while it was running'
                 WHERE status = 'working'"""
             )
+            for run_id in runs:
+                _unaccept(conn, run_id)
             return cursor.rowcount
 
     def set_custom_title(self, run_id: str, title: str | None) -> None:
@@ -1309,6 +1295,19 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
     )
 
 
+def _set_done_output(conn: sqlite3.Connection, run_id: str, step_index: int, output: str) -> None:
+    """Make `output` a done step's: a step in review's waits for Accept, as its latest."""
+    conn.execute(
+        "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ? AND status = 'done'",
+        (output, run_id, step_index),
+    )
+
+
+def _unaccept(conn: sqlite3.Connection, run_id: str) -> None:
+    """A run's step in review isn't to be accepted after all: its editor's round failed."""
+    conn.execute("UPDATE steps SET accepting = 0 WHERE run_id = ? AND status = 'review'", (run_id,))
+
+
 def _set_step_model(
     conn: sqlite3.Connection, run_id: str, step_index: int, model_id: str, settings: StepSettings
 ) -> None:
@@ -1319,7 +1318,7 @@ def _set_step_model(
         (model_id, json.dumps(asdict(settings)), run_id, step_index),
     )
     # a revision is written on its feedback version's model (with the step's settings): one
-    # that failed is retried on the new one. A pending editor pass keeps the chapter's editor
+    # that failed is retried on the new one
     conn.execute(
         """UPDATE step_versions SET model_id = ?
         WHERE run_id = ? AND step_index = ? AND output IS NULL AND source = 'feedback'
@@ -1465,6 +1464,9 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         reasoning=cast("ReasoningEffort | None", row["reasoning"]),
         max_tokens=row["max_tokens"],
         provider=row["provider"],
+        temperature=row["temperature"],
+        min_p=row["min_p"],
+        redo_of=row["redo_of"],
     )
 
 
@@ -1526,15 +1528,6 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         editor=_editor_from_json(row["editor_json"]),
         restored_from=row["restored_from"],
         provider=row["provider"],
-    )
-
-
-def _proposals_json(proposals: Sequence[ProposedEdit]) -> str:
-    return json.dumps(
-        [
-            {**asdict(p.edit), "status": p.status, **({"comment": p.comment} if p.comment else {})}
-            for p in proposals
-        ]
     )
 
 
