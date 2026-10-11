@@ -86,7 +86,8 @@ Private Python application (not a published library). Docs live in README.md onl
   `{background_context}` as `prompts.previous_story_block`. `build_history` swaps it for
   `previous_story_note` (a note and its last chapter) in the prompts it replays, as
   `step_prompt` does in a step's own prompt, except for steps before the chapters, and the
-  chapters with `writer_sees_all` (`sees_full_previous_story`); keep the block deterministic
+  chapters with `writer_sees_all` (`sees_full_previous_story`; changeable mid-story,
+  `repo.set_writer_sees_all`, for the chapters written after); keep the block deterministic
   so the swap finds it, and unchanged for a `PreviousStory` with no `planning` (the outputs of
   `sequel.context_steps`, e.g. the character sketches, put before its chapters).
   `prompts/title.md` has the author's notes give the characters' arcs, not their sketches
