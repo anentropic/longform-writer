@@ -1407,10 +1407,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             min_p: float | None = None,
         ) -> str:
             """
-            Send a request on the steps chosen, with its model and settings; clears the message.
+            Send a request on the steps chosen, with its model and settings.
 
             Suggest edits and Editor propose edits (a round), to decide on; Rewrite and
-            Regenerate write one step again, putting it back in review if it's done.
+            Regenerate write one step again, putting it back in review if it's done. Returns
+            the Message: cleared, but for Regenerate, which doesn't use it, kept as it was.
             """
             # Regenerate's Message is greyed out: what's in it is kept for later, not used
             text = "" if action == REGENERATE else (message or "").strip()
