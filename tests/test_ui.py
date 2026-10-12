@@ -125,6 +125,16 @@ def test_render_skips_when_nothing_changed(
     assert all(update == gr.update() for update in second)
 
 
+def test_refreshes_take_no_dropdowns(repo: Repository, workspace: Workspace, jobs: JobManager):
+    # a server restart leaves an open tab's dropdown choices empty server-side, so a dropdown
+    # input would fail every refresh, and with it the refresh that puts the choices back
+    app = build_app(workspace, repo, jobs)
+    refreshes = [f for f in app.fns.values() if f.name in ("render", "force_render")]
+    assert refreshes
+    for block_fn in refreshes:
+        assert not any(isinstance(block, gr.Dropdown) for block in block_fn.inputs)
+
+
 def test_delete_removes_exports_and_forced_render_clears_workspace(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
