@@ -93,6 +93,10 @@ models:
     efforts: [minimal, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
     forced_tool_choice: false             # Meta takes only tool_choice auto
+  meta/muse-wonder:                       # Meta's frontier model, 3-5x muse-spark's price
+    efforts: [minimal, low, medium, high, xhigh, max]
+    openrouter_reasoning: {effort: low}   # mandatory, default medium
+    forced_tool_choice: false             # Meta takes only tool_choice auto
   moonshotai/kimi-k3:
     # Moonshot's own API always reasons and other providers may switch it off, so turning
     # it off depends on the provider; low is honoured everywhere (default max)
