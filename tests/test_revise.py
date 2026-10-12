@@ -540,6 +540,26 @@ class TestEditorPass:
         assert [e.step_index for e in current.edits] == [3, 5]
         assert current.error is not None and current.error.startswith("Chapter 2: ")
 
+    async def test_a_refused_chapter_keeps_the_others_edits(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+
+        def edits(message: str) -> Edits:
+            if "# Chapter 2: edit this" in message:
+                raise ModelHTTPError(400, "ed/model", body="Request flagged by moderation")
+            return shout(message)
+
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=edits))
+        (current,) = repo.get_rounds(run_id)
+        assert current.status == "ready"
+        assert [e.step_index for e in current.edits] == [3, 5]
+        assert current.error == (
+            "Chapter 2: refused by ed/model's safety filter "
+            "(finish reason: HTTP 400: Request flagged by moderation)"
+        )
+
 
 async def test_edits_that_no_longer_match_are_stale(repo: Repository, workspace: Workspace):
     run_id = await finished(repo, workspace)
@@ -1099,3 +1119,36 @@ class TestRoundsOnTheStepInReview:
             f"# Chapter 1: edit this chapter\n\n{CHAPTER_1}\n\n"
             "# The author's note\n\nWatch the dialogue."
         )
+
+
+async def test_a_round_refused_by_an_error_says_so(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(403, "rev/model", body="Request flagged by moderation")
+
+    number = repo.start_round(run_id, "chat", "rev/model", request="Darker.")
+    await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(refuse))
+    (current,) = repo.get_rounds(run_id)
+    assert current.error == (
+        "refused by rev/model's safety filter (finish reason: HTTP 403: Request flagged by "
+        "moderation): ask in other words, or on another model"
+    )
+
+
+async def test_a_refused_round_says_so(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[], finish_reason="content_filter", provider_details={"finish_reason": "refusal"}
+        )
+
+    number = repo.start_round(run_id, "chat", "rev/model", request="Darker.")
+    await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(refuse))
+    (current,) = repo.get_rounds(run_id)
+    assert (current.status, current.error) == (
+        "failed",
+        "refused by rev/model's safety filter (finish reason: refusal): ask in other words, "
+        "or on another model",
+    )

@@ -91,6 +91,8 @@ Each failed attempt's reason and token usage are recorded and shown in the Works
 
 Transient HTTP errors are retried with exponential backoff. 400, 401, 402, 403 and 404 errors fail immediately.
 
+A refusal isn't retried: when the provider's safety filter declines a step (OpenRouter's `content_filter` finish, which Anthropic models such as Claude Fable report as `refusal`), or OpenRouter's error says the request was refused or flagged, the step fails at once, since asking the same thing again is likely to be refused again. Its note in the steps table says it was refused, with the provider's own finish reason and the start of any text written before it stopped. That text is never taken as the step's, however long it is. Rework what leads up to the step (the plan, or **Rewrite** with guidance), or write it on another model (**Step settings**, or **Regenerate** with another model), then **Continue**. A failed attempt's note names the provider's own finish reason (e.g. `end_turn`) whenever it gives one, and so does each reply's line in the log. A Suggest edits round that's refused fails with the same note; an Editor request skips a chapter whose editor is refused, keeping the others' edits.
+
 Every output a step goes through is kept as a version: the writer's, the editor's, and each revision you ask for. The latest one is the step's output, which later steps replay and the downloads use. The **Revisions** tab shows every step with more than one version, and `metadata.json` in the bundle has them all.
 
 ### Interactive mode

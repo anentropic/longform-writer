@@ -38,6 +38,11 @@ Private Python application (not a published library). Docs live in README.md onl
   that served it (`llm.provider_of`) is saved on its version (`step_versions.provider`) or
   round (`revision_rounds.provider`, those of its requests, joined)
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
+- Refusals aren't retried: `pipeline._attempts` raises `RefusedError` (a `StepFailedError`) on a
+  `content_filter` finish (pydantic-ai's `ContentFilterError` when there's no text; a cut-off
+  reply is never accepted), or an OpenRouter error that says so (`is_refusal_error`, also fatal
+  in `call_with_http_retries`). Notes give the provider's own finish reason
+  (`native_finish_reason`, OpenRouter's `native_finish_reason` in `provider_details`)
 - The `type: title` (Finalise) step's reply is parsed by `pipeline.parse_finalise` (and written
   by `format_finalise`, for the Edit tab's fields); keep both in sync with `prompts/title.md`
 - A story's title (`export.story_title`) is the user's own (`runs.custom_title`, set any time:
