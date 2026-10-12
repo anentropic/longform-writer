@@ -475,6 +475,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     info="What it works on: the step in review, unless you "
                                     "choose others",
                                 )
+                                # its value, for refreshes: a server restart leaves an open
+                                # tab's choices empty server-side, failing every event that
+                                # takes the dropdown until a refresh puts them back
+                                work_chosen = gr.State([])
                                 work_box = _message_box(
                                     SUGGEST_EDITS, lines=3, max_lines=12, elem_id="work-message"
                                 )
@@ -1112,7 +1116,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         ) -> list[Any]:
             return render(run_id, None, current_key, focus, chosen)
 
-        render_inputs: list[Any] = [selected_run, proposal_key, work_focus, work_steps]
+        render_inputs: list[Any] = [selected_run, proposal_key, work_focus, work_chosen]
 
         new_story_inputs: list[Any] = [
             planner_model,
@@ -1238,7 +1242,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         refresh.click(force_render, inputs=render_inputs, outputs=view_outputs)
         timer.tick(
             render,
-            inputs=[selected_run, fingerprint, proposal_key, work_focus, work_steps],
+            inputs=[selected_run, fingerprint, proposal_key, work_focus, work_chosen],
             outputs=view_outputs,
         )
         app.load(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -2217,6 +2221,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             inputs=[selected_run, work_action, work_steps],
             outputs=work_defaults_outputs,
         )
+
+        def keep_chosen(chosen: list[int] | None) -> list[int] | None:
+            return chosen
+
+        work_steps.change(keep_chosen, inputs=work_steps, outputs=work_chosen)
         work_steps.input(
             work_defaults,
             inputs=[selected_run, work_action, work_steps],
