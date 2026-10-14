@@ -438,6 +438,16 @@ def test_generate_with_a_lore_folder(repo: Repository, jobs: JobManager, tmp_pat
         start(missing)
 
 
+def test_the_lore_note_isnt_redone_on_each_keystroke(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    # a partial path like `/` would have the whole disk searched
+    app = build_app(workspace, repo, jobs)
+    events = {event for f in app.fns.values() if f.name == "show_lore" for _, event in f.targets}
+    assert "change" not in events
+    assert {"blur", "submit"} <= events
+
+
 def test_a_lore_folder_needs_a_lore_step(
     repo: Repository, workspace: Workspace, jobs: JobManager, tmp_path: Path
 ):
