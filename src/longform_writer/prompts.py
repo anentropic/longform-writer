@@ -1,5 +1,6 @@
 """Prompt templates: one `<name>.md` file per prompt, filled with `str.format` placeholders."""
 
+import html
 import re
 from string import Formatter
 from typing import TYPE_CHECKING
@@ -121,7 +122,8 @@ def previous_story_note(previous: PreviousStory) -> str:
 def lore_block(lore: Lore) -> str:
     """A setting's lore in full, as the steps before the chapters see it."""
     files = (
-        f'<lore_file path="{path}">\n{text.strip()}\n</lore_file>' for path, text in lore.files
+        f'<lore_file path="{html.escape(path)}">\n{text.strip()}\n</lore_file>'
+        for path, text in lore.files
     )
     text = "\n\n".join(
         [

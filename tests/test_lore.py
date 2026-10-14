@@ -175,6 +175,11 @@ class TestLoadLore:
             load_lore(tmp_path)
 
 
+def test_a_lore_file_s_path_cant_break_its_wrapper():
+    lore = Lore(path="/lore", files=(('a "b" <c>.md', "Text."),))
+    assert '<lore_file path="a &quot;b&quot; &lt;c&gt;.md">' in lore_block(lore)
+
+
 class TestGlossary:
     def test_entries_have_their_aliases_and_text(self):
         archon, reader, *_ = parse_glossary(GLOSSARY)
