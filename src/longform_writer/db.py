@@ -1556,6 +1556,7 @@ def _lore_from_json(value: str | None) -> Lore | None:
             GlossaryTerm(term["name"], tuple(term["aliases"]), term["definition"])
             for term in data["glossary"]
         ),
+        name=data.get("name", ""),
     )
 
 

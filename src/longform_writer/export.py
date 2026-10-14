@@ -105,8 +105,9 @@ def lore_line(lore: Lore, *, editor: bool) -> str:
         if editor and lore.glossary
         else ""
     )
+    name = f"{lore.name}, " if lore.name else ""
     return (
-        f"*Lore: {len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
+        f"*Lore: {name}{len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
         f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
         f"Lore brief written from it instead.{glossary}*"
     )
@@ -308,6 +309,7 @@ def metadata(
         if run.previous_story
         else None,
         "lore": {
+            "name": run.lore.name,
             "path": run.lore.path,
             "files": [path for path, _ in run.lore.files],
             "glossary_terms": len(run.lore.glossary),

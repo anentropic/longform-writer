@@ -330,15 +330,34 @@ class TestLore:
         with pytest.raises(ConfigError, match="at most one `type: lore` step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
 
-    def test_the_default_folder_is_relative_to_the_config(self, tmp_path: Path):
-        config = MINIMAL_CONFIG + "lore:\n  path: ../world\n  glossary: glossary.md\n"
-        lore = load_workspace(write_workspace(tmp_path, config=config)).config.lore
-        assert (lore.path, lore.glossary) == (tmp_path.parent / "world", "glossary.md")
+    def test_lore_folders_are_relative_to_the_config(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + (
+            "lore:\n"
+            "  - name: World\n    path: ../world\n    glossary: glossary.md\n"
+            "  - name: Home\n    path: ~/world\n"
+        )
+        world, home = load_workspace(write_workspace(tmp_path, config=config)).config.lore
+        assert (world.name, world.path, world.glossary) == (
+            "World",
+            tmp_path.parent / "world",
+            "glossary.md",
+        )
+        assert (home.path, home.glossary) == (Path.home() / "world", None)
 
-    def test_the_default_folder_can_be_in_the_home_folder(self, tmp_path: Path):
-        config = MINIMAL_CONFIG + "lore:\n  path: ~/world\n"
-        lore = load_workspace(write_workspace(tmp_path, config=config)).config.lore
-        assert lore.path == Path.home() / "world"
+    def test_there_is_no_lore_by_default(self, tmp_path: Path):
+        config = load_workspace(write_workspace(tmp_path)).config
+        assert (config.lore, config.find_lore("World")) == ([], None)
+
+    @pytest.mark.parametrize(
+        ("names", "error"),
+        [(["World", "World"], "must be unique"), (["None"], "choice of no lore")],
+    )
+    def test_lore_names_must_be_unique_and_not_none(
+        self, tmp_path: Path, names: list[str], error: str
+    ):
+        entries = "".join(f"  - name: {name}\n    path: lore\n" for name in names)
+        with pytest.raises(ConfigError, match=error):
+            load_workspace(write_workspace(tmp_path, config=MINIMAL_CONFIG + "lore:\n" + entries))
 
 
 @pytest.mark.parametrize(
