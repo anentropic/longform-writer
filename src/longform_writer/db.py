@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -72,8 +72,7 @@ CREATE TABLE IF NOT EXISTS runs (
     copied_from TEXT,
     published_at TEXT,
     written_at TEXT,
-    custom_title TEXT,
-    lore_json TEXT
+    custom_title TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -159,6 +158,10 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     comment TEXT,
     PRIMARY KEY (run_id, round, number),
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS run_lore (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    lore_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
@@ -353,8 +356,14 @@ _MIGRATIONS = {
                 AND json_array_length(v.proposals) > 0)""",
         "DELETE FROM step_versions WHERE source = 'editor' AND output IS NULL",
     ],
-    # a setting's lore, snapshotted from its folder
-    23: ["ALTER TABLE runs ADD COLUMN lore_json TEXT"],
+    # a setting's lore, snapshotted from its folder: a table of its own, so listing runs
+    # doesn't read it
+    23: [
+        """CREATE TABLE IF NOT EXISTS run_lore (
+            run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+            lore_json TEXT NOT NULL
+        )"""
+    ],
 }
 
 _RUN_SELECT = """
@@ -373,6 +382,7 @@ _RUN_TABLES = (
     ("step_versions", "run_id"),
     ("revision_rounds", "run_id"),
     ("revision_edits", "run_id"),
+    ("run_lore", "run_id"),
 )
 
 _NO_USAGE = Usage()
@@ -480,8 +490,8 @@ class Repository:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
                     genre_name, genre_json, story_prompt, background, settings_json, mode,
-                    editor_json, previous_story_json, lore_json, custom_title, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    editor_json, previous_story_json, custom_title, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -496,10 +506,14 @@ class Repository:
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
                     _previous_story_json(run.previous_story) if run.previous_story else None,
-                    json.dumps(asdict(run.lore)) if run.lore else None,
                     run.custom_title,
                 ),
             )
+            if run.lore is not None:
+                conn.execute(
+                    "INSERT INTO run_lore (run_id, lore_json) VALUES (?, ?)",
+                    (run.id, json.dumps(asdict(run.lore))),
+                )
             _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
         assert record is not None
@@ -572,7 +586,12 @@ class Repository:
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
             row = conn.execute(f"{_RUN_SELECT} WHERE runs.id = ?", (run_id,)).fetchone()
-        return _run_from_row(row) if row else None
+            lore = conn.execute(
+                "SELECT lore_json FROM run_lore WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return replace(_run_from_row(row), lore=_lore_from_json(lore[0]) if lore else None)
 
     def list_runs(self) -> list[RunRecord]:
         """
@@ -582,13 +601,7 @@ class Repository:
         refresh).
         """
         with self._connect() as conn:
-            columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
-            listed = ", ".join(
-                "NULL AS lore_json" if column == "lore_json" else f"runs.{column}"
-                for column in columns
-            )
-            query = _RUN_SELECT.replace("SELECT runs.*", f"SELECT {listed}", 1)
-            rows = conn.execute(f"{query} ORDER BY runs.created_at DESC").fetchall()
+            rows = conn.execute(f"{_RUN_SELECT} ORDER BY runs.created_at DESC").fetchall()
         return [_run_from_row(row) for row in rows]
 
     def set_published(self, run_id: str, published: bool) -> None:
@@ -1452,7 +1465,6 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         mode=cast("RunMode", row["mode"]),
         editor=_editor_from_json(row["editor_json"]),
         previous_story=_previous_story_from_json(row["previous_story_json"]),
-        lore=_lore_from_json(row["lore_json"]),
         copied_from=row["copied_from"],
         published_at=_parse_ts(row["published_at"]),
         edited_at=_parse_ts(row["edited_at"]),

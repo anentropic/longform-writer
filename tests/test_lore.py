@@ -312,3 +312,12 @@ def test_listing_runs_leaves_their_lore_out(repo: Repository, lore_workspace: Wo
     assert (listed.id, listed.lore) == (run_id, None)
     run = repo.get_run(run_id)
     assert run is not None and run.lore == LORE
+
+
+def test_a_copy_keeps_the_lore(repo: Repository, lore_workspace: Workspace):
+    run_id = lore_run(repo, lore_workspace)
+    repo.copy_run(run_id, "copy")
+    copy = repo.get_run("copy")
+    assert copy is not None and copy.lore == LORE
+    repo.delete_run(run_id)
+    assert repo.get_run("copy") is not None

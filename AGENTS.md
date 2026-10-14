@@ -105,7 +105,8 @@ Private Python application (not a published library). Docs live in README.md onl
   `sequel.context_steps`, e.g. the character sketches, put before its chapters).
   `prompts/title.md` has the author's notes give the characters' arcs, not their sketches
 - A run's `lore` (`Lore`: a folder of markdown, read by `lore.load_lore` when the run starts,
-  with its glossary parsed if `lore.glossary` names one) follows the background in
+  with its glossary parsed if `lore.glossary` names one; stored in `run_lore`, which
+  `get_run` reads and `list_runs` doesn't) follows the background in
   `{background_context}` as `prompts.lore_block`, swapped for `lore_note` like a previous
   story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`). The
   `type: lore` step (the lore brief) is planned only for a run with lore. `editor_message` puts

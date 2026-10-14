@@ -850,7 +850,7 @@ def _drop_round_settings(conn: sqlite3.Connection) -> None:
     """Back to a version 21 database: rounds with no temperature, min_p or redo_of; no lore."""
     for column in ("temperature", "min_p", "redo_of"):
         conn.execute(f"ALTER TABLE revision_rounds DROP COLUMN {column}")
-    conn.execute("ALTER TABLE runs DROP COLUMN lore_json")
+    conn.execute("DROP TABLE run_lore")
 
 
 def _pending_editor_pass(
