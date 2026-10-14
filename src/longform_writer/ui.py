@@ -970,7 +970,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             has_story = any(r.step.kind == "chapter" and r.output for r in steps)
             with exports_lock:
                 # the run may have been deleted since it was listed; don't recreate its files
-                if repo.get_run(run.id) is None:
+                if not repo.run_exists(run.id):
                     return hidden
                 exports = write_exports(run, steps, config.exports_dir, rounds)
             # revision jobs leave a run `completed`, but can be cancelled all the same

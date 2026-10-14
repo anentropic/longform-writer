@@ -593,6 +593,12 @@ class Repository:
             return None
         return replace(_run_from_row(row), lore=_lore_from_json(lore[0]) if lore else None)
 
+    def run_exists(self, run_id: str) -> bool:
+        """Whether the run is there, without reading it (or its lore)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return row is not None
+
     def list_runs(self) -> list[RunRecord]:
         """
         Every run, newest first, without its lore (`lore` is None): `get_run` reads it.
