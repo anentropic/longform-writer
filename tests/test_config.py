@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
@@ -31,6 +31,7 @@ def test_shipped_workspace_loads():
         "critique",
         "final_plan",
         "characters",
+        "lore_brief",
         "chapters",
         "title",
     ]
@@ -315,6 +316,26 @@ class TestTitleStep:
             load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))
 
 
+class TestLore:
+    LORE_PROMPTS: ClassVar = {**MINIMAL_PROMPTS, "brief": "Brief.", "more": "More."}
+
+    def test_the_lore_step_must_come_before_the_chapters(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "  brief:\n    type: lore\n"
+        with pytest.raises(ConfigError, match="must come before the chapters step"):
+            load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
+
+    def test_at_most_one_lore_step(self, tmp_path: Path):
+        steps = "  brief:\n    type: lore\n  more:\n    type: lore\n  chapters:\n"
+        config = MINIMAL_CONFIG.replace("  chapters:\n", steps)
+        with pytest.raises(ConfigError, match="at most one `type: lore` step"):
+            load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
+
+    def test_the_default_folder_is_relative_to_the_config(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "lore:\n  path: ../world\n  glossary: glossary.md\n"
+        lore = load_workspace(write_workspace(tmp_path, config=config)).config.lore
+        assert (lore.path, lore.glossary) == (tmp_path / "../world", "glossary.md")
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
@@ -337,9 +358,12 @@ def test_escaped_guidance_slot_is_not_a_slot(tmp_path: Path):
 
 
 class TestEditorAndRevise:
-    def test_shipped_editor_sees_the_final_plan_and_characters(self):
+    def test_shipped_editor_sees_the_final_plan_characters_and_lore_brief(self):
         editor = load_workspace(REPO_ROOT / "config.yaml").config.editor
-        assert (editor.context_steps, editor.recent_chapters) == (["final_plan", "characters"], 2)
+        assert (editor.context_steps, editor.recent_chapters) == (
+            ["final_plan", "characters", "lore_brief"],
+            2,
+        )
 
     def test_shipped_sequel_carries_the_characters(self):
         sequel = load_workspace(REPO_ROOT / "config.yaml").config.sequel

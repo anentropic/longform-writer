@@ -43,6 +43,7 @@ from longform_writer.export import (
 )
 from longform_writer.genres import Genre
 from longform_writer.llm import reasoning_label
+from longform_writer.lore import LoreError, load_lore, lore_size
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
@@ -301,6 +302,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             "re-reads it too (more input tokens, and the writer may echo it)",
                         )
                         not_sequel_btn = gr.Button("Not a sequel", size="sm")
+                    lore_folder = gr.Textbox(
+                        str(config.lore.path or ""),
+                        label="Lore folder",
+                        info="Optional. A folder of markdown on the setting: the planning steps "
+                        "read all of it, and write a lore brief from it that the chapters "
+                        "work from",
+                    )
+                    lore_info = gr.Markdown(_lore_info(config.lore.path, config.lore.glossary))
                     story_prompt = gr.Textbox(
                         workspace.genres[genre_names[0]].example or "",
                         lines=6,
@@ -800,6 +809,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_choice: str | None,
             previous: PreviousStory | None,
             writer_sees_all_value: bool,
+            lore_path: str | None,
             planner_effort: str | None,
             writer_effort: str | None,
             editor_effort: str | None,
@@ -844,6 +854,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             previous_story = (
                 replace(previous, writer_sees_all=bool(writer_sees_all_value)) if previous else None
             )
+            lore = None
+            if lore_path and lore_path.strip():
+                try:
+                    lore = load_lore(Path(lore_path.strip()).expanduser(), config.lore.glossary)
+                except LoreError as e:
+                    raise gr.Error(str(e)) from e
             steps = plan_steps(
                 workspace,
                 genre_name=genre_name,
@@ -855,6 +871,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 genre_guidance=guidance,
                 background=context or "",
                 previous_story=previous_story,
+                lore=lore,
             )
             editor = None
             if edit_chapters:
@@ -889,6 +906,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     mode=run_mode or "one-shot",
                     editor=editor,
                     previous_story=previous_story,
+                    lore=lore,
                     custom_title=marked_title(
                         previous_story.title if previous_story else None, SEQUEL_MARK
                     ),
@@ -1134,6 +1152,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_model,
             sequel_source,
             writer_sees_all,
+            lore_folder,
             planner_reasoning,
             writer_reasoning,
             editor_reasoning,
@@ -1195,6 +1214,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _editor_model_value(run, config.editor.model),
                 previous,
                 previous.writer_sees_all if previous else False,
+                # read again from the folder when the story starts
+                run.lore.path if run.lore else "",
                 s.planner_reasoning or DEFAULT_CHOICE,
                 s.writer_reasoning or DEFAULT_CHOICE,
                 (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
@@ -1232,6 +1253,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """Drop the previous story, keeping the background text."""
 
         sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
+
+        def show_lore(path: str | None) -> str:
+            return _lore_info(
+                Path(path.strip()).expanduser() if path and path.strip() else None,
+                config.lore.glossary,
+            )
+
+        lore_folder.blur(show_lore, inputs=lore_folder, outputs=lore_info)
+        lore_folder.submit(show_lore, inputs=lore_folder, outputs=lore_info)
         not_sequel_btn.click(not_a_sequel, outputs=sequel_source)
 
         runs_table.select(
@@ -3266,6 +3296,18 @@ def _continue_label(steps: list[StepRecord], start: int, added: list[PlannedStep
 
 def _has_sequel_background(run: RunRecord) -> bool:
     return bool(run.synopsis or run.author_notes)
+
+
+def _lore_info(path: Path | None, glossary: str | None) -> str:
+    """What the New story form's lore folder holds, or why it can't be read."""
+    if path is None:
+        return ""
+    try:
+        lore = load_lore(path, glossary)
+    except LoreError as e:
+        return f"*{e}*"
+    terms = f", {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    return f"*{len(lore.files)} files, ~{max(1, round(lore_size(lore) / 1000))}K tokens{terms}.*"
 
 
 def _sequel_note(previous: PreviousStory) -> str:

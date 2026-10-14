@@ -283,6 +283,7 @@ def test_generate_uses_edited_guidance_and_background(
         "(default)",
         None,  # not a sequel
         False,
+        "",  # no lore
         *["(default)"] * 3,  # reasoning: planner, writer, editor
         0,  # editor max tokens: an empty box
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
@@ -357,7 +358,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "", *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -376,6 +377,8 @@ def test_separate_planner_and_writer_models(
     assert (form["planner"], form["writer"]) == ("planner/model", "writer/model")
     assert form["step_models"] == ["(default)"] * 3
 
+    assert form["lore"] == ""  # no lore
+
     infos = handler(app, "update_default_infos")("p/model", "w/model")
     assert [info["info"] for info in infos] == [
         "(default) = p/model",
@@ -384,11 +387,45 @@ def test_separate_planner_and_writer_models(
     ]
 
 
+def test_generate_with_a_lore_folder(
+    repo: Repository, workspace: Workspace, jobs: JobManager, tmp_path: Path
+):
+    lore = tmp_path / "lore"
+    lore.mkdir()
+    (lore / "index.md").write_text("# The World\n\nIt is hidden.")
+    app = build_app(workspace, repo, jobs)
+    gen = workspace.config.run_defaults
+
+    def start(path: str) -> str:
+        _tabs, run_id, _ = handler(app, "start_run")(
+            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+            None, False, path, *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+        )  # fmt: skip
+        return run_id
+
+    assert handler(app, "show_lore")(f" {lore} ") == "*1 files, ~1K tokens.*"
+    run_id = start(f" {lore} ")
+    jobs.wait(run_id, timeout=10)
+    run = repo.get_run(run_id)
+    assert run is not None and run.lore is not None
+    assert run.lore.files == (("index.md", "# The World\n\nIt is hidden."),)
+    assert "It is hidden." in repo.get_steps(run_id)[0].step.prompt
+    # reusing the run brings back its folder, read again when the story starts
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["lore"] == str(lore)
+
+    missing = str(tmp_path / "nowhere")
+    assert handler(app, "show_lore")(missing) == f"*Lore folder not found: {missing}*"
+    with pytest.raises(gr.Error, match="Lore folder not found"):
+        start(missing)
+
+
 def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
-    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *rest = rest
+    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, lore, *rest = rest
     planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
@@ -398,6 +435,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
         "editor_model": editor_model,
         "previous_story": previous,
         "writer_sees_all": sees_all,
+        "lore": lore,
         "selected": selected,
         "tabs": tabs,
         "planner": planner,
@@ -723,7 +761,7 @@ def test_generate_with_interactive_mode_and_editor(
         _tabs, run_id, _ = start_run(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
-            None, False,
+            None, False, "",
             *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
@@ -755,7 +793,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
-        None, False, "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "", "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -779,7 +817,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
         handler(app, "start_run")(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-            None, False, "extreme", "(default)", "(default)", None, *["(default)"] * 3,
+            None, False, "", "extreme", "(default)", "(default)", None, *["(default)"] * 3,
             *NOIR_GUIDANCE,
         )  # fmt: skip
 
@@ -796,7 +834,7 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
             handler(app, "start_run")(
                 "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-                None, False, "high", "(default)", "(default)", None, *["(default)"] * 3,
+                None, False, "", "high", "(default)", "(default)", None, *["(default)"] * 3,
                 *NOIR_GUIDANCE,
             )  # fmt: skip
         assert repo.list_runs() == []

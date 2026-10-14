@@ -5,9 +5,10 @@ from string import Formatter
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
     from pathlib import Path
 
-    from longform_writer.domain import PreviousStory
+    from longform_writer.domain import GlossaryTerm, Lore, PreviousStory
 
 GUIDANCE_SLOT = "{genre_guidance}"
 
@@ -115,6 +116,47 @@ def previous_story_note(previous: PreviousStory) -> str:
     last = previous.chapters[-1].strip()
     text = f"{note}\n\nIt ended with this chapter, for continuity:\n\n{last}"
     return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
+
+
+def lore_block(lore: Lore) -> str:
+    """A setting's lore in full, as the steps before the chapters see it."""
+    files = (
+        f'<lore_file path="{path}">\n{text.strip()}\n</lore_file>' for path, text in lore.files
+    )
+    text = "\n\n".join(
+        [
+            f"The setting's lore, in full ({len(lore.files)} files). It is the canon for the "
+            "world of this story:",
+            *files,
+        ]
+    )
+    # as render_prompt leaves it, so a replay can find it in the rendered prompt
+    return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
+
+
+def lore_note(lore: Lore) -> str:
+    """What the chapters and later steps see in place of `lore_block`."""
+    return (
+        f"(The setting's lore in full ({len(lore.files)} files) was given to the planning "
+        "steps. The lore brief written from it carries what this story needs.)"
+    )
+
+
+# heads the glossary entries the chapter editor gets (keep prompts/editor.md in sync)
+GLOSSARY_HEADING = "The setting's glossary"
+
+
+def glossary_block(terms: Sequence[GlossaryTerm]) -> str:
+    """The glossary entries for the terms a chapter uses, for the chapter editor."""
+    if not terms:
+        return ""
+    entries = (
+        f"## {term.name}"
+        + (f"\n\n*Also: {'; '.join(term.aliases)}*" if term.aliases else "")
+        + f"\n\n{term.definition}"
+        for term in terms
+    )
+    return "\n\n".join([f"# {GLOSSARY_HEADING}: the terms this chapter uses", *entries])
 
 
 def render_prompt(template: str, **values: object) -> str:

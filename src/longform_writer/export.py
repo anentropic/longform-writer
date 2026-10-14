@@ -7,11 +7,14 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
+from longform_writer.lore import lore_size
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
     from longform_writer.domain import (
+        Lore,
         PlannedStep,
         PreviousStory,
         RevisionRound,
@@ -94,6 +97,17 @@ def previous_story_line(previous: PreviousStory, steps: Sequence[StepRecord] = (
     )
 
 
+def lore_line(lore: Lore) -> str:
+    """What the steps saw of a setting's lore."""
+    terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    return (
+        f"*Lore: {len(lore.files)} files from `{lore.path}` (~{round(lore_size(lore) / 1000)}K "
+        f"tokens{terms}). The planning steps read it in full; the chapters and Finalise saw "
+        "the Lore brief instead, and an editor the glossary entries for the terms each "
+        "chapter uses.*"
+    )
+
+
 def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
     """
     Whether a sequel's chapter saw its previous story in full when its text was written.
@@ -131,6 +145,7 @@ def summary_markdown(run: RunRecord, steps: Sequence[StepRecord] = ()) -> str:
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
+        *([lore_line(run.lore)] if run.lore else []),
         *([previous_story_line(run.previous_story, steps)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),
@@ -287,6 +302,13 @@ def metadata(
             ],
         }
         if run.previous_story
+        else None,
+        "lore": {
+            "path": run.lore.path,
+            "files": [path for path, _ in run.lore.files],
+            "glossary_terms": len(run.lore.glossary),
+        }
+        if run.lore
         else None,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),

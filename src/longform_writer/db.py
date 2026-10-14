@@ -13,6 +13,8 @@ from longform_writer.domain import (
     EditorSettings,
     EditStatus,
     Finalise,
+    GlossaryTerm,
+    Lore,
     NewRun,
     PlannedStep,
     PreviousStory,
@@ -42,7 +44,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -70,7 +72,8 @@ CREATE TABLE IF NOT EXISTS runs (
     copied_from TEXT,
     published_at TEXT,
     written_at TEXT,
-    custom_title TEXT
+    custom_title TEXT,
+    lore_json TEXT
 );
 CREATE TABLE IF NOT EXISTS steps (
     run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -350,6 +353,8 @@ _MIGRATIONS = {
                 AND json_array_length(v.proposals) > 0)""",
         "DELETE FROM step_versions WHERE source = 'editor' AND output IS NULL",
     ],
+    # a setting's lore, snapshotted from its folder
+    23: ["ALTER TABLE runs ADD COLUMN lore_json TEXT"],
 }
 
 _RUN_SELECT = """
@@ -475,8 +480,8 @@ class Repository:
             conn.execute(
                 """INSERT INTO runs (id, created_at, updated_at, planner_model, writer_model,
                     genre_name, genre_json, story_prompt, background, settings_json, mode,
-                    editor_json, previous_story_json, custom_title, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
+                    editor_json, previous_story_json, lore_json, custom_title, status)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')""",
                 (
                     run.id,
                     now,
@@ -491,6 +496,7 @@ class Repository:
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
                     _previous_story_json(run.previous_story) if run.previous_story else None,
+                    json.dumps(asdict(run.lore)) if run.lore else None,
                     run.custom_title,
                 ),
             )
@@ -1434,6 +1440,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         mode=cast("RunMode", row["mode"]),
         editor=_editor_from_json(row["editor_json"]),
         previous_story=_previous_story_from_json(row["previous_story_json"]),
+        lore=_lore_from_json(row["lore_json"]),
         copied_from=row["copied_from"],
         published_at=_parse_ts(row["published_at"]),
         edited_at=_parse_ts(row["edited_at"]),
@@ -1505,6 +1512,20 @@ def _previous_story_from_json(value: str | None) -> PreviousStory | None:
         run_id=data.get("run_id"),
         planning=tuple((label, text) for label, text in data.get("planning", ())),
         changes=tuple(changes),
+    )
+
+
+def _lore_from_json(value: str | None) -> Lore | None:
+    if value is None:
+        return None
+    data = cast("dict[str, Any]", json.loads(value))
+    return Lore(
+        path=data["path"],
+        files=tuple((path, text) for path, text in data["files"]),
+        glossary=tuple(
+            GlossaryTerm(term["name"], tuple(term["aliases"]), term["definition"])
+            for term in data["glossary"]
+        ),
     )
 
 
