@@ -57,12 +57,22 @@ def lore_paths(folder: Path) -> list[Path]:
     """The lore's files: every markdown file under `folder` (but hidden ones), in path order."""
     if not folder.is_dir():
         raise LoreError(f"Lore folder not found: {folder}")
-    paths = sorted(
-        path
-        for path in folder.rglob("*.md")
-        if path.is_file()
-        and not any(part.startswith(".") for part in path.relative_to(folder).parts)
-    )
+    paths: list[Path] = []
+
+    def unreadable(e: OSError) -> None:
+        raise e
+
+    try:
+        for root, dirs, files in folder.walk(on_error=unreadable):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]  # nor walk into `.git`
+            paths.extend(
+                root / name
+                for name in files
+                if name.endswith(".md") and not name.startswith(".") and (root / name).is_file()
+            )
+    except OSError as e:
+        raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
+    paths.sort()
     if not paths:
         raise LoreError(f"No markdown files in the lore folder {folder}")
     return paths
@@ -91,8 +101,11 @@ def parse_glossary(text: str) -> tuple[GlossaryTerm, ...]:
                 body.append(line)
         terms.append(GlossaryTerm(name, tuple(a for a in aliases if a), "\n".join(body).strip()))
 
+    fenced = False
     for line in text.splitlines():
-        if _SECTION_HEADING.match(line):
+        if line.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+        if not fenced and _SECTION_HEADING.match(line):
             close()
             heading = _TERM_HEADING.match(line)
             name, lines = (heading.group(1) if heading else None), []
@@ -107,7 +120,7 @@ def terms_in(text: str, glossary: Sequence[GlossaryTerm]) -> list[GlossaryTerm]:
     The glossary's terms that `text` uses, by name or alias, in glossary order.
 
     As the glossary's own site links them: case matters for a word with a capital in it,
-    and a plural ending is allowed.
+    and a plural ending is allowed (`-ies` too, for a word ending in a consonant and `y`).
     """
     return [
         term
@@ -121,8 +134,12 @@ def _pattern(word: str) -> re.Pattern[str]:
     if len(word) < MIN_TERM_LEN:
         return re.compile(r"(?!)")  # never matches
     flags = 0 if any(c.isupper() for c in word) else re.IGNORECASE
-    tail = "(?:e?s)?" if word[-1].isalpha() and not word.endswith("s") else ""
-    return re.compile(r"(?<![\w-])" + re.escape(word) + tail + r"(?![\w-])", flags)
+    if re.search(r"[^aeiou\W]y$", word, re.IGNORECASE):  # votary, votaries
+        stem, tail = re.escape(word[:-1]), "(?:y|ies)"
+    else:
+        stem = re.escape(word)
+        tail = "(?:e?s)?" if word[-1].isalpha() and not word.endswith("s") else ""
+    return re.compile(r"(?<![\w-])" + stem + tail + r"(?![\w-])", flags)
 
 
 def lore_size(lore: Lore) -> int:

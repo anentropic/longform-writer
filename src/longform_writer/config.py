@@ -1,5 +1,6 @@
 """Application config: YAML loading, validation and cross-checks against prompts and genres."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self, cast
@@ -174,6 +175,11 @@ class LoreConfig(_Strict):
     The glossary's path within a lore folder: `### Term` entries, each optionally followed by
     an `*Also: alias; alias.*` line. The editor gets the entries for the terms a chapter uses.
     """
+
+
+def resolve_lore_path(path: Path, base: Path) -> Path:
+    """A lore folder, `~` expanded: a relative one is from `base` (the config file's folder)."""
+    return Path(os.path.normpath(base / path.expanduser()))
 
 
 @dataclass(frozen=True)
@@ -403,25 +409,15 @@ class AppConfig(_Strict):
 
     def resolve_paths(self, base: Path) -> AppConfig:
         """Return a copy with relative paths resolved against `base` (the config file's dir)."""
-        lore = self.lore.path.expanduser() if self.lore.path is not None else None
-        return self.model_copy(
-            update={
-                **{
-                    field: base / path
-                    for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
-                    if not (path := getattr(self, field)).is_absolute()
-                },
-                **(
-                    {
-                        "lore": self.lore.model_copy(
-                            update={"path": lore if lore.is_absolute() else base / lore}
-                        )
-                    }
-                    if lore is not None
-                    else {}
-                ),
-            }
-        )
+        update: dict[str, Any] = {
+            field: base / path
+            for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
+            if not (path := getattr(self, field)).is_absolute()
+        }
+        if self.lore.path is not None:
+            path = resolve_lore_path(self.lore.path, base)
+            update["lore"] = self.lore.model_copy(update={"path": path})
+        return self.model_copy(update=update)
 
 
 @dataclass(frozen=True)

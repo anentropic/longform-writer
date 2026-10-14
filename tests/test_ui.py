@@ -432,8 +432,8 @@ def test_generate_with_a_lore_folder(repo: Repository, jobs: JobManager, tmp_pat
     assert "*Lore: 2 files from" in rendered(app, run_id)["summary"]
     # reusing the run brings back its folder, read again when the story starts
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
-    assert Path(form["lore"]).resolve() == lore.resolve()
-    assert Path(form["lore"]).is_absolute()
+    assert form["lore"] == str(lore)  # absolute, without the `..`
+    assert form["lore_info"] == "*2 files, ~1K tokens.*"
 
     missing = str(tmp_path / "nowhere")
     assert handler(app, "show_lore")(missing) == f"*Lore folder not found: {missing}*"
@@ -466,11 +466,12 @@ def test_a_lore_folder_needs_a_lore_step(
 
 
 def unpack_form(values: list[Any]) -> dict[str, Any]:
-    """select_in_table's outputs: selection, tabs, then the New story form's fields."""
+    """select_in_table's outputs: selection, tabs, the New story form's fields, the lore note."""
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
     _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, lore, *rest = rest
     planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
+    *per_step, lore_info = per_step
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
         "editor_max_tokens": editor_max_tokens,
@@ -480,6 +481,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
         "previous_story": previous,
         "writer_sees_all": sees_all,
         "lore": lore,
+        "lore_info": lore_info,
         "selected": selected,
         "tabs": tabs,
         "planner": planner,
@@ -633,7 +635,7 @@ def test_generating_a_sequel_keeps_its_previous_story(
 ):
     app = app_with_finished_run(repo, workspace, jobs)
     write_chapters(repo, 4)
-    values = handler(app, "select_in_table")(["run1"], select(0, 1))[2:]
+    values = handler(app, "select_in_table")(["run1"], select(0, 1))[2:-1]  # less the lore note
     values[4] = "What came next."  # the story prompt
     values[14] = True  # writer sees all
     _tabs, run_id, _ = handler(app, "start_run")(*values)

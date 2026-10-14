@@ -512,7 +512,7 @@ class Repository:
             if run.lore is not None:
                 conn.execute(
                     "INSERT INTO run_lore (run_id, lore_json) VALUES (?, ?)",
-                    (run.id, json.dumps(asdict(run.lore))),
+                    (run.id, json.dumps(asdict(run.lore), ensure_ascii=False)),
                 )
             _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)

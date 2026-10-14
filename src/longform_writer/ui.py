@@ -14,7 +14,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
-from longform_writer.config import REASONING_EFFORTS, GenerationSettings
+from longform_writer.config import REASONING_EFFORTS, GenerationSettings, resolve_lore_path
 from longform_writer.domain import (
     ACTIVE_STATUSES,
     Finalise,
@@ -1239,7 +1239,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             # Dataframe selections report [row, col]
             index = cast("int | Sequence[int]", evt.index)
             row, col = (index, None) if isinstance(index, int) else (index[0], index[1])
-            unchanged = [gr.update()] * (2 + len(new_story_inputs))
+            unchanged = [gr.update()] * (3 + len(new_story_inputs))
             if not 0 <= row < len(run_ids):
                 return unchanged
             if col not in (REUSE_COLUMN, SEQUEL_COLUMN):
@@ -1251,7 +1251,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if sequel and not _has_sequel_background(run):
                 gr.Warning("This story has no synopsis or author's notes yet")
                 return unchanged
-            return [gr.update(), gr.Tabs(selected="new"), *reuse_run(run, sequel=sequel)]
+            filled = reuse_run(run, sequel=sequel)
+            # the lore folder's note, for the folder Reuse and Sequel fill in
+            info = show_lore(filled[new_story_inputs.index(lore_folder)])
+            return [gr.update(), gr.Tabs(selected="new"), *filled, info]
 
         def show_sequel(previous: PreviousStory | None) -> tuple[Any, str]:
             """Show the sequel options while the form holds a previous story."""
@@ -1276,13 +1279,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         runs_table.select(
             select_in_table,
             inputs=table_run_ids,
-            outputs=[selected_run, tabs, *new_story_inputs],
-        ).then(force_render, inputs=render_inputs, outputs=view_outputs).then(
-            # Reuse and Sequel fill in the lore folder
-            show_lore,
-            inputs=lore_folder,
-            outputs=lore_info,
-        )
+            outputs=[selected_run, tabs, *new_story_inputs, lore_info],
+        ).then(force_render, inputs=render_inputs, outputs=view_outputs)
         refresh.click(force_render, inputs=render_inputs, outputs=view_outputs)
         timer.tick(
             render,
@@ -3318,7 +3316,7 @@ def _lore_folder(path: str, base: Path) -> Path:
 
     A relative one is from `base` (the config file's folder), as `lore.path` in it is.
     """
-    return base / Path(path.strip()).expanduser()
+    return resolve_lore_path(Path(path.strip()), base)
 
 
 def _lore_info(path: Path | None, glossary: str | None) -> str:
