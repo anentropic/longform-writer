@@ -333,7 +333,7 @@ class TestLore:
     def test_the_default_folder_is_relative_to_the_config(self, tmp_path: Path):
         config = MINIMAL_CONFIG + "lore:\n  path: ../world\n  glossary: glossary.md\n"
         lore = load_workspace(write_workspace(tmp_path, config=config)).config.lore
-        assert (lore.path, lore.glossary) == (tmp_path / "../world", "glossary.md")
+        assert (lore.path, lore.glossary) == (tmp_path.parent / "world", "glossary.md")
 
     def test_the_default_folder_can_be_in_the_home_folder(self, tmp_path: Path):
         config = MINIMAL_CONFIG + "lore:\n  path: ~/world\n"

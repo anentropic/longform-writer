@@ -1,7 +1,8 @@
 """A setting's lore: reading the folder, who sees it in full, and the editor's glossary."""
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -27,8 +28,6 @@ from .conftest import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import EditorSettings
@@ -146,6 +145,19 @@ class TestLoadLore:
         (tmp_path / "index.md").write_text("# World")
         assert load_lore(tmp_path, "appendices/glossary.md").glossary == ()
 
+    def test_an_unreadable_folder_is_a_lore_error(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        (tmp_path / "index.md").write_text("# World")
+
+        def walk(self: Path, on_error: Any = None) -> Any:
+            on_error(PermissionError(13, "Permission denied", str(self / "sealed")))
+            yield from ()
+
+        monkeypatch.setattr(Path, "walk", walk)
+        with pytest.raises(LoreError, match="Cannot read the lore folder .*Permission denied"):
+            load_lore(tmp_path)
+
     def test_refuses_a_missing_or_empty_folder(self, tmp_path: Path):
         with pytest.raises(LoreError, match="not found"):
             load_lore(tmp_path / "nowhere")
@@ -169,6 +181,14 @@ class TestGlossary:
         (term,) = parse_glossary("### Grey\n\n*Also: Ash, the Grey; Grey Ash.*\n\nA god.")
         assert term.aliases == ("Ash, the Grey", "Grey Ash")
 
+    def test_a_fenced_block_is_part_of_its_entry(self):
+        (term, other) = parse_glossary(
+            "### Ward\n\nA sign.\n\n```\n# drawn so\n### not a term\n```\n\nKept.\n\n### Veil\n\nV."
+        )
+        assert term.name == "Ward"
+        assert term.definition.endswith("### not a term\n```\n\nKept.")
+        assert other.name == "Veil"
+
     def test_terms_in_text_by_name_or_alias(self):
         terms = parse_glossary(GLOSSARY)
 
@@ -181,6 +201,13 @@ class TestGlossary:
         assert names("Two Ash-Readers came.") == ["ash-reader"]  # none: it doesn't
         assert names("archonic, unash-reader") == []  # whole words only
         assert names("An ox, a ceiling.") == []  # too short; a disambiguation heading
+
+    def test_a_term_ending_in_y_matches_its_ies_plural(self):
+        terms = parse_glossary("### votary\n\nOne vowed.\n\n### Alloy\n\nMixed.")
+        assert [t.name for t in terms_in("Three votaries knelt.", terms)] == ["votary"]
+        assert [t.name for t in terms_in("A votary knelt.", terms)] == ["votary"]
+        assert [t.name for t in terms_in("Two Alloys.", terms)] == ["Alloy"]
+        assert terms_in("votar", terms) == []
 
     def test_the_editor_gets_the_entries_for_the_terms_its_chapter_uses(
         self, repo: Repository, lore_workspace: Workspace
