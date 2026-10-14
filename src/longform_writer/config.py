@@ -117,8 +117,11 @@ class ChapterPrompts(_Strict):
 class StepConfig(_Strict):
     """One entry of the `pipeline` map; an empty YAML value means all defaults."""
 
-    type: Literal["prompt", "chapters", "title"] = "prompt"
-    """`title`: the reply gives title, teaser, synopsis and author's notes, stored on the run."""
+    type: Literal["prompt", "chapters", "title", "lore"] = "prompt"
+    """
+    `title`: the reply gives title, teaser, synopsis and author's notes, stored on the run.
+    `lore`: the lore brief, only for a run with lore (the last step to read it in full).
+    """
     prompt: str | None = None
     label: str | None = None
     model: str | None = None
@@ -159,6 +162,18 @@ class SequelConfig(_Strict):
 
     context_steps: list[str] = []
     """Pipeline steps (before the chapters) whose outputs it carries, e.g. the characters."""
+
+
+class LoreConfig(_Strict):
+    """A setting's lore: a folder of markdown, chosen per run in the UI."""
+
+    path: Path | None = None
+    """The New story form's default lore folder; None: no lore unless one is entered."""
+    glossary: str | None = None
+    """
+    The glossary's path within a lore folder: `### Term` entries, each optionally followed by
+    an `*Also: alias; alias.*` line. The editor gets the entries for the terms a chapter uses.
+    """
 
 
 @dataclass(frozen=True)
@@ -214,6 +229,7 @@ class AppConfig(_Strict):
     """Defaults for the chapters."""
     editor: EditorConfig = EditorConfig()
     sequel: SequelConfig = SequelConfig()
+    lore: LoreConfig = LoreConfig()
     generation: GenerationDefaults = GenerationDefaults()
     retries: RetrySettings = RetrySettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
@@ -302,6 +318,11 @@ class AppConfig(_Strict):
         if title_steps and names.index(title_steps[0]) < names.index(chapter_steps[0]):
             raise ValueError("the `type: title` step must come after the chapters step")
         before_chapters = names[: names.index(chapter_steps[0])]
+        lore_steps = [name for name, step in self.pipeline.items() if step.type == "lore"]
+        if len(lore_steps) > 1:
+            raise ValueError(f"pipeline can have at most one `type: lore` step, found {lore_steps}")
+        if lore_steps and lore_steps[0] not in before_chapters:
+            raise ValueError("the `type: lore` step must come before the chapters step")
         for key, steps in (
             ("editor", self.editor.context_steps),
             ("sequel", self.sequel.context_steps),
@@ -378,11 +399,19 @@ class AppConfig(_Strict):
 
     def resolve_paths(self, base: Path) -> AppConfig:
         """Return a copy with relative paths resolved against `base` (the config file's dir)."""
+        lore = self.lore.path
         return self.model_copy(
             update={
-                field: base / path
-                for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
-                if not (path := getattr(self, field)).is_absolute()
+                **{
+                    field: base / path
+                    for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
+                    if not (path := getattr(self, field)).is_absolute()
+                },
+                **(
+                    {"lore": self.lore.model_copy(update={"path": base / lore})}
+                    if lore is not None and not lore.is_absolute()
+                    else {}
+                ),
             }
         )
 

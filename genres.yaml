@@ -7,7 +7,8 @@
 #     <prompt name>: <guidance injected into that prompt's {genre_guidance} slot>
 #
 # Everything is optional. Step guidance can target any prompt the pipeline uses:
-#   brainstorm, plan, critique, final_plan, characters, chapter_first, chapter, chapter_last
+#   brainstorm, plan, critique, final_plan, characters, lore_brief, chapter_first, chapter,
+#   chapter_last
 #   (plus the names of any prompts you add).
 #
 # Examples are the EQ-Bench longform writing prompts.

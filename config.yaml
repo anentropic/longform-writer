@@ -153,7 +153,8 @@ editor:
   model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
   reasoning: high
   # max_tokens: 16000   # per reply, reasoning included; unset: no limit but the model's
-  context_steps: [final_plan, characters]   # step outputs the editor sees (before chapters)
+  # step outputs the editor sees (before chapters); lore_brief only in a run with lore
+  context_steps: [final_plan, characters, lore_brief]
   recent_chapters: 2   # how many of the preceding chapters it sees
 
 # What ➕ Sequel carries from the story it follows, besides its chapters and Finalise notes:
@@ -162,6 +163,18 @@ editor:
 # `characters` here.
 sequel:
   context_steps: [characters]
+
+# A setting's lore: a folder of markdown files (a worldbuilding corpus), chosen per run in the
+# New story form. The planning steps (brainstorm to the lore brief) read all of it, after the
+# background context; the lore brief step then writes what this story needs from it, and the
+# chapters and Finalise work from that brief (and the background) instead of the full lore.
+# The lore is snapshotted when the story starts. Every planning step replays it, so it costs
+# its size in input tokens per step (cached, mostly): use a planner whose context holds it.
+lore:
+  # path: ../aporopia/paroksha-loka   # the form's default folder; relative to this file
+  # the glossary within the folder (### Term entries, optional *Also: a; b.* line under
+  # each): the chapter editor gets the entries for the terms each chapter uses
+  glossary: appendices/glossary.md
 
 # Story defaults for new runs, each changeable in the New story form but min_response_chars.
 generation:
@@ -188,6 +201,8 @@ retries:
 # chapter_first / chapter / chapter_last prompts (override with `prompts: {first, middle, last}`).
 # An optional `type: title` step (after the chapters) sets the run's title, teaser, synopsis
 # and author's notes (the last two feed a sequel's background context).
+# An optional `type: lore` step (before the chapters) is only run for a story with lore: the
+# last step to read the lore in full, it writes the brief the chapters work from.
 pipeline:
   brainstorm:
   plan:
@@ -195,6 +210,9 @@ pipeline:
   final_plan:
     label: Final plan
   characters:
+  lore_brief:
+    type: lore
+    label: Lore brief
   chapters:
     type: chapters
   title:      # title, teaser, synopsis and author's notes for the finished story

@@ -104,6 +104,13 @@ Private Python application (not a published library). Docs live in README.md onl
   so the swap finds it, and unchanged for a `PreviousStory` with no `planning` (the outputs of
   `sequel.context_steps`, e.g. the character sketches, put before its chapters).
   `prompts/title.md` has the author's notes give the characters' arcs, not their sketches
+- A run's `lore` (`Lore`: a folder of markdown, read by `lore.load_lore` when the run starts,
+  with its glossary parsed if `lore.glossary` names one) follows the background in
+  `{background_context}` as `prompts.lore_block`, swapped for `lore_note` like a previous
+  story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`). The
+  `type: lore` step (the lore brief) is planned only for a run with lore. `editor_message` puts
+  the glossary entries for the terms a chapter uses (`lore.terms_in`, matching as aporopia's
+  glossary hook does) before the chapter; keep `prompts/editor.md`'s mention of them in sync
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits, and
   its mention of the author's note (`NOTE_HEADING`, an editor round's `request`), in sync with it
