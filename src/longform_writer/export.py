@@ -7,11 +7,14 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
+from longform_writer.lore import lore_size, tokens_label
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
     from longform_writer.domain import (
+        Lore,
         PlannedStep,
         PreviousStory,
         RevisionRound,
@@ -94,6 +97,22 @@ def previous_story_line(previous: PreviousStory, steps: Sequence[StepRecord] = (
     )
 
 
+def lore_line(lore: Lore, *, editor: bool) -> str:
+    """What the steps saw of a setting's lore; `editor`: the story's chapters are edited."""
+    terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    glossary = (
+        " The editor got the glossary entries for the terms each chapter uses."
+        if editor and lore.glossary
+        else ""
+    )
+    name = f"{lore.name}, " if lore.name else ""
+    return (
+        f"*Lore: {name}{len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
+        f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
+        f"Lore brief written from it instead.{glossary}*"
+    )
+
+
 def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
     """
     Whether a sequel's chapter saw its previous story in full when its text was written.
@@ -131,6 +150,7 @@ def summary_markdown(run: RunRecord, steps: Sequence[StepRecord] = ()) -> str:
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
+        *([lore_line(run.lore, editor=run.editor is not None)] if run.lore else []),
         *([previous_story_line(run.previous_story, steps)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),
@@ -287,6 +307,14 @@ def metadata(
             ],
         }
         if run.previous_story
+        else None,
+        "lore": {
+            "name": run.lore.name,
+            "path": run.lore.path,
+            "files": [path for path, _ in run.lore.files],
+            "glossary_terms": len(run.lore.glossary),
+        }
+        if run.lore
         else None,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),

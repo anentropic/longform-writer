@@ -421,8 +421,10 @@ def test_stale_active_runs_marked_interrupted(repo: Repository, workspace: Works
 
 def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
+    assert repo.run_exists("run1")
     repo.delete_run("run1")
     assert repo.get_run("run1") is None
+    assert not repo.run_exists("run1")
     assert repo.get_steps("run1") == []
 
 
@@ -847,9 +849,10 @@ class TestPublished:
 
 
 def _drop_round_settings(conn: sqlite3.Connection) -> None:
-    """Back to a version 21 database's rounds: no temperature, min_p or redo_of."""
+    """Back to a version 21 database: rounds with no temperature, min_p or redo_of; no lore."""
     for column in ("temperature", "min_p", "redo_of"):
         conn.execute(f"ALTER TABLE revision_rounds DROP COLUMN {column}")
+    conn.execute("DROP TABLE run_lore")
 
 
 def _pending_editor_pass(

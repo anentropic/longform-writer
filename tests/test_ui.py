@@ -283,6 +283,7 @@ def test_generate_uses_edited_guidance_and_background(
         "(default)",
         None,  # not a sequel
         False,
+        "",  # no lore
         *["(default)"] * 3,  # reasoning: planner, writer, editor
         0,  # editor max tokens: an empty box
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
@@ -357,7 +358,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "", *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -376,6 +377,8 @@ def test_separate_planner_and_writer_models(
     assert (form["planner"], form["writer"]) == ("planner/model", "writer/model")
     assert form["step_models"] == ["(default)"] * 3
 
+    assert form["lore"] == "None"  # no lore
+
     infos = handler(app, "update_default_infos")("p/model", "w/model")
     assert [info["info"] for info in infos] == [
         "(default) = p/model",
@@ -384,11 +387,100 @@ def test_separate_planner_and_writer_models(
     ]
 
 
+LORE_STEP_CONFIG = MINIMAL_CONFIG.replace(
+    "  chapters:\n", "  lore_brief:\n    type: lore\n  chapters:\n"
+)
+LORE_LIST = "lore:\n  - name: World\n    path: ../lore\n    glossary: ./glossary.md\n"
+
+
+def start_with_lore(app: gr.Blocks, workspace: Workspace, lore: str) -> str:
+    gen = workspace.config.run_defaults
+    _tabs, run_id, _ = handler(app, "start_run")(
+        "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+        gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+        None, False, lore, *["(default)"] * 3, None,
+        *["(default)"] * len(workspace.config.steps),  # each step's model
+        *NOIR_GUIDANCE,
+    )  # fmt: skip
+    return run_id
+
+
+def test_generate_with_a_lore(repo: Repository, jobs: JobManager, tmp_path: Path):
+    lore = tmp_path / "lore"
+    lore.mkdir()
+    (lore / "index.md").write_text("# The World\n\nIt is hidden.")
+    prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
+    config = write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG + LORE_LIST, prompts=prompts)
+    workspace = load_workspace(config)
+    app = build_app(workspace, repo, jobs)
+
+    # from the files' sizes; the glossary the config names isn't there
+    assert handler(app, "show_lore")("World") == (
+        "*1 files, ~1K tokens.* *No glossary at `./glossary.md`: the editor won't get "
+        "glossary entries.*"
+    )
+    (lore / "glossary.md").write_text("### Veil\n\nWhat hides the world.")
+    assert handler(app, "show_lore")("World") == "*2 files, ~1K tokens.*"
+    assert handler(app, "show_lore")("None") == ""
+    run_id = start_with_lore(app, workspace, "World")
+    jobs.wait(run_id, timeout=10)
+    run = repo.get_run(run_id)
+    assert run is not None and run.lore is not None
+    assert (run.lore.name, run.lore.path) == ("World", str(lore))  # without the `..`
+    assert [path for path, _ in run.lore.files] == ["glossary.md", "index.md"]
+    assert [term.name for term in run.lore.glossary] == ["Veil"]
+    assert "It is hidden." in repo.get_steps(run_id)[0].step.prompt
+    assert "Lore brief" in [r.step.label for r in repo.get_steps(run_id)]
+    # the run's lore isn't listed, but its view has it
+    assert "*Lore: World, 2 files from" in rendered(app, run_id)["summary"]
+    # reusing the run chooses its lore again, read again when the story starts
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["lore"] == "World"
+
+    # once config.yaml no longer lists it, Reuse chooses none, and says so
+    config.write_text(LORE_STEP_CONFIG)
+    app = build_app(load_workspace(config), repo, jobs)
+    with pytest.warns(UserWarning, match="This story's lore, World, isn't in config.yaml now"):
+        form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["lore"] == "None"
+    with pytest.raises(gr.Error, match="`lore` list has no World"):
+        start_with_lore(app, load_workspace(config), "World")
+
+
+def test_a_lore_folder_that_isnt_there(repo: Repository, jobs: JobManager, tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
+    config = write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG + LORE_LIST, prompts=prompts)
+    workspace = load_workspace(config)
+    app = build_app(workspace, repo, jobs)
+    missing = tmp_path / "lore"
+    assert handler(app, "show_lore")("World") == f"*Lore folder not found: {missing}*"
+    with pytest.raises(gr.Error, match="Lore folder not found"):
+        start_with_lore(app, workspace, "World")
+
+
+def test_the_lore_dropdown_is_only_shown_with_a_lore_listed(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    assert workspace.config.lore == []
+    app = build_app(workspace, repo, jobs)
+    (dropdown,) = [b for b in app.blocks.values() if getattr(b, "label", None) == "Lore"]
+    assert isinstance(dropdown, gr.Dropdown)
+    assert (dropdown.visible, dropdown.value) == (False, "None")
+
+
+def test_a_lore_needs_a_lore_step(repo: Repository, jobs: JobManager, tmp_path: Path):
+    (tmp_path / "lore").mkdir()
+    (tmp_path / "lore" / "index.md").write_text("# The World")
+    workspace = load_workspace(write_workspace(tmp_path / "ws", config=MINIMAL_CONFIG + LORE_LIST))
+    with pytest.raises(gr.Error, match="no `type: lore` step"):
+        start_with_lore(build_app(workspace, repo, jobs), workspace, "World")
+
+
 def unpack_form(values: list[Any]) -> dict[str, Any]:
     """select_in_table's outputs: selection, tabs, then the New story form's fields."""
     selected, tabs, planner, writer, genre, background, prompt, n_chapters, _words, *rest = values
     temp, *rest = rest
-    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, *rest = rest
+    _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, lore, *rest = rest
     planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
@@ -398,6 +490,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
         "editor_model": editor_model,
         "previous_story": previous,
         "writer_sees_all": sees_all,
+        "lore": lore,
         "selected": selected,
         "tabs": tabs,
         "planner": planner,
@@ -723,7 +816,7 @@ def test_generate_with_interactive_mode_and_editor(
         _tabs, run_id, _ = start_run(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
-            None, False,
+            None, False, "",
             *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
@@ -755,7 +848,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
-        None, False, "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "", "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -779,7 +872,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
         handler(app, "start_run")(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-            None, False, "extreme", "(default)", "(default)", None, *["(default)"] * 3,
+            None, False, "", "extreme", "(default)", "(default)", None, *["(default)"] * 3,
             *NOIR_GUIDANCE,
         )  # fmt: skip
 
@@ -796,7 +889,7 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
             handler(app, "start_run")(
                 "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-                None, False, "high", "(default)", "(default)", None, *["(default)"] * 3,
+                None, False, "", "high", "(default)", "(default)", None, *["(default)"] * 3,
                 *NOIR_GUIDANCE,
             )  # fmt: skip
         assert repo.list_runs() == []

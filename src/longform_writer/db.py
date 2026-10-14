@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -13,6 +13,8 @@ from longform_writer.domain import (
     EditorSettings,
     EditStatus,
     Finalise,
+    GlossaryTerm,
+    Lore,
     NewRun,
     PlannedStep,
     PreviousStory,
@@ -42,7 +44,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 22
+SCHEMA_VERSION = 23
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -156,6 +158,10 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     comment TEXT,
     PRIMARY KEY (run_id, round, number),
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS run_lore (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    lore_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 """
@@ -350,6 +356,14 @@ _MIGRATIONS = {
                 AND json_array_length(v.proposals) > 0)""",
         "DELETE FROM step_versions WHERE source = 'editor' AND output IS NULL",
     ],
+    # a setting's lore, snapshotted from its folder: a table of its own, so listing runs
+    # doesn't read it
+    23: [
+        """CREATE TABLE IF NOT EXISTS run_lore (
+            run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+            lore_json TEXT NOT NULL
+        )"""
+    ],
 }
 
 _RUN_SELECT = """
@@ -368,6 +382,7 @@ _RUN_TABLES = (
     ("step_versions", "run_id"),
     ("revision_rounds", "run_id"),
     ("revision_edits", "run_id"),
+    ("run_lore", "run_id"),
 )
 
 _NO_USAGE = Usage()
@@ -494,6 +509,11 @@ class Repository:
                     run.custom_title,
                 ),
             )
+            if run.lore is not None:
+                conn.execute(
+                    "INSERT INTO run_lore (run_id, lore_json) VALUES (?, ?)",
+                    (run.id, json.dumps(asdict(run.lore), ensure_ascii=False)),
+                )
             _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
         assert record is not None
@@ -566,9 +586,26 @@ class Repository:
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
             row = conn.execute(f"{_RUN_SELECT} WHERE runs.id = ?", (run_id,)).fetchone()
-        return _run_from_row(row) if row else None
+            lore = conn.execute(
+                "SELECT lore_json FROM run_lore WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return replace(_run_from_row(row), lore=_lore_from_json(lore[0]) if lore else None)
+
+    def run_exists(self, run_id: str) -> bool:
+        """Whether the run is there, without reading it (or its lore)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return row is not None
 
     def list_runs(self) -> list[RunRecord]:
+        """
+        Every run, newest first, without its lore (`lore` is None): `get_run` reads it.
+
+        A lore is a whole corpus, so listing doesn't read it (the UI lists runs on every
+        refresh).
+        """
         with self._connect() as conn:
             rows = conn.execute(f"{_RUN_SELECT} ORDER BY runs.created_at DESC").fetchall()
         return [_run_from_row(row) for row in rows]
@@ -1505,6 +1542,21 @@ def _previous_story_from_json(value: str | None) -> PreviousStory | None:
         run_id=data.get("run_id"),
         planning=tuple((label, text) for label, text in data.get("planning", ())),
         changes=tuple(changes),
+    )
+
+
+def _lore_from_json(value: str | None) -> Lore | None:
+    if value is None:
+        return None
+    data = cast("dict[str, Any]", json.loads(value))
+    return Lore(
+        path=data["path"],
+        files=tuple((path, text) for path, text in data["files"]),
+        glossary=tuple(
+            GlossaryTerm(term["name"], tuple(term["aliases"]), term["definition"])
+            for term in data["glossary"]
+        ),
+        name=data.get("name", ""),
     )
 
 

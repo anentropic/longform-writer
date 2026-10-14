@@ -6,11 +6,13 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 
 from longform_writer.domain import StepEdit
+from longform_writer.lore import terms_in
+from longform_writer.prompts import glossary_block
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from longform_writer.domain import EditorSettings, StepRecord
+    from longform_writer.domain import EditorSettings, GlossaryTerm, StepRecord
 
 
 class Edit(BaseModel):
@@ -96,13 +98,15 @@ def editor_message(
     editor: EditorSettings,
     redo: str | None = None,
     note: str | None = None,
+    glossary: Sequence[GlossaryTerm] = (),
 ) -> str:
     """
     The editor's user turn: the context steps' outputs, recent chapters, then the chapter.
 
-    Planning comes first, so consecutive chapters' messages share a cacheable prefix. `redo`
-    (a `redo_request`) asks for some of its edits again, and for no others. `note` is the
-    author's, on what to look for.
+    Planning comes first, so consecutive chapters' messages share a cacheable prefix. The
+    entries of a setting's `glossary` for the terms the chapter uses come just before it.
+    `redo` (a `redo_request`) asks for some of its edits again, and for no others. `note` is
+    the author's, on what to look for.
     """
     parts = [
         f"## {r.step.label}\n\n{r.output}"
@@ -119,6 +123,8 @@ def editor_message(
             f"## {r.step.label} (already edited, for context)\n\n{r.output}"
             for r in earlier[-editor.recent_chapters :]
         )
+    if used := terms_in(chapter, glossary):
+        parts.append(glossary_block(used))
     parts.append(f"# {record.step.label}: edit this chapter\n\n{chapter}")
     if note:
         parts.append(f"# {NOTE_HEADING}\n\n{note.strip()}")

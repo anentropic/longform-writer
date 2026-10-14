@@ -494,6 +494,7 @@ async def editor_pass(
                 editor,
                 redo=editor_redo_request(again) if again else None,
                 note=None if redo is not None else current.request,
+                glossary=run.lore.glossary if run.lore else (),
             )
             settings = make_model_settings(
                 editor.settings, session_id=session_id(run_id, "editor", editor.model_id)
