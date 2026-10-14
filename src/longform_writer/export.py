@@ -7,7 +7,7 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from longform_writer.lore import lore_size
+from longform_writer.lore import lore_size, tokens_label
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -97,14 +97,18 @@ def previous_story_line(previous: PreviousStory, steps: Sequence[StepRecord] = (
     )
 
 
-def lore_line(lore: Lore) -> str:
-    """What the steps saw of a setting's lore."""
+def lore_line(lore: Lore, *, editor: bool) -> str:
+    """What the steps saw of a setting's lore; `editor`: the story's chapters are edited."""
     terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    glossary = (
+        " The editor got the glossary entries for the terms each chapter uses."
+        if editor and lore.glossary
+        else ""
+    )
     return (
-        f"*Lore: {len(lore.files)} files from `{lore.path}` (~{round(lore_size(lore) / 1000)}K "
-        f"tokens{terms}). The planning steps read it in full; the chapters and Finalise saw "
-        "the Lore brief instead, and an editor the glossary entries for the terms each "
-        "chapter uses.*"
+        f"*Lore: {len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
+        f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
+        f"Lore brief written from it instead.{glossary}*"
     )
 
 
@@ -145,7 +149,7 @@ def summary_markdown(run: RunRecord, steps: Sequence[StepRecord] = ()) -> str:
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
-        *([lore_line(run.lore)] if run.lore else []),
+        *([lore_line(run.lore, editor=run.editor is not None)] if run.lore else []),
         *([previous_story_line(run.previous_story, steps)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),

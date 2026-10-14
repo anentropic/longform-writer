@@ -387,12 +387,19 @@ def test_separate_planner_and_writer_models(
     ]
 
 
-def test_generate_with_a_lore_folder(
-    repo: Repository, workspace: Workspace, jobs: JobManager, tmp_path: Path
-):
+LORE_UI_CONFIG = (
+    MINIMAL_CONFIG.replace("  chapters:\n", "  lore_brief:\n    type: lore\n  chapters:\n")
+    + "lore:\n  glossary: glossary.md\n"
+)
+
+
+def test_generate_with_a_lore_folder(repo: Repository, jobs: JobManager, tmp_path: Path):
     lore = tmp_path / "lore"
     lore.mkdir()
     (lore / "index.md").write_text("# The World\n\nIt is hidden.")
+    prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
+    config = write_workspace(tmp_path / "ws", config=LORE_UI_CONFIG, prompts=prompts)
+    workspace = load_workspace(config)
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.run_defaults
 
@@ -400,17 +407,27 @@ def test_generate_with_a_lore_folder(
         _tabs, run_id, _ = handler(app, "start_run")(
             "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-            None, False, path, *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+            None, False, path, *["(default)"] * 3, None, *["(default)"] * 4, *NOIR_GUIDANCE,
         )  # fmt: skip
         return run_id
 
-    assert handler(app, "show_lore")(f" {lore} ") == "*1 files, ~1K tokens.*"
+    # from the files' sizes; the glossary the config names isn't there
+    assert handler(app, "show_lore")(f" {lore} ") == (
+        "*1 files, ~1K tokens.* *No glossary at `glossary.md`: the editor won't get glossary "
+        "entries.*"
+    )
+    (lore / "glossary.md").write_text("### Veil\n\nWhat hides the world.")
+    assert handler(app, "show_lore")(str(lore)) == "*2 files, ~1K tokens.*"
     run_id = start(f" {lore} ")
     jobs.wait(run_id, timeout=10)
     run = repo.get_run(run_id)
     assert run is not None and run.lore is not None
-    assert run.lore.files == (("index.md", "# The World\n\nIt is hidden."),)
+    assert [path for path, _ in run.lore.files] == ["glossary.md", "index.md"]
+    assert [term.name for term in run.lore.glossary] == ["Veil"]
     assert "It is hidden." in repo.get_steps(run_id)[0].step.prompt
+    assert "Lore brief" in [r.step.label for r in repo.get_steps(run_id)]
+    # the run's lore isn't listed, but its view has it
+    assert "*Lore: 2 files from" in rendered(app, run_id)["summary"]
     # reusing the run brings back its folder, read again when the story starts
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
     assert form["lore"] == str(lore)
@@ -419,6 +436,20 @@ def test_generate_with_a_lore_folder(
     assert handler(app, "show_lore")(missing) == f"*Lore folder not found: {missing}*"
     with pytest.raises(gr.Error, match="Lore folder not found"):
         start(missing)
+
+
+def test_a_lore_folder_needs_a_lore_step(
+    repo: Repository, workspace: Workspace, jobs: JobManager, tmp_path: Path
+):
+    (tmp_path / "index.md").write_text("# The World")
+    gen = workspace.config.run_defaults
+    with pytest.raises(gr.Error, match="no `type: lore` step"):
+        handler(build_app(workspace, repo, jobs), "start_run")(
+            "run/model", "run/model", "Noir", "", NOIR_EXAMPLE, 3, gen.words_per_chapter,
+            gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
+            None, False, str(tmp_path), *["(default)"] * 3, None, *["(default)"] * 3,
+            *NOIR_GUIDANCE,
+        )  # fmt: skip
 
 
 def unpack_form(values: list[Any]) -> dict[str, Any]:

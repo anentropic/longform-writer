@@ -1,5 +1,6 @@
 """A setting's lore: reading the folder, who sees it in full, and the editor's glossary."""
 
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 import pytest
@@ -164,6 +165,10 @@ class TestGlossary:
             "ash-reader", (), "One who reads the future in a burned token."
         )
 
+    def test_aliases_are_split_on_semicolons_only(self):
+        (term,) = parse_glossary("### Grey\n\n*Also: Ash, the Grey; Grey Ash.*\n\nA god.")
+        assert term.aliases == ("Ash, the Grey", "Grey Ash")
+
     def test_terms_in_text_by_name_or_alias(self):
         terms = parse_glossary(GLOSSARY)
 
@@ -288,10 +293,22 @@ def test_exports_say_what_the_lore_was(repo: Repository, lore_workspace: Workspa
     run_id = lore_run(repo, lore_workspace)
     run = repo.get_run(run_id)
     assert run is not None
-    assert "*Lore: 2 files from `/lore`" in summary_markdown(run)
+    summary = summary_markdown(run)
+    assert "*Lore: 2 files from `/lore` (~1K tokens, with 2 glossary terms)." in summary
+    assert "The editor got" not in summary  # it has no editor
+    with_editor = replace(run, editor=make_editor(lore_workspace))
+    assert "The editor got the glossary entries" in summary_markdown(with_editor)
     data = metadata(run, repo.get_steps(run_id))
     assert data["lore"] == {
         "path": "/lore",
         "files": ["cultures/burners.md", "index.md"],
         "glossary_terms": 2,
     }
+
+
+def test_listing_runs_leaves_their_lore_out(repo: Repository, lore_workspace: Workspace):
+    run_id = lore_run(repo, lore_workspace)
+    (listed,) = repo.list_runs()
+    assert (listed.id, listed.lore) == (run_id, None)
+    run = repo.get_run(run_id)
+    assert run is not None and run.lore == LORE

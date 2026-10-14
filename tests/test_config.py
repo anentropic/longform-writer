@@ -335,6 +335,11 @@ class TestLore:
         lore = load_workspace(write_workspace(tmp_path, config=config)).config.lore
         assert (lore.path, lore.glossary) == (tmp_path / "../world", "glossary.md")
 
+    def test_the_default_folder_can_be_in_the_home_folder(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "lore:\n  path: ~/world\n"
+        lore = load_workspace(write_workspace(tmp_path, config=config)).config.lore
+        assert lore.path == Path.home() / "world"
+
 
 @pytest.mark.parametrize(
     ("template", "expected"),
