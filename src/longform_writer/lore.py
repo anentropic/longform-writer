@@ -29,6 +29,18 @@ def load_lore(folder: Path, glossary: str | None = None) -> Lore:
     `glossary` is the glossary's path within the folder: its entries are parsed if it's
     there, and it's read with the rest either way.
     """
+    paths = lore_paths(folder)
+    try:
+        files = tuple((path.relative_to(folder).as_posix(), path.read_text()) for path in paths)
+    except (OSError, UnicodeDecodeError) as e:
+        raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
+    texts = dict(files)
+    terms = parse_glossary(texts[glossary]) if glossary and glossary in texts else ()
+    return Lore(path=str(folder), files=files, glossary=terms)
+
+
+def lore_paths(folder: Path) -> list[Path]:
+    """The lore's files: every markdown file under `folder` (but hidden ones), in path order."""
     if not folder.is_dir():
         raise LoreError(f"Lore folder not found: {folder}")
     paths = sorted(
@@ -39,13 +51,7 @@ def load_lore(folder: Path, glossary: str | None = None) -> Lore:
     )
     if not paths:
         raise LoreError(f"No markdown files in the lore folder {folder}")
-    try:
-        files = tuple((path.relative_to(folder).as_posix(), path.read_text()) for path in paths)
-    except (OSError, UnicodeDecodeError) as e:
-        raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
-    texts = dict(files)
-    terms = parse_glossary(texts[glossary]) if glossary and glossary in texts else ()
-    return Lore(path=str(folder), files=files, glossary=terms)
+    return paths
 
 
 def parse_glossary(text: str) -> tuple[GlossaryTerm, ...]:
@@ -66,7 +72,7 @@ def parse_glossary(text: str) -> tuple[GlossaryTerm, ...]:
         for line in lines:
             # the aliases line comes first, before the definition
             if not "".join(body).strip() and (match := _ALIASES.match(line.strip())):
-                aliases.extend(a.strip() for a in re.split(r"[;,]\s*", match.group(1)))
+                aliases.extend(a.strip() for a in match.group(1).split(";"))
             else:
                 body.append(line)
         terms.append(GlossaryTerm(name, tuple(a for a in aliases if a), "\n".join(body).strip()))
@@ -105,5 +111,10 @@ def _pattern(word: str) -> re.Pattern[str]:
 
 
 def lore_size(lore: Lore) -> int:
-    """Roughly how many tokens the lore takes up: a word is about 4/3 of one."""
-    return sum(len(text.split()) for _, text in lore.files) * 4 // 3
+    """Roughly how many tokens the lore takes up: about 4 bytes of text each."""
+    return sum(len(text.encode()) for _, text in lore.files) // 4
+
+
+def tokens_label(tokens: int) -> str:
+    """A lore's size for notes, e.g. `~220K tokens`."""
+    return f"~{max(1, round(tokens / 1000))}K tokens"

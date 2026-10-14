@@ -188,6 +188,10 @@ class PipelineStep:
         return self.config.type == "chapters"
 
     @property
+    def is_lore(self) -> bool:
+        return self.config.type == "lore"
+
+    @property
     def label(self) -> str:
         if self.config.label:
             return self.config.label
@@ -399,7 +403,7 @@ class AppConfig(_Strict):
 
     def resolve_paths(self, base: Path) -> AppConfig:
         """Return a copy with relative paths resolved against `base` (the config file's dir)."""
-        lore = self.lore.path
+        lore = self.lore.path.expanduser() if self.lore.path is not None else None
         return self.model_copy(
             update={
                 **{
@@ -408,8 +412,12 @@ class AppConfig(_Strict):
                     if not (path := getattr(self, field)).is_absolute()
                 },
                 **(
-                    {"lore": self.lore.model_copy(update={"path": base / lore})}
-                    if lore is not None and not lore.is_absolute()
+                    {
+                        "lore": self.lore.model_copy(
+                            update={"path": lore if lore.is_absolute() else base / lore}
+                        )
+                    }
+                    if lore is not None
                     else {}
                 ),
             }

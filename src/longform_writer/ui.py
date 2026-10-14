@@ -43,7 +43,7 @@ from longform_writer.export import (
 )
 from longform_writer.genres import Genre
 from longform_writer.llm import reasoning_label
-from longform_writer.lore import LoreError, load_lore, lore_size
+from longform_writer.lore import LoreError, load_lore, lore_paths, tokens_label
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
@@ -856,8 +856,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             )
             lore = None
             if lore_path and lore_path.strip():
+                if not any(step.is_lore for step in pipeline):
+                    # the chapters would get neither the lore nor a brief written from it
+                    raise gr.Error(
+                        "The pipeline in config.yaml has no `type: lore` step to write the "
+                        "lore brief: add one before the chapters, or clear the Lore folder"
+                    )
                 try:
-                    lore = load_lore(Path(lore_path.strip()).expanduser(), config.lore.glossary)
+                    lore = load_lore(_lore_folder(lore_path), config.lore.glossary)
                 except LoreError as e:
                     raise gr.Error(str(e)) from e
             steps = plan_steps(
@@ -953,6 +959,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             ]
             if current_key is not None:
                 hidden[view_outputs.index(proposal_key)] = None
+            # listed without its lore
+            run = repo.get_run(run.id) if run is not None else None
             if run is None:
                 return hidden
             steps = repo.get_steps(run.id)
@@ -1255,13 +1263,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
 
         def show_lore(path: str | None) -> str:
-            return _lore_info(
-                Path(path.strip()).expanduser() if path and path.strip() else None,
-                config.lore.glossary,
-            )
+            folder = _lore_folder(path) if path and path.strip() else None
+            return _lore_info(folder, config.lore.glossary)
 
-        lore_folder.blur(show_lore, inputs=lore_folder, outputs=lore_info)
-        lore_folder.submit(show_lore, inputs=lore_folder, outputs=lore_info)
+        # also when Reuse or Sequel fills it in
+        lore_folder.change(show_lore, inputs=lore_folder, outputs=lore_info)
         not_sequel_btn.click(not_a_sequel, outputs=sequel_source)
 
         runs_table.select(
@@ -3298,16 +3304,27 @@ def _has_sequel_background(run: RunRecord) -> bool:
     return bool(run.synopsis or run.author_notes)
 
 
+def _lore_folder(path: str) -> Path:
+    """A lore folder typed into the form, made absolute so Reuse finds it again."""
+    return Path(path.strip()).expanduser().absolute()
+
+
 def _lore_info(path: Path | None, glossary: str | None) -> str:
-    """What the New story form's lore folder holds, or why it can't be read."""
+    """
+    What the New story form's lore folder holds, or why it can't be read.
+
+    From the files' sizes, without reading them: it's shown as the box changes.
+    """
     if path is None:
         return ""
     try:
-        lore = load_lore(path, glossary)
+        paths = lore_paths(path)
     except LoreError as e:
         return f"*{e}*"
-    terms = f", {len(lore.glossary)} glossary terms" if lore.glossary else ""
-    return f"*{len(lore.files)} files, ~{max(1, round(lore_size(lore) / 1000))}K tokens{terms}.*"
+    note = f"*{len(paths)} files, {tokens_label(sum(p.stat().st_size for p in paths) // 4)}.*"
+    if glossary and not (path / glossary).is_file():
+        note += f" *No glossary at `{glossary}`: the editor won't get glossary entries.*"
+    return note
 
 
 def _sequel_note(previous: PreviousStory) -> str:

@@ -575,8 +575,20 @@ class Repository:
         return _run_from_row(row) if row else None
 
     def list_runs(self) -> list[RunRecord]:
+        """
+        Every run, newest first, without its lore (`lore` is None): `get_run` reads it.
+
+        A lore is a whole corpus, so listing doesn't read it (the UI lists runs on every
+        refresh).
+        """
         with self._connect() as conn:
-            rows = conn.execute(f"{_RUN_SELECT} ORDER BY runs.created_at DESC").fetchall()
+            columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
+            listed = ", ".join(
+                "NULL AS lore_json" if column == "lore_json" else f"runs.{column}"
+                for column in columns
+            )
+            query = _RUN_SELECT.replace("SELECT runs.*", f"SELECT {listed}", 1)
+            rows = conn.execute(f"{query} ORDER BY runs.created_at DESC").fetchall()
         return [_run_from_row(row) for row in rows]
 
     def set_published(self, run_id: str, published: bool) -> None:
