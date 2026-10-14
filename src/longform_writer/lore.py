@@ -1,7 +1,7 @@
 """A setting's lore: a folder of markdown files, with an optional glossary among them."""
 
 import re
-from functools import cache
+from functools import lru_cache
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -17,11 +17,14 @@ class LoreError(ValueError):
 
 
 # a glossary entry is a `### Term` heading, optionally followed by `*Also: alias; alias.*`
-_TERM_HEADING = re.compile(r"^###\s+(.+?)\s*$")
+_TERM_HEADING = re.compile(r"^###\s+(.+?)(?:\s+#+)?\s*$")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 _SECTION_HEADING = re.compile(r"^#{1,3}\s")
 _ALIASES = re.compile(r"^\*Also:\s*(.+?)\.?\*\s*$", re.IGNORECASE)
 # shorter terms and aliases aren't matched in a chapter's text
 MIN_TERM_LEN = 3
+# more is no setting's lore: a folder like `~` mistyped for one
+MAX_FILES = 2000
 
 
 def load_lore(folder: Path, glossary: str | None = None) -> Lore:
@@ -33,7 +36,10 @@ def load_lore(folder: Path, glossary: str | None = None) -> Lore:
     """
     paths = lore_paths(folder)
     try:
-        files = tuple((path.relative_to(folder).as_posix(), path.read_text()) for path in paths)
+        files = tuple(
+            (path.relative_to(folder).as_posix(), path.read_text(encoding="utf-8"))
+            for path in paths
+        )
     except (OSError, UnicodeDecodeError) as e:
         raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
     texts = dict(files)
@@ -70,6 +76,10 @@ def lore_paths(folder: Path) -> list[Path]:
                 for name in files
                 if name.endswith(".md") and not name.startswith(".") and (root / name).is_file()
             )
+            if len(paths) > MAX_FILES:
+                raise LoreError(
+                    f"More than {MAX_FILES} markdown files in {folder}: is it the lore folder?"
+                )
     except OSError as e:
         raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
     paths.sort()
@@ -101,14 +111,19 @@ def parse_glossary(text: str) -> tuple[GlossaryTerm, ...]:
                 body.append(line)
         terms.append(GlossaryTerm(name, tuple(a for a in aliases if a), "\n".join(body).strip()))
 
-    fenced = False
+    fence: str | None = None  # the open code fence, closed by one like it
     for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
-        if not fenced and _SECTION_HEADING.match(line):
+        if match := _FENCE.match(line):
+            mark = match.group(1)
+            if fence is None:
+                fence = mark
+            elif mark[0] == fence[0] and len(mark) >= len(fence):
+                fence = None
+        if fence is None and _SECTION_HEADING.match(line):
             close()
             heading = _TERM_HEADING.match(line)
-            name, lines = (heading.group(1) if heading else None), []
+            # `### *Term*` is the term
+            name, lines = (heading.group(1).strip("*_ ") if heading else None), []
         elif name is not None:
             lines.append(line)
     close()
@@ -129,16 +144,18 @@ def terms_in(text: str, glossary: Sequence[GlossaryTerm]) -> list[GlossaryTerm]:
     ]
 
 
-@cache  # a run's glossary is the same for every chapter
+@lru_cache(maxsize=4096)  # a run's glossary is the same for every chapter
 def _pattern(word: str) -> re.Pattern[str]:
     if len(word) < MIN_TERM_LEN:
         return re.compile(r"(?!)")  # never matches
     flags = 0 if any(c.isupper() for c in word) else re.IGNORECASE
     if re.search(r"[^aeiou\W]y$", word, re.IGNORECASE):  # votary, votaries
-        stem, tail = re.escape(word[:-1]), "(?:y|ies)"
+        stem, tail = word[:-1], "(?:y|ies)"
     else:
-        stem = re.escape(word)
+        stem = word
         tail = "(?:e?s)?" if word[-1].isalpha() and not word.endswith("s") else ""
+    # a term of several words may be split across lines
+    stem = r"\s+".join(re.escape(part) for part in stem.split())
     return re.compile(r"(?<![\w-])" + stem + tail + r"(?![\w-])", flags)
 
 

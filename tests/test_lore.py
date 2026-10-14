@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from longform_writer import lore as lore_module
 from longform_writer.config import load_workspace
 from longform_writer.domain import GlossaryTerm, Lore, NewRun
 from longform_writer.editor import editor_message
@@ -158,6 +159,15 @@ class TestLoadLore:
         with pytest.raises(LoreError, match="Cannot read the lore folder .*Permission denied"):
             load_lore(tmp_path)
 
+    def test_refuses_a_folder_too_big_to_be_lore(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        monkeypatch.setattr(lore_module, "MAX_FILES", 2)
+        for name in ("a", "b", "c"):
+            (tmp_path / f"{name}.md").write_text("# Notes")
+        with pytest.raises(LoreError, match="More than 2 markdown files"):
+            load_lore(tmp_path)
+
     def test_refuses_a_missing_or_empty_folder(self, tmp_path: Path):
         with pytest.raises(LoreError, match="not found"):
             load_lore(tmp_path / "nowhere")
@@ -189,6 +199,16 @@ class TestGlossary:
         assert term.definition.endswith("### not a term\n```\n\nKept.")
         assert other.name == "Veil"
 
+    def test_a_fence_is_closed_by_one_like_it(self):
+        (term,) = parse_glossary("### Ward\n\n````\n~~~\n```\n### not a term\n````\n\nKept.")
+        assert term.definition.endswith("### not a term\n````\n\nKept.")
+
+    def test_a_heading_s_closing_hashes_and_emphasis_arent_the_name(self):
+        assert [t.name for t in parse_glossary("### Votary ###\n\nV.\n\n### *Veil*\n\nW.")] == [
+            "Votary",
+            "Veil",
+        ]
+
     def test_terms_in_text_by_name_or_alias(self):
         terms = parse_glossary(GLOSSARY)
 
@@ -208,6 +228,11 @@ class TestGlossary:
         assert [t.name for t in terms_in("A votary knelt.", terms)] == ["votary"]
         assert [t.name for t in terms_in("Two Alloys.", terms)] == ["Alloy"]
         assert terms_in("votar", terms) == []
+
+    def test_a_term_of_several_words_may_be_split_across_lines(self):
+        terms = parse_glossary("### Silver Gate\n\nA gate.")
+        assert terms_in("by the Silver\nGate", terms) == list(terms)
+        assert terms_in("by the Silver  Gates", terms) == list(terms)
 
     def test_the_editor_gets_the_entries_for_the_terms_its_chapter_uses(
         self, repo: Repository, lore_workspace: Workspace
