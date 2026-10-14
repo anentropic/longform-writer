@@ -389,7 +389,7 @@ def test_separate_planner_and_writer_models(
 
 LORE_UI_CONFIG = (
     MINIMAL_CONFIG.replace("  chapters:\n", "  lore_brief:\n    type: lore\n  chapters:\n")
-    + "lore:\n  glossary: glossary.md\n"
+    + "lore:\n  glossary: ./glossary.md\n"
 )
 
 
@@ -413,12 +413,14 @@ def test_generate_with_a_lore_folder(repo: Repository, jobs: JobManager, tmp_pat
 
     # from the files' sizes; the glossary the config names isn't there
     assert handler(app, "show_lore")(f" {lore} ") == (
-        "*1 files, ~1K tokens.* *No glossary at `glossary.md`: the editor won't get glossary "
-        "entries.*"
+        "*1 files, ~1K tokens.* *No glossary at `./glossary.md`: the editor won't get "
+        "glossary entries.*"
     )
     (lore / "glossary.md").write_text("### Veil\n\nWhat hides the world.")
     assert handler(app, "show_lore")(str(lore)) == "*2 files, ~1K tokens.*"
-    run_id = start(f" {lore} ")
+    # a relative folder is from the config file's, as config.yaml's own is
+    assert handler(app, "show_lore")("../lore") == "*2 files, ~1K tokens.*"
+    run_id = start(" ../lore ")
     jobs.wait(run_id, timeout=10)
     run = repo.get_run(run_id)
     assert run is not None and run.lore is not None
@@ -430,7 +432,8 @@ def test_generate_with_a_lore_folder(repo: Repository, jobs: JobManager, tmp_pat
     assert "*Lore: 2 files from" in rendered(app, run_id)["summary"]
     # reusing the run brings back its folder, read again when the story starts
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
-    assert form["lore"] == str(lore)
+    assert Path(form["lore"]).resolve() == lore.resolve()
+    assert Path(form["lore"]).is_absolute()
 
     missing = str(tmp_path / "nowhere")
     assert handler(app, "show_lore")(missing) == f"*Lore folder not found: {missing}*"

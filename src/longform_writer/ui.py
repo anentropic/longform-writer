@@ -43,7 +43,7 @@ from longform_writer.export import (
 )
 from longform_writer.genres import Genre
 from longform_writer.llm import reasoning_label
-from longform_writer.lore import LoreError, load_lore, lore_paths, tokens_label
+from longform_writer.lore import LoreError, has_glossary, load_lore, lore_paths, tokens_label
 from longform_writer.pipeline import (
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
@@ -863,7 +863,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "lore brief: add one before the chapters, or clear the Lore folder"
                     )
                 try:
-                    lore = load_lore(_lore_folder(lore_path), config.lore.glossary)
+                    lore = load_lore(
+                        _lore_folder(lore_path, workspace.config_dir), config.lore.glossary
+                    )
                 except LoreError as e:
                     raise gr.Error(str(e)) from e
             steps = plan_steps(
@@ -1263,7 +1265,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
 
         def show_lore(path: str | None) -> str:
-            folder = _lore_folder(path) if path and path.strip() else None
+            folder = _lore_folder(path, workspace.config_dir) if path and path.strip() else None
             return _lore_info(folder, config.lore.glossary)
 
         # not on each keystroke: a partial path like `/` would have the whole disk searched
@@ -3310,9 +3312,13 @@ def _has_sequel_background(run: RunRecord) -> bool:
     return bool(run.synopsis or run.author_notes)
 
 
-def _lore_folder(path: str) -> Path:
-    """A lore folder typed into the form, made absolute so Reuse finds it again."""
-    return Path(path.strip()).expanduser().absolute()
+def _lore_folder(path: str, base: Path) -> Path:
+    """
+    A lore folder typed into the form, made absolute so Reuse finds it again.
+
+    A relative one is from `base` (the config file's folder), as `lore.path` in it is.
+    """
+    return base / Path(path.strip()).expanduser()
 
 
 def _lore_info(path: Path | None, glossary: str | None) -> str:
@@ -3325,10 +3331,13 @@ def _lore_info(path: Path | None, glossary: str | None) -> str:
         return ""
     try:
         paths = lore_paths(path)
+        size = sum(p.stat().st_size for p in paths)
     except LoreError as e:
         return f"*{e}*"
-    note = f"*{len(paths)} files, {tokens_label(sum(p.stat().st_size for p in paths) // 4)}.*"
-    if glossary and not (path / glossary).is_file():
+    except OSError as e:  # e.g. a file removed since it was listed
+        return f"*Cannot read the lore folder {path}: {e}*"
+    note = f"*{len(paths)} files, {tokens_label(size // 4)}.*"
+    if glossary and not has_glossary(path, paths, glossary):
         note += f" *No glossary at `{glossary}`: the editor won't get glossary entries.*"
     return note
 

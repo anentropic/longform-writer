@@ -1,6 +1,8 @@
 """A setting's lore: a folder of markdown files, with an optional glossary among them."""
 
 import re
+from functools import cache
+from pathlib import PurePosixPath
 from typing import TYPE_CHECKING
 
 from longform_writer.domain import GlossaryTerm, Lore
@@ -35,8 +37,20 @@ def load_lore(folder: Path, glossary: str | None = None) -> Lore:
     except (OSError, UnicodeDecodeError) as e:
         raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
     texts = dict(files)
-    terms = parse_glossary(texts[glossary]) if glossary and glossary in texts else ()
+    key = glossary_key(glossary)
+    terms = parse_glossary(texts[key]) if key in texts else ()
     return Lore(path=str(folder), files=files, glossary=terms)
+
+
+def glossary_key(glossary: str | None) -> str | None:
+    """A glossary's path within the folder as the lore's files are keyed (`./a.md` is `a.md`)."""
+    return PurePosixPath(glossary).as_posix() if glossary else None
+
+
+def has_glossary(folder: Path, paths: Sequence[Path], glossary: str | None) -> bool:
+    """Whether the lore files `paths` (in `folder`) include the glossary `load_lore` reads."""
+    key = glossary_key(glossary)
+    return key is not None and any(p.relative_to(folder).as_posix() == key for p in paths)
 
 
 def lore_paths(folder: Path) -> list[Path]:
@@ -102,6 +116,7 @@ def terms_in(text: str, glossary: Sequence[GlossaryTerm]) -> list[GlossaryTerm]:
     ]
 
 
+@cache  # a run's glossary is the same for every chapter
 def _pattern(word: str) -> re.Pattern[str]:
     if len(word) < MIN_TERM_LEN:
         return re.compile(r"(?!)")  # never matches

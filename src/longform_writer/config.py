@@ -431,6 +431,8 @@ class Workspace:
     config: AppConfig
     prompts: dict[str, str]
     genres: dict[str, Genre]
+    # the config file's folder, which relative paths (e.g. a lore folder's) start from
+    config_dir: Path = Path()
 
 
 def load_config(path: Path) -> AppConfig:
@@ -454,7 +456,9 @@ def load_workspace(config_path: Path) -> Workspace:
     except (OSError, ValueError) as e:
         raise ConfigError(str(e)) from e
     validate_workspace(config, prompts, genres)
-    return Workspace(config=config, prompts=prompts, genres=genres)
+    return Workspace(
+        config=config, prompts=prompts, genres=genres, config_dir=config_path.resolve().parent
+    )
 
 
 def validate_workspace(
