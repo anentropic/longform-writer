@@ -14,6 +14,7 @@ from longform_writer.export import metadata, summary_markdown
 from longform_writer.lore import LoreError, load_lore, parse_glossary, terms_in
 from longform_writer.pipeline import generate_run, plan_completion, plan_steps, revision_history
 from longform_writer.prompts import GLOSSARY_HEADING, lore_block, lore_note
+from longform_writer.revise import editor_pass
 
 from .conftest import (
     MINIMAL_PROMPTS,
@@ -329,6 +330,24 @@ class TestPipeline:
         assert sent
         assert all("## ash-reader\n\nOne who reads ash." in message for message in sent)
 
+    @pytest.mark.anyio
+    async def test_a_write_tab_editor_pass_gets_the_glossary(
+        self, repo: Repository, lore_workspace: Workspace
+    ):
+        def reply(_m: Any, p: str) -> str:
+            if p.startswith("Title it"):
+                return "Title: T\nTeaser: T.\nSynopsis:\nS.\nAuthor's notes:\nN."
+            return "An ash-reader spoke."
+
+        run_id = lore_run(repo, lore_workspace)  # no editor while it was written
+        await generate_run(run_id, repo, FakeLLM(reply=reply))
+        number = repo.start_round(run_id, "editor", "ed/model")
+        llm = FakeLLM(reply=reply)
+        await editor_pass(repo, lore_workspace, run_id, number, llm)
+        sent = [user_prompts(m)[-1] for _, m in llm.editor_calls]
+        assert sent
+        assert all("## ash-reader\n\nOne who reads ash." in message for message in sent)
+
     def test_completion_keeps_the_lore(self, repo: Repository, lore_workspace: Workspace):
         run_id = lore_run(repo, lore_workspace)
         finish_run(repo)
@@ -357,6 +376,7 @@ def test_exports_say_what_the_lore_was(repo: Repository, lore_workspace: Workspa
     assert "The editor got the glossary entries" in summary_markdown(with_editor)
     data = metadata(run, repo.get_steps(run_id))
     assert data["lore"] == {
+        "name": "",
         "path": "/lore",
         "files": ["cultures/burners.md", "index.md"],
         "glossary_terms": 2,

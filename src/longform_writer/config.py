@@ -165,11 +165,17 @@ class SequelConfig(_Strict):
     """Pipeline steps (before the chapters) whose outputs it carries, e.g. the characters."""
 
 
-class LoreConfig(_Strict):
-    """A setting's lore: a folder of markdown, chosen per run in the UI."""
+# the New story form's choice of no lore
+NO_LORE = "None"
 
-    path: Path | None = None
-    """The New story form's default lore folder; None: no lore unless one is entered."""
+
+class LoreConfig(_Strict):
+    """A setting's lore: a folder of markdown, chosen by name per run in the UI."""
+
+    name: str = Field(min_length=1)
+    """What the New story form's Lore dropdown calls it."""
+    path: Path
+    """The folder; a relative one is from the config file's folder."""
     glossary: str | None = None
     """
     The glossary's path within a lore folder: `### Term` entries, each optionally followed by
@@ -239,7 +245,8 @@ class AppConfig(_Strict):
     """Defaults for the chapters."""
     editor: EditorConfig = EditorConfig()
     sequel: SequelConfig = SequelConfig()
-    lore: LoreConfig = LoreConfig()
+    lore: list[LoreConfig] = []
+    """The lore folders a story can be given, by name, in the New story form."""
     generation: GenerationDefaults = GenerationDefaults()
     retries: RetrySettings = RetrySettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
@@ -344,6 +351,15 @@ class AppConfig(_Strict):
         return self
 
     @model_validator(mode="after")
+    def _check_lore(self) -> Self:
+        names = [lore.name for lore in self.lore]
+        if dupes := sorted({name for name in names if names.count(name) > 1}):
+            raise ValueError(f"lore names must be unique, found {dupes} more than once")
+        if NO_LORE in names:
+            raise ValueError(f"`{NO_LORE}` is the New story form's choice of no lore: rename it")
+        return self
+
+    @model_validator(mode="after")
     def _check_efforts(self) -> Self:
         """
         Refuse a default reasoning effort its model doesn't take (its `efforts`).
@@ -414,10 +430,14 @@ class AppConfig(_Strict):
             for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
             if not (path := getattr(self, field)).is_absolute()
         }
-        if self.lore.path is not None:
-            path = resolve_lore_path(self.lore.path, base)
-            update["lore"] = self.lore.model_copy(update={"path": path})
+        update["lore"] = [
+            lore.model_copy(update={"path": resolve_lore_path(lore.path, base)})
+            for lore in self.lore
+        ]
         return self.model_copy(update=update)
+
+    def find_lore(self, name: str) -> LoreConfig | None:
+        return next((lore for lore in self.lore if lore.name == name), None)
 
 
 @dataclass(frozen=True)
@@ -427,8 +447,6 @@ class Workspace:
     config: AppConfig
     prompts: dict[str, str]
     genres: dict[str, Genre]
-    # the config file's folder, which relative paths (e.g. a lore folder's) start from
-    config_dir: Path = Path()
 
 
 def load_config(path: Path) -> AppConfig:
@@ -452,9 +470,7 @@ def load_workspace(config_path: Path) -> Workspace:
     except (OSError, ValueError) as e:
         raise ConfigError(str(e)) from e
     validate_workspace(config, prompts, genres)
-    return Workspace(
-        config=config, prompts=prompts, genres=genres, config_dir=config_path.resolve().parent
-    )
+    return Workspace(config=config, prompts=prompts, genres=genres)
 
 
 def validate_workspace(

@@ -27,7 +27,7 @@ MIN_TERM_LEN = 3
 MAX_FILES = 2000
 
 
-def load_lore(folder: Path, glossary: str | None = None) -> Lore:
+def load_lore(folder: Path, glossary: str | None = None, name: str = "") -> Lore:
     """
     Read every markdown file under `folder` (but hidden ones), in path order.
 
@@ -37,7 +37,7 @@ def load_lore(folder: Path, glossary: str | None = None) -> Lore:
     paths = lore_paths(folder)
     try:
         files = tuple(
-            (path.relative_to(folder).as_posix(), path.read_text(encoding="utf-8"))
+            (path.relative_to(folder).as_posix(), path.read_text(encoding="utf-8-sig"))
             for path in paths
         )
     except (OSError, UnicodeDecodeError) as e:
@@ -45,7 +45,7 @@ def load_lore(folder: Path, glossary: str | None = None) -> Lore:
     texts = dict(files)
     key = glossary_key(glossary)
     terms = parse_glossary(texts[key]) if key in texts else ()
-    return Lore(path=str(folder), files=files, glossary=terms)
+    return Lore(path=str(folder), files=files, glossary=terms, name=name)
 
 
 def glossary_key(glossary: str | None) -> str | None:

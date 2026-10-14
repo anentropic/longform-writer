@@ -14,7 +14,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
-from longform_writer.config import REASONING_EFFORTS, GenerationSettings, resolve_lore_path
+from longform_writer.config import NO_LORE, REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import (
     ACTIVE_STATUSES,
     Finalise,
@@ -87,7 +87,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
     from datetime import datetime
 
-    from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
+    from longform_writer.config import LoreConfig, PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditorSettings,
@@ -302,14 +302,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             "re-reads it too (more input tokens, and the writer may echo it)",
                         )
                         not_sequel_btn = gr.Button("Not a sequel", size="sm")
-                    lore_folder = gr.Textbox(
-                        str(config.lore.path or ""),
-                        label="Lore folder",
-                        info="Optional. A folder of markdown on the setting: the planning steps "
-                        "read all of it, and write a lore brief from it that the chapters "
-                        "work from",
+                    lore_choice = gr.Dropdown(
+                        [NO_LORE, *(lore.name for lore in config.lore)],
+                        value=NO_LORE,
+                        label="Lore",
+                        info="A folder of markdown on the setting, from config.yaml's `lore` "
+                        "list: the planning steps read all of it, and write a lore brief from "
+                        "it that the chapters work from",
+                        visible=bool(config.lore),
                     )
-                    lore_info = gr.Markdown()  # filled in as the page loads
+                    lore_info = gr.Markdown()
                     story_prompt = gr.Textbox(
                         workspace.genres[genre_names[0]].example or "",
                         lines=6,
@@ -809,7 +811,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_choice: str | None,
             previous: PreviousStory | None,
             writer_sees_all_value: bool,
-            lore_path: str | None,
+            lore_name: str | None,
             planner_effort: str | None,
             writer_effort: str | None,
             editor_effort: str | None,
@@ -855,17 +857,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 replace(previous, writer_sees_all=bool(writer_sees_all_value)) if previous else None
             )
             lore = None
-            if lore_path and lore_path.strip():
+            if lore_name and lore_name != NO_LORE:
+                entry = config.find_lore(lore_name)
+                if entry is None:
+                    raise gr.Error(f"config.yaml's `lore` list has no {lore_name}")
                 if not any(step.is_lore for step in pipeline):
                     # the chapters would get neither the lore nor a brief written from it
                     raise gr.Error(
                         "The pipeline in config.yaml has no `type: lore` step to write the "
-                        "lore brief: add one before the chapters, or clear the Lore folder"
+                        f"lore brief: add one before the chapters, or choose {NO_LORE} for Lore"
                     )
                 try:
-                    lore = load_lore(
-                        _lore_folder(lore_path, workspace.config_dir), config.lore.glossary
-                    )
+                    lore = load_lore(entry.path, entry.glossary, entry.name)
                 except LoreError as e:
                     raise gr.Error(str(e)) from e
             steps = plan_steps(
@@ -1162,7 +1165,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_model,
             sequel_source,
             writer_sees_all,
-            lore_folder,
+            lore_choice,
             planner_reasoning,
             writer_reasoning,
             editor_reasoning,
@@ -1225,7 +1228,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 previous,
                 previous.writer_sees_all if previous else False,
                 # read again from the folder when the story starts
-                run.lore.path if run.lore else "",
+                _reused_lore(run, config.find_lore),
                 s.planner_reasoning or DEFAULT_CHOICE,
                 s.writer_reasoning or DEFAULT_CHOICE,
                 (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
@@ -1239,7 +1242,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             # Dataframe selections report [row, col]
             index = cast("int | Sequence[int]", evt.index)
             row, col = (index, None) if isinstance(index, int) else (index[0], index[1])
-            unchanged = [gr.update()] * (3 + len(new_story_inputs))
+            unchanged = [gr.update()] * (2 + len(new_story_inputs))
             if not 0 <= row < len(run_ids):
                 return unchanged
             if col not in (REUSE_COLUMN, SEQUEL_COLUMN):
@@ -1251,10 +1254,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if sequel and not _has_sequel_background(run):
                 gr.Warning("This story has no synopsis or author's notes yet")
                 return unchanged
-            filled = reuse_run(run, sequel=sequel)
-            # the lore folder's note, for the folder Reuse and Sequel fill in
-            info = show_lore(filled[new_story_inputs.index(lore_folder)])
-            return [gr.update(), gr.Tabs(selected="new"), *filled, info]
+            return [gr.update(), gr.Tabs(selected="new"), *reuse_run(run, sequel=sequel)]
 
         def show_sequel(previous: PreviousStory | None) -> tuple[Any, str]:
             """Show the sequel options while the form holds a previous story."""
@@ -1267,19 +1267,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
 
-        def show_lore(path: str | None) -> str:
-            folder = _lore_folder(path, workspace.config_dir) if path and path.strip() else None
-            return _lore_info(folder, config.lore.glossary)
+        def show_lore(name: str | None) -> str:
+            entry = config.find_lore(name) if name else None
+            return _lore_info(entry.path, entry.glossary) if entry else ""
 
-        # not on each keystroke: a partial path like `/` would have the whole disk searched
-        lore_folder.blur(show_lore, inputs=lore_folder, outputs=lore_info)
-        lore_folder.submit(show_lore, inputs=lore_folder, outputs=lore_info)
+        # Reuse and Sequel change it too
+        lore_choice.change(show_lore, inputs=lore_choice, outputs=lore_info)
         not_sequel_btn.click(not_a_sequel, outputs=sequel_source)
 
         runs_table.select(
             select_in_table,
             inputs=table_run_ids,
-            outputs=[selected_run, tabs, *new_story_inputs, lore_info],
+            outputs=[selected_run, tabs, *new_story_inputs],
         ).then(force_render, inputs=render_inputs, outputs=view_outputs)
         refresh.click(force_render, inputs=render_inputs, outputs=view_outputs)
         timer.tick(
@@ -1288,7 +1287,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=view_outputs,
         )
         app.load(force_render, inputs=render_inputs, outputs=view_outputs)
-        app.load(show_lore, inputs=lore_folder, outputs=lore_info)
 
         def continue_run(run_id: str | None) -> None:
             """Carry on with the run's pending steps, after adding any the pipeline now has."""
@@ -3311,23 +3309,22 @@ def _has_sequel_background(run: RunRecord) -> bool:
     return bool(run.synopsis or run.author_notes)
 
 
-def _lore_folder(path: str, base: Path) -> Path:
-    """
-    A lore folder typed into the form, made absolute so Reuse finds it again.
+def _reused_lore(run: RunRecord, find_lore: Callable[[str], LoreConfig | None]) -> str:
+    """The Lore choice that reuses `run`'s: by name, while config.yaml still has it."""
+    if run.lore is None:
+        return NO_LORE
+    if find_lore(run.lore.name) is None:
+        gr.Warning(f"This story's lore, {run.lore.name or run.lore.path}, isn't in config.yaml now")
+        return NO_LORE
+    return run.lore.name
 
-    A relative one is from `base` (the config file's folder), as `lore.path` in it is.
-    """
-    return resolve_lore_path(Path(path.strip()), base)
 
-
-def _lore_info(path: Path | None, glossary: str | None) -> str:
+def _lore_info(path: Path, glossary: str | None) -> str:
     """
-    What the New story form's lore folder holds, or why it can't be read.
+    What the lore folder chosen in the New story form holds, or why it can't be read.
 
-    From the files' sizes, without reading them: it's shown as the box changes.
+    From the files' sizes, without reading them: it's shown as the choice changes.
     """
-    if path is None:
-        return ""
     try:
         paths = lore_paths(path)
         size = sum(p.stat().st_size for p in paths)

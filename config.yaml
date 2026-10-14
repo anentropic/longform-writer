@@ -164,17 +164,19 @@ editor:
 sequel:
   context_steps: [characters]
 
-# A setting's lore: a folder of markdown files (a worldbuilding corpus), chosen per run in the
-# New story form. The planning steps (brainstorm to the lore brief) read all of it, after the
-# background context; the lore brief step then writes what this story needs from it, and the
-# chapters and Finalise work from that brief (and the background) instead of the full lore.
-# The lore is snapshotted when the story starts. Every planning step replays it, so it costs
-# its size in input tokens per step (cached, mostly): use a planner whose context holds it.
-lore:
-  # path: ../aporopia/paroksha-loka   # the form's default folder; relative to this file
-  # the glossary within the folder (### Term entries, optional *Also: a; b.* line under
-  # each): the chapter editor gets the entries for the terms each chapter uses
-  glossary: appendices/glossary.md
+# Settings' lore: folders of markdown files (worldbuilding corpora), one chosen per story by
+# name in the New story form's Lore dropdown (None by default). The planning steps
+# (brainstorm to the lore brief) read all of it, after the background context; the lore brief
+# step then writes what this story needs from it, and the chapters and Finalise work from
+# that brief (and the background) instead of the full lore. The lore is snapshotted when the
+# story starts. Every planning step replays it, so it costs its size in input tokens per step
+# (cached, mostly): use a planner whose context holds it.
+lore: []
+#   - name: Paroksha-loka
+#     path: ../aporopia/paroksha-loka   # relative to this file
+#     # the glossary within the folder (### Term entries, optional *Also: a; b.* line under
+#     # each): the chapter editor gets the entries for the terms each chapter uses
+#     glossary: appendices/glossary.md
 
 # Story defaults for new runs, each changeable in the New story form but min_response_chars.
 generation:

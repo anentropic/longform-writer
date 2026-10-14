@@ -329,6 +329,7 @@ class Lore:
     path: str  # the folder it was read from
     files: tuple[tuple[str, str], ...]  # (path within the folder, text), in path order
     glossary: tuple[GlossaryTerm, ...] = ()
+    name: str = ""  # as config.yaml's `lore` list names it
 
 
 @dataclass(frozen=True)
