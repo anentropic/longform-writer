@@ -308,6 +308,31 @@ class PreviousStory:
 
 
 @dataclass(frozen=True)
+class GlossaryTerm:
+    """A term from a lore folder's glossary, with the other names it goes by."""
+
+    name: str
+    aliases: tuple[str, ...]
+    definition: str
+
+
+@dataclass(frozen=True)
+class Lore:
+    """
+    A setting's lore: a folder of markdown, snapshotted when the run is created.
+
+    The steps before the chapters read it in full (among them the `type: lore` step, which
+    writes the story's lore brief from it); the chapters and later steps see a note instead.
+    The glossary's entries go to the chapter editor for the terms each chapter uses.
+    """
+
+    path: str  # the folder it was read from
+    files: tuple[tuple[str, str], ...]  # (path within the folder, text), in path order
+    glossary: tuple[GlossaryTerm, ...] = ()
+    name: str = ""  # as config.yaml's `lore` list names it
+
+
+@dataclass(frozen=True)
 class NewRun:
     id: str
     # the defaults for steps without a model of their own: every step but the chapters, and
@@ -322,6 +347,7 @@ class NewRun:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None
     previous_story: PreviousStory | None = None  # a sequel's
+    lore: Lore | None = None
     custom_title: str | None = None  # the user's own title (a sequel's, from the previous one)
 
 
@@ -346,6 +372,7 @@ class RunRecord:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None  # None: chapters aren't edited
     previous_story: PreviousStory | None = None  # a sequel's
+    lore: Lore | None = None  # the setting's, read in full by the planning steps
     copied_from: str | None = None  # the run this one is a copy of (Revise's Apply to a copy)
     published_at: datetime | None = None  # when it was put in the Library (None: it isn't)
     # when a step last got new text (its latest version's; None: no versions)

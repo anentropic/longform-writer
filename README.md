@@ -29,6 +29,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Optionally override the model for individual steps.
   - Pick a genre and enter your story prompt.
   - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt.
+  - Optionally pick a **Lore**: a folder of markdown on the story's setting, too big to paste as background, from those listed in `config.yaml`. See [Lore](#lore).
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from `genres.yaml`, and the edited guidance is what the run uses and saves.
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model, reasoning and max tokens per reply default to `editor.model`, `editor.reasoning` and `editor.max_tokens` in `config.yaml`. The editor's max tokens is its own: the story's doesn't apply to it.
   - Set the number of **Chapters**.
@@ -57,6 +58,27 @@ Background context goes into the brainstorm prompt, and every step replays the c
 
 A sequel of a sequel gets only its immediate predecessor in full: earlier stories carry over through the author's notes, which Finalise writes with the whole series in mind. The Summary tab says what the steps saw, and **↩ Reuse** on a sequel keeps its previous story.
 
+### Lore
+
+For a setting with more worldbuilding than fits in a page of background, list its folder of markdown files (every `.md` under it, but hidden ones) under `lore` in `config.yaml`, by name:
+
+```yaml
+lore:
+  - name: Paroksha-loka
+    path: ../aporopia/paroksha-loka   # relative to config.yaml
+    glossary: appendices/glossary.md  # optional, within the folder
+```
+
+The New story form's **Lore** dropdown (shown once there's a lore listed) then offers each by name, and **None** (the default). A note under it says how many files the chosen folder has and roughly how many tokens they come to, and whether its glossary (below) is there. A story with lore needs a `type: lore` step in the pipeline (the shipped one has it): without one it's refused, since the chapters would get neither the lore nor a brief.
+
+The planning steps read the lore in full, after the background context, as a sequel's read its previous story. The last of them, **Lore brief** (`prompts/lore_brief.md`, after Characters), writes the story's own reference from it: what the lore says about everything the plan touches, how settled each thing is, the questions the lore leaves open that the story mustn't answer, which terms are the author's and not the characters', and the names. From then on the chapters and Finalise see a note in place of the lore, and work from the brief, which they replay like any planning step: you can review it, and Suggest edits to it, like the plan. Keep a short summary of the setting (a primer) in the background context: every step sees that.
+
+The lore is read when the story starts, and kept with it, so editing the folder later doesn't change the story; **↩ Reuse** and **➕ Sequel** choose the same lore, by name, read again when the new story starts (None, with a warning, if `config.yaml` no longer lists it). Every planning step replays the lore, so each costs its size in input tokens (a 200K-token corpus is about 1.2M tokens over the six planning steps, most of them cached): use a planner whose context holds it with room to spare.
+
+If the lore has a glossary (its `glossary` in `config.yaml`, the path within the folder: `### Term` entries, each optionally followed by an `*Also: alias; alias.*` line, aliases separated by semicolons), the chapter editor gets the entries for the terms each chapter uses, by name or alias, along with the lore brief. `prompts/editor.md` asks it to fix the lore's terms misused or superseded, things the brief marks as rumour or unresolved stated as fact or answered, and author-only terms in the narration.
+
+The Summary tab and `metadata.json` say which folder was read, and which files.
+
 ### The Library
 
 The **Library** tab is for reading. It lists the published stories, most recently written first, each with when it was written (a copy, when its original was) and last updated, its genre, title and teaser. Tick **Published** on a story in the Workspace to add it (once it has a chapter); untick it to take it out. A copy or a fork starts unpublished.
@@ -76,6 +98,7 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 | Critique | `critique.md` | How a human would approach it; LLM tropes to avoid |
 | Final plan | `final_plan.md` | Revised intention and chapter plan |
 | Characters | `characters.md` | Character profiles |
+| Lore brief | `lore_brief.md` | What the story needs from the setting's lore (only for a story with a [lore folder](#lore)) |
 | Chapters | `chapter_first.md`, `chapter.md`, `chapter_last.md` | One turn per chapter |
 | Finalise | `title.md` | A title, a tweet-length teaser, a synopsis, and author's notes summarising the inputs and planning decisions |
 
