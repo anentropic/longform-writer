@@ -1266,15 +1266,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             folder = _lore_folder(path) if path and path.strip() else None
             return _lore_info(folder, config.lore.glossary)
 
-        # also when Reuse or Sequel fills it in
-        lore_folder.change(show_lore, inputs=lore_folder, outputs=lore_info)
+        # not on each keystroke: a partial path like `/` would have the whole disk searched
+        lore_folder.blur(show_lore, inputs=lore_folder, outputs=lore_info)
+        lore_folder.submit(show_lore, inputs=lore_folder, outputs=lore_info)
         not_sequel_btn.click(not_a_sequel, outputs=sequel_source)
 
         runs_table.select(
             select_in_table,
             inputs=table_run_ids,
             outputs=[selected_run, tabs, *new_story_inputs],
-        ).then(force_render, inputs=render_inputs, outputs=view_outputs)
+        ).then(force_render, inputs=render_inputs, outputs=view_outputs).then(
+            # Reuse and Sequel fill in the lore folder
+            show_lore,
+            inputs=lore_folder,
+            outputs=lore_info,
+        )
         refresh.click(force_render, inputs=render_inputs, outputs=view_outputs)
         timer.tick(
             render,
