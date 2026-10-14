@@ -309,7 +309,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         "read all of it, and write a lore brief from it that the chapters "
                         "work from",
                     )
-                    lore_info = gr.Markdown(_lore_info(config.lore.path, config.lore.glossary))
+                    lore_info = gr.Markdown()  # filled in as the page loads
                     story_prompt = gr.Textbox(
                         workspace.genres[genre_names[0]].example or "",
                         lines=6,
@@ -1288,6 +1288,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=view_outputs,
         )
         app.load(force_render, inputs=render_inputs, outputs=view_outputs)
+        app.load(show_lore, inputs=lore_folder, outputs=lore_info)
 
         def continue_run(run_id: str | None) -> None:
             """Carry on with the run's pending steps, after adding any the pipeline now has."""
