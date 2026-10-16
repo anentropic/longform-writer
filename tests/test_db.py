@@ -1,6 +1,7 @@
 """Tests for SQLite persistence."""
 
 import dataclasses
+import json
 import sqlite3
 import uuid
 from datetime import datetime
@@ -20,7 +21,7 @@ from longform_writer.domain import (
     Usage,
 )
 
-from .conftest import NOIR, create_run, finish_run, make_editor, make_steps
+from .conftest import NOIR, create_run, finish_run, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -187,8 +188,8 @@ PRAGMA user_version = 1;
 """
 
 
-def _undo_schema_21(conn: sqlite3.Connection) -> None:
-    """Store genres as a version 20 database did: a run's guidance as JSON, no genre tables."""
+def _undo_schema_25(conn: sqlite3.Connection) -> None:
+    """Store genres as a version 24 database did: a run's guidance as JSON, no genre tables."""
     conn.execute("ALTER TABLE runs ADD COLUMN genre_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute(
         """UPDATE runs SET genre_json = (
@@ -317,8 +318,8 @@ class TestGenres:
 def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
     with sqlite3.connect(repo.path) as conn:
-        _undo_schema_21(conn)
-        conn.execute("PRAGMA user_version = 20")
+        _undo_schema_25(conn)
+        conn.execute("PRAGMA user_version = 24")
         assert conn.execute("SELECT genre_json FROM runs").fetchone() == (
             '{"brainstorm":"Rain and regret.","chapter_last":"End badly."}',
         )
@@ -528,8 +529,10 @@ def test_stale_active_runs_marked_interrupted(repo: Repository, workspace: Works
 
 def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)
+    assert repo.run_exists("run1")
     repo.delete_run("run1")
     assert repo.get_run("run1") is None
+    assert not repo.run_exists("run1")
     assert repo.get_steps("run1") == []
 
 
@@ -772,6 +775,9 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
     # back to how a version 6 database stored them
     with sqlite3.connect(repo.path) as conn:
         conn.execute("ALTER TABLE revision_edits DROP COLUMN comment")
+        _drop_round_settings(conn)
+        conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
+        conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN reasoning")
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN targets")
@@ -792,7 +798,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE steps DROP COLUMN review_from")
         conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
         conn.execute("ALTER TABLE steps DROP COLUMN accepting")
-        _undo_schema_21(conn)
+        _undo_schema_25(conn)
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
@@ -879,6 +885,9 @@ class TestPublished:
             )
         # back to how a version 11 database stored them: no published_at, no run_id
         with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
+            conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN reasoning")
             conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
@@ -895,7 +904,7 @@ class TestPublished:
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
             conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
             conn.execute("ALTER TABLE steps DROP COLUMN accepting")
-            _undo_schema_21(conn)
+            _undo_schema_25(conn)
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -920,6 +929,9 @@ class TestPublished:
         repo.copy_run("copy2", "copy3")  # its original kept: the earliest still here
         # back to how a version 12 database stored them
         with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
+            conn.execute("ALTER TABLE revision_rounds DROP COLUMN provider")
+            conn.execute("ALTER TABLE step_versions DROP COLUMN provider")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN max_tokens")
             conn.execute("ALTER TABLE revision_rounds DROP COLUMN reasoning")
             conn.execute("ALTER TABLE runs DROP COLUMN custom_title")
@@ -932,7 +944,7 @@ class TestPublished:
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
             conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
             conn.execute("ALTER TABLE steps DROP COLUMN accepting")
-            _undo_schema_21(conn)
+            _undo_schema_25(conn)
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 
@@ -949,18 +961,87 @@ class TestPublished:
         assert pending == (None,)
 
 
-def test_step_settings_leave_a_pending_editor_pass_on_its_editor(
-    repo: Repository, workspace: Workspace
-):
-    create_run(repo, workspace, mode="interactive")
-    repo.add_version("run1", 3, source="writer", model_id="m", output="Draft.")
-    repo.set_step_status("run1", 3, "review")
-    editor = make_editor(workspace)
-    repo.request_edits("run1", 3, editor, accepting=False)
-    step = repo.get_steps("run1")[2].step
-    repo.set_step_settings("run1", [(3, "new/model", step.settings)])
+def _drop_round_settings(conn: sqlite3.Connection) -> None:
+    """Back to a version 21 database: rounds with no temperature, min_p or redo_of; no lore."""
+    for column in ("temperature", "min_p", "redo_of"):
+        conn.execute(f"ALTER TABLE revision_rounds DROP COLUMN {column}")
+    conn.execute("DROP TABLE run_lore")
 
-    record = repo.get_steps("run1")[2]
-    assert record.step.model_id == "new/model"
-    pending = record.pending_edits
-    assert pending is not None and pending.model_id == "ed/model"
+
+def _pending_editor_pass(
+    conn: sqlite3.Connection, step_index: int, proposals: list[dict[str, str]] | None
+) -> None:
+    """An editor pass in review as a version 21 database kept it: a version with no text."""
+    conn.execute(
+        """INSERT INTO step_versions (run_id, step_index, version, source, model_id, feedback,
+            created_at, proposals, editor_json)
+        VALUES ('run1', ?, 2, 'editor', 'ed/model', 'Redo these.', '2026-01-01T00:00:00+00:00',
+            ?, '{"settings": {"reasoning": "high", "max_tokens": 900, "temperature": 0.4,
+                "min_p": 0.2}}')""",
+        (
+            step_index,
+            None
+            if proposals is None
+            else json.dumps([{**p, "status": "proposed"} for p in proposals]),
+        ),
+    )
+    conn.execute(
+        "UPDATE steps SET accepting = 1 WHERE run_id = 'run1' AND step_index = ?", (step_index,)
+    )
+
+
+class TestEditorPassesInReviewBecomeRounds:
+    def test_one_awaiting_a_decision_is_a_ready_round(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace, mode="interactive")
+        repo.add_version("run1", 3, source="writer", model_id="m", output="One two.")
+        repo.set_step_status("run1", 3, "review")
+        with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
+            _pending_editor_pass(
+                conn,
+                3,
+                [
+                    {"find": "One", "replace": "Uno", "reason": "Spanish."},
+                    {"find": "two", "replace": "dos", "reason": "Spanish."},
+                ],
+            )
+            _undo_schema_25(conn)
+            conn.execute("PRAGMA user_version = 21")
+
+        migrated = Repository(repo.path)
+        (current,) = migrated.get_rounds("run1")
+        assert (current.kind, current.status, current.model_id, current.targets) == (
+            "editor",
+            "ready",
+            "ed/model",
+            [3],
+        )
+        assert (current.reasoning, current.max_tokens, current.request) == (
+            "high",
+            900,
+            "Redo these.",
+        )
+        assert (current.temperature, current.min_p) == (0.4, 0.2)  # for Ask again
+        assert [(e.number, e.step_index, e.edit.replace) for e in current.edits] == [
+            (1, 3, "Uno"),
+            (2, 3, "dos"),
+        ]
+        chapter = migrated.get_steps("run1")[2]
+        assert [v.source for v in chapter.versions] == ["writer"]  # the pass is the round's
+        assert chapter.accepting  # still accepted once it's decided
+
+    def test_one_the_editor_hadnt_finished_is_failed(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace, mode="interactive")
+        repo.add_version("run1", 3, source="writer", model_id="m", output="One two.")
+        repo.set_step_status("run1", 3, "review")
+        with sqlite3.connect(repo.path) as conn:
+            _drop_round_settings(conn)
+            _pending_editor_pass(conn, 3, None)
+            _undo_schema_25(conn)
+            conn.execute("PRAGMA user_version = 21")
+
+        migrated = Repository(repo.path)
+        (current,) = migrated.get_rounds("run1")
+        assert current.status == "failed" and current.error is not None
+        chapter = migrated.get_steps("run1")[2]
+        assert chapter.pending is None and not chapter.accepting

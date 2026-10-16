@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import re
-from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
@@ -15,37 +15,37 @@ from pydantic_ai import (
     UserPromptPart,
     capture_run_messages,
 )
-from pydantic_ai.exceptions import ModelAPIError, ModelHTTPError, UnexpectedModelBehavior
+from pydantic_ai.exceptions import (
+    ContentFilterError,
+    ModelAPIError,
+    ModelHTTPError,
+    UnexpectedModelBehavior,
+)
 
 from longform_writer.domain import (
     EditorSettings,
     Finalise,
     PlannedStep,
-    ProposedEdit,
     StepEdit,
     StepKind,
     StepRecord,
     StepSettings,
     Usage,
 )
-from longform_writer.editor import (
-    apply_edits,
-    check_edits,
-    editor_agent,
-    editor_message,
-    redo_request,
-    step_edits,
-)
-from longform_writer.llm import make_model_settings, writer_agent
+from longform_writer.editor import apply_edits, editor_agent, editor_message, step_edits
+from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
     EDITOR_PROMPT,
     REVISE_PROMPT,
     background_block,
     guidance_block,
+    lore_block,
+    lore_note,
     previous_story_block,
     previous_story_note,
     render_prompt,
 )
+from longform_writer.telemetry import RequestTag, tagged
 
 if TYPE_CHECKING:
     from pydantic_ai import AgentRunResult
@@ -57,7 +57,13 @@ if TYPE_CHECKING:
         Workspace,
     )
     from longform_writer.db import Repository
-    from longform_writer.domain import PreviousStory, RunRecord, StepVersion
+    from longform_writer.domain import (
+        Lore,
+        PreviousStory,
+        RequestSettings,
+        RunRecord,
+        StepVersion,
+    )
     from longform_writer.llm import ModelFactory
 
 logger = logging.getLogger(__name__)
@@ -77,6 +83,44 @@ _UNOPENED_THINK = re.compile(r"^.*?</think>", re.IGNORECASE | re.DOTALL)
 
 class StepFailedError(RuntimeError):
     pass
+
+
+class RefusedError(StepFailedError):
+    """The provider's safety filter declined the request: asking again won't help."""
+
+
+# words in an error from OpenRouter that say the request was refused, not that it failed
+_REFUSAL_WORDS = ("refus", "content filter", "content_filter", "moderation", "flagged", "safety")
+
+
+def native_finish_reason(response: ModelResponse) -> str | None:
+    """Why the provider behind OpenRouter says it stopped, e.g. `refusal` for a decline."""
+    reason = (response.provider_details or {}).get("finish_reason")
+    return str(reason) if reason else None
+
+
+def is_refusal_error(error: ModelHTTPError) -> bool:
+    """Whether an error from OpenRouter says the request was refused (e.g. by moderation)."""
+    text = f"{error.body or ''} {error.message}".casefold()
+    return any(word in text for word in _REFUSAL_WORDS) or "restricted content" in text
+
+
+def http_refusal_reason(error: ModelHTTPError) -> str:
+    """An OpenRouter error refusing the request, as its finish reason in a note."""
+    return f"HTTP {error.status_code}: {error.body or error.message}"
+
+
+def refusal_problem(model_id: str, reason: str | None, partial: str = "") -> str:
+    """A failed attempt's note on a refusal, with the text written before it stopped, if any."""
+    why = f" (finish reason: {reason})" if reason else ""
+    return f"refused by {model_id}'s safety filter{why}" + _quote(partial)
+
+
+REFUSAL_HINT = (
+    "Not retried: the same request is likely to be refused again. Rework what leads up to it "
+    "(e.g. the plan, or Rewrite with guidance), or write it on another model (Step settings, "
+    "or Regenerate with another model)"
+)
 
 
 # Replayed after a step revised on feedback (interactive runs), in place of its drafts
@@ -165,19 +209,21 @@ def plan_steps(
     genre_guidance: Mapping[str, str] | None = None,
     background: str = "",
     previous_story: PreviousStory | None = None,
+    lore: Lore | None = None,
 ) -> list[PlannedStep]:
     """
     Expand the configured pipeline into concrete steps with rendered prompts and models.
 
     Model priority per step: run override (keyed by step name) > step config > the run's
-    default: `writer_model` for chapters, `planner_model` for every other step.
+    default: `writer_model` for chapters and Finalise, `planner_model` for every other step.
     `genre_name` is the name the prompts get (a genre's context name, not the app's), and
     genre guidance maps prompt names to text for their {genre_guidance} slot.
+    A `type: lore` step (the lore brief) is only for a run with lore.
     """
     config = workspace.config
     guidance = genre_guidance or {}
     overrides = model_overrides or {}
-    common = _common_values(genre_name, story_prompt, settings, background, previous_story)
+    common = _common_values(genre_name, story_prompt, settings, background, previous_story, lore)
 
     planned: list[PlannedStep] = []
 
@@ -190,7 +236,8 @@ def plan_steps(
         chapter_number: int | None = None,
     ) -> None:
         step_config = pipeline_step.config
-        default = writer_model if kind == "chapter" else planner_model
+        writes = step_config.uses_writer
+        default = writer_model if writes else planner_model
         model_id = (overrides.get(pipeline_step.name) or step_config.model or default).strip()
         values = _step_values(common, genre_name, guidance, prompt_name, chapter_number)
         planned.append(
@@ -216,15 +263,15 @@ def plan_steps(
                     extras=dict(config.models.get(model_id, {})),
                     reasoning=_first(
                         step_config.reasoning,
-                        settings.writer_reasoning
-                        if kind == "chapter"
-                        else settings.planner_reasoning,
+                        settings.writer_reasoning if writes else settings.planner_reasoning,
                     ),
                 ),
             )
         )
 
     for pipeline_step in config.steps:
+        if pipeline_step.config.type == "lore" and lore is None:
+            continue
         if not pipeline_step.is_chapters:
             (prompt_name,) = pipeline_step.prompt_names
             kind: StepKind = "title" if pipeline_step.config.type == "title" else "prompt"
@@ -314,7 +361,12 @@ def reword_prompt(
         assert template is not None
         settings = run.settings.model_copy(update={"words_per_chapter": words})
         common = _common_values(
-            run.genre_context_name, run.story_prompt, settings, run.background, run.previous_story
+            run.genre_context_name,
+            run.story_prompt,
+            settings,
+            run.background,
+            run.previous_story,
+            run.lore,
         )
         values = _step_values(
             common,
@@ -378,6 +430,63 @@ def plan_editor(
     )
 
 
+def chapter_editor(
+    workspace: Workspace, run: RunRecord, record: StepRecord | None
+) -> EditorSettings:
+    """
+    A chapter's editor (from Step settings); else the story's; else config.yaml's.
+
+    The last uses `prompts/editor.md` as it is now, on `editor`'s model (else the writer's).
+    """
+    config = workspace.config.editor
+    return (
+        (record.editor if record is not None else None)
+        or run.editor
+        or plan_editor(
+            workspace,
+            model_id=config.model or run.writer_model,
+            genre_name=run.genre_context_name,
+            story_prompt=run.story_prompt,
+            settings=run.settings,
+            genre_guidance=run.genre_guidance,
+            background=run.background,
+            reasoning=config.reasoning,
+            max_tokens=config.max_tokens,
+        )
+    )
+
+
+def requested_settings(
+    model_id: str,
+    settings: StepSettings,
+    request: RequestSettings,
+    models: Mapping[str, Mapping[str, object]],
+) -> StepSettings:
+    """
+    `settings` (for `model_id`) as a request asks: on another model, it brings its own.
+
+    Its reasoning replaces theirs; its other settings, when it has them.
+    """
+    if request.model_id != model_id:
+        settings = replace(settings, extras=dict(models.get(request.model_id, {})))
+    settings = replace(settings, reasoning=request.reasoning)
+    if request.max_tokens is not None:
+        settings = replace(settings, max_tokens=request.max_tokens or None)
+    if request.temperature is not None:
+        settings = replace(settings, temperature=request.temperature)
+    if request.min_p is not None:
+        settings = replace(settings, min_p=request.min_p)
+    return settings
+
+
+def requested_editor(
+    editor: EditorSettings, request: RequestSettings, models: Mapping[str, Mapping[str, object]]
+) -> EditorSettings:
+    """An editor on a request's model and settings; its instructions and context as they are."""
+    settings = requested_settings(editor.model_id, editor.settings, request, models)
+    return replace(editor, model_id=request.model_id, settings=settings)
+
+
 def render_run_prompt(
     workspace: Workspace,
     prompt_name: str,
@@ -408,10 +517,13 @@ def _common_values(
     settings: GenerationSettings,
     background: str,
     previous_story: PreviousStory | None = None,
+    lore: Lore | None = None,
 ) -> dict[str, object]:
-    # a sequel's previous story follows the background (see build_history for who sees it)
+    # the lore, then a sequel's previous story, follow the background (see build_history for
+    # who sees them)
     context = [
         background_block(background),
+        *([lore_block(lore)] if lore else []),
         *([previous_story_block(previous_story)] if previous_story else []),
     ]
     return {
@@ -461,6 +573,7 @@ def plan_completion(
         genre_guidance=run.genre_guidance,
         background=run.background,
         previous_story=run.previous_story,
+        lore=run.lore,
     )
     added = [step for step in planned if step.name in wanted]
     return start, [replace(step, index=start + i) for i, step in enumerate(added)]
@@ -471,7 +584,10 @@ def _first[T](override: T | None, default: T) -> T:
 
 
 def build_history(
-    steps: Sequence[StepRecord], upto: int, previous_story: PreviousStory | None = None
+    steps: Sequence[StepRecord],
+    upto: int,
+    previous_story: PreviousStory | None = None,
+    lore: Lore | None = None,
 ) -> list[ModelMessage]:
     """
     Replay completed steps before index `upto` as alternating user/assistant turns.
@@ -481,9 +597,11 @@ def build_history(
     the user's own edit isn't recalled: their text replaced what it was about.
 
     A sequel's previous story is replayed in full only to the steps before the chapters (and
-    the chapters, with `writer_sees_all`); other steps get a note and its last chapter.
+    the chapters, with `writer_sees_all`); other steps get a note and its last chapter. The
+    setting's lore likewise goes in full to the steps before the chapters, and as a note to
+    the rest.
     """
-    swap = _previous_story_swap(steps, upto, previous_story)
+    swaps = _swaps(steps, upto, previous_story, lore)
     history: list[ModelMessage] = []
     for record in steps:
         if record.step.index >= upto:
@@ -492,7 +610,7 @@ def build_history(
             raise StepFailedError(
                 f"Cannot run step {upto}: earlier step {record.step.index} has no output"
             )
-        prompt = record.step.prompt.replace(*swap) if swap else record.step.prompt
+        prompt = _swapped(record.step.prompt, swaps)
         history.extend(_turn(prompt, record.output))
         lineage = record.lineage
         start = _base_version(lineage)
@@ -518,29 +636,52 @@ def sees_full_previous_story(
     return previous_story.writer_sees_all and upto in chapters
 
 
+def sees_full_lore(steps: Sequence[StepRecord], upto: int) -> bool:
+    """Whether step `upto` sees the setting's lore in full (else a note): before the chapters."""
+    chapters = [r.step.index for r in steps if r.step.kind == "chapter"]
+    return not chapters or upto < min(chapters)
+
+
 def step_prompt(
-    steps: Sequence[StepRecord], step: PlannedStep, previous_story: PreviousStory | None = None
+    steps: Sequence[StepRecord],
+    step: PlannedStep,
+    previous_story: PreviousStory | None = None,
+    lore: Lore | None = None,
 ) -> str:
     """
-    The prompt to send for `step`, with a sequel's previous story as that step sees it.
+    The prompt to send for `step`, with a sequel's previous story and the lore as it sees them.
 
     Only matters if its own prompt has `{background_context}` (the shipped ones: brainstorm).
     """
-    swap = _previous_story_swap(steps, step.index, previous_story)
-    return step.prompt.replace(*swap) if swap else step.prompt
+    return _swapped(step.prompt, _swaps(steps, step.index, previous_story, lore))
 
 
-def _previous_story_swap(
-    steps: Sequence[StepRecord], upto: int, previous_story: PreviousStory | None
-) -> tuple[str, str] | None:
-    """(full text, note) to swap in replayed prompts for step `upto`, if it gets the note."""
-    if previous_story is None or sees_full_previous_story(steps, upto, previous_story):
-        return None
-    return previous_story_block(previous_story), previous_story_note(previous_story)
+def _swaps(
+    steps: Sequence[StepRecord],
+    upto: int,
+    previous_story: PreviousStory | None,
+    lore: Lore | None,
+) -> list[tuple[str, str]]:
+    """(full text, note) pairs to swap in replayed prompts for step `upto`: what gets a note."""
+    swaps: list[tuple[str, str]] = []
+    if lore is not None and not sees_full_lore(steps, upto):
+        swaps.append((lore_block(lore), lore_note(lore)))
+    if previous_story is not None and not sees_full_previous_story(steps, upto, previous_story):
+        swaps.append((previous_story_block(previous_story), previous_story_note(previous_story)))
+    return swaps
+
+
+def _swapped(prompt: str, swaps: Sequence[tuple[str, str]]) -> str:
+    for full, note in swaps:
+        prompt = prompt.replace(full, note)
+    return prompt
 
 
 def revision_history(
-    steps: Sequence[StepRecord], record: StepRecord, previous_story: PreviousStory | None = None
+    steps: Sequence[StepRecord],
+    record: StepRecord,
+    previous_story: PreviousStory | None = None,
+    lore: Lore | None = None,
 ) -> list[ModelMessage]:
     """
     History for revising a step on feedback: the step's base output and the rounds since.
@@ -549,13 +690,13 @@ def revision_history(
     editor's, or the user's own edit (which earlier feedback rounds then don't follow). A
     version brought back by Restore brings back its own base and rounds (`lineage`).
     """
-    history = build_history(steps, record.step.index, previous_story)
+    history = build_history(steps, record.step.index, previous_story, lore)
     versions = record.lineage
     start = _base_version(versions)
     base = versions[start].output if start is not None else None
     if start is None or base is None:
         raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
-    history.extend(_turn(step_prompt(steps, record.step, previous_story), base))
+    history.extend(_turn(step_prompt(steps, record.step, previous_story, lore), base))
     for version in versions[start + 1 :]:
         if version.source == "feedback" and version.output is not None:
             assert version.prompt is not None
@@ -642,7 +783,7 @@ async def _process_step(
     if not record.versions or record.rewrite or _stale_draft(steps, record):
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
-    # in review, the editor only proposes edits, when asked (`request_edits`, e.g. by Accept)
+    # in review, the editor only proposes edits, in a round (e.g. Accept's: see revise.py)
     if (
         run.editor is not None
         and record.step.kind == "chapter"
@@ -652,15 +793,9 @@ async def _process_step(
     ):
         await _edit(repo, run, record.editor or run.editor, steps, record, model_factory, sleep)
         steps, record = current()
-    if (pending := record.pending_edits) is not None and pending.proposals is None:
-        await _propose(repo, run, steps, record, pending, model_factory, sleep)
-        steps, record = current()
     if (pending := record.pending_feedback) is not None:
         await _revise(repo, run, steps, record, pending, model_factory, sleep)
         steps, record = current()
-    if record.accepting and record.pending is None:  # the editor proposed nothing
-        promote(repo, run.id, record)
-        return False
     # a step put back in review (`review_step`) is reviewed in a one-shot run too
     if run.mode == "interactive" or record.status == "review":
         if record.status != "review":
@@ -734,16 +869,19 @@ async def _write(
     sleep: Sleep,
 ) -> None:
     step = record.step
-    history = build_history(steps, step.index, run.previous_story)
-    prompt = step_prompt(steps, step, run.previous_story)
+    history = build_history(steps, step.index, run.previous_story, run.lore)
+    prompt = step_prompt(steps, step, run.previous_story, run.lore)
     model = model_factory(step.model_id)
-    model_settings = make_model_settings(step.settings)
-    result, usage = await _attempts(
+    model_settings = make_model_settings(
+        step.settings, session_id=session_id(run.id, "story", step.model_id)
+    )
+    result, usage, provider = await _attempts(
         repo,
         run,
         step,
         sleep,
         label="attempt",
+        conversation="story",
         first=record.attempts + 1,  # attempts from earlier resumes count too
         model_id=step.model_id,
         max_tokens=step.settings.max_tokens,
@@ -759,6 +897,7 @@ async def _write(
         model_id=step.model_id,
         output=clean_output(result.output),
         usage=usage,
+        provider=provider,
     )
 
 
@@ -774,7 +913,7 @@ async def _edit(
     """Have the editor edit the chapter's latest draft, applying its edits (one-shot runs)."""
     chapter = record.versions[-1].output
     assert chapter is not None
-    edits, usage = await _run_editor(
+    edits, usage, provider = await _run_editor(
         repo, run, editor, steps, record, chapter, model_factory, sleep
     )
     repo.add_version(
@@ -785,77 +924,8 @@ async def _edit(
         output=apply_edits(chapter, edits),
         usage=usage,
         edits=edits,
+        provider=provider,
     )
-
-
-async def _propose(
-    repo: Repository,
-    run: RunRecord,
-    steps: list[StepRecord],
-    record: StepRecord,
-    pending: StepVersion,
-    model_factory: ModelFactory,
-    sleep: Sleep,
-) -> None:
-    """
-    Have the chapter's editor propose edits to its text in review, for the user to decide on.
-
-    If it proposes none, the pass is decided at once, leaving the text as it was.
-    """
-    editor = pending.editor or record.editor  # the step's: a pass asked for before v17
-    chapter = record.latest_text
-    if editor is None or chapter is None:
-        raise StepFailedError(f"Step {record.step.index} ({record.step.label}) has no editor")
-    edits, usage = await _run_editor(
-        repo, run, editor, steps, record, chapter, model_factory, sleep, redo=pending.feedback
-    )
-    repo.propose_edits(run.id, record.step.index, pending.version, edits, usage=usage)
-    if not edits:
-        repo.decide_edits(run.id, record.step.index, pending.version, output=chapter, proposals=[])
-
-
-def decide_edits(
-    repo: Repository,
-    run_id: str,
-    step_index: int,
-    ticked: Collection[int],
-    redo: Mapping[int, str] | None = None,
-) -> list[ProposedEdit]:
-    """
-    Apply the ticked edits (by number, from 1) the editor proposed in review; reject the rest.
-
-    A ticked edit that doesn't fit the text (overlapping another, say) is marked stale.
-    Those in `redo` (by number, with the author's comment, if any) are asked for again: the
-    same editor's next pass, against the text with the ticked edits applied, waits for the
-    decision on it, accepting the step after it if this one would have. Returns every
-    proposal with its outcome.
-    """
-    record = next((r for r in repo.get_steps(run_id) if r.step.index == step_index), None)
-    pending = record.pending_edits if record else None
-    if record is None or pending is None or pending.proposals is None:
-        raise ValueError(f"Step {step_index} has no editor's edits waiting for a decision")
-    again = redo or {}
-    text = record.latest_text or ""
-    chosen = [n for n in range(1, len(pending.proposals) + 1) if n in ticked and n not in again]
-    problems = check_edits(text, [pending.proposals[n - 1].edit for n in chosen])
-    stale = {n for i, n in enumerate(chosen) if i in problems}
-    decided = [
-        ProposedEdit(p.edit, "redo", again[n].strip() or None)
-        if n in again
-        else ProposedEdit(
-            p.edit, ("stale" if n in stale else "applied") if n in chosen else "rejected"
-        )
-        for n, p in enumerate(pending.proposals, 1)
-    ]
-    output = apply_edits(text, [p.edit for p in decided if p.status == "applied"])
-    repo.decide_edits(run_id, step_index, pending.version, output=output, proposals=decided)
-    if asked := [(record.step.label, p.edit, p.comment) for p in decided if p.status == "redo"]:
-        editor = pending.editor or record.editor
-        assert editor is not None  # it made these edits
-        repo.request_edits(
-            run_id, step_index, editor, accepting=record.accepting, redo=redo_request(asked)
-        )
-    return decided
 
 
 async def _run_editor(
@@ -867,23 +937,22 @@ async def _run_editor(
     chapter: str,
     model_factory: ModelFactory,
     sleep: Sleep,
-    *,
-    redo: str | None = None,
-) -> tuple[list[StepEdit], Usage]:
-    """
-    The editor's edits to `chapter` (validated against it), retried as a writer's are.
-
-    `redo` asks for some of an earlier pass's edits again (`editor.redo_request`).
-    """
-    message = editor_message(steps, record, chapter, editor, redo)
+) -> tuple[list[StepEdit], Usage, str | None]:
+    """The editor's edits to `chapter` (validated against it), its usage and provider."""
+    message = editor_message(
+        steps, record, chapter, editor, glossary=run.lore.glossary if run.lore else ()
+    )
     model = model_factory(editor.model_id)
-    model_settings = make_model_settings(editor.settings)
-    result, usage = await _attempts(
+    model_settings = make_model_settings(
+        editor.settings, session_id=session_id(run.id, "editor", editor.model_id)
+    )
+    result, usage, provider = await _attempts(
         repo,
         run,
         record.step,
         sleep,
         label="editor attempt",
+        conversation="editor",
         model_id=editor.model_id,
         max_tokens=editor.settings.max_tokens,
         call=lambda: editor_agent.run(
@@ -899,7 +968,7 @@ async def _run_editor(
             else None
         ),
     )
-    return step_edits(result.output), usage
+    return step_edits(result.output), usage, provider
 
 
 async def _revise(
@@ -914,15 +983,19 @@ async def _revise(
     step = record.step
     assert pending.prompt is not None
     prompt = pending.prompt
-    history = revision_history(steps, record, run.previous_story)
+    history = revision_history(steps, record, run.previous_story, run.lore)
     model = model_factory(pending.model_id)
-    model_settings = make_model_settings(step.settings)
-    result, usage = await _attempts(
+    # the story's conversation: its history is the steps', as the writer's is
+    model_settings = make_model_settings(
+        step.settings, session_id=session_id(run.id, "story", pending.model_id)
+    )
+    result, usage, provider = await _attempts(
         repo,
         run,
         step,
         sleep,
         label="revision attempt",
+        conversation="story",
         model_id=pending.model_id,
         max_tokens=step.settings.max_tokens,
         call=lambda: writer_agent.run(
@@ -931,7 +1004,12 @@ async def _revise(
         check=lambda result: _text_problem(step, result),
     )
     repo.fill_version(
-        run.id, step.index, pending.version, output=clean_output(result.output), usage=usage
+        run.id,
+        step.index,
+        pending.version,
+        output=clean_output(result.output),
+        usage=usage,
+        provider=provider,
     )
 
 
@@ -971,21 +1049,26 @@ async def _attempts[T](
     sleep: Sleep,
     *,
     label: str,
+    conversation: str,
     model_id: str,
     max_tokens: int | None,
     call: Callable[[], Awaitable[AgentRunResult[T]]],
     check: Callable[[AgentRunResult[T]], str | None],
     first: int = 1,
-) -> tuple[AgentRunResult[T], Usage]:
+) -> tuple[AgentRunResult[T], Usage, str | None]:
     """
     Call the model until `check` finds no problem, up to `content_retries` times.
 
-    Each failed attempt is recorded on the step with why it failed; only the writer's
-    (`label="attempt"`) count towards the step's attempts.
+    Returns the result, its usage, and the providers OpenRouter routed every attempt to
+    (joined: more than one, a reroute). Each failed attempt is recorded on the step with why
+    it failed and its provider; only the writer's (`label="attempt"`) count towards the
+    step's attempts. Its requests are tagged with the step, `label` and attempt number, in
+    `conversation` (`llm.session_id`'s), for their telemetry.
     """
     settings = run.settings
     problem = "no attempts made"
     hit_token_limit = False
+    providers: list[str] = []
     for number in range(first, first + settings.content_retries):
         logger.info(
             "Run %s step %d (%s) %s %d on %s",
@@ -997,20 +1080,43 @@ async def _attempts[T](
             model_id,
         )
         result: AgentRunResult[T] | None = None
-        with capture_run_messages() as messages:
+        refused = False
+        tag = RequestTag(run.id, conversation, step.index, purpose=label, attempt=number)
+        with capture_run_messages() as messages, tagged(tag):
             try:
                 result = await call_with_http_retries(call, settings, sleep)
+            except ContentFilterError:
+                # declined before any text: the reason is on the response it raised for
+                refused = True
+                problem = refusal_problem(model_id, last_native_reason(messages))
             except UnexpectedModelBehavior as e:
                 problem, limit = describe_model_failure(e, max_tokens)
                 hit_token_limit |= limit
+                if reason := last_native_reason(messages):
+                    problem += f" (finish reason: {reason})"
+            except ModelHTTPError as e:
+                if not is_refusal_error(e):
+                    raise
+                refused = True
+                problem = refusal_problem(model_id, http_refusal_reason(e))
         # failed attempts cost tokens too (often all reasoning), so count every response
         usage = usage_of(messages)
+        tried = providers_of(messages)
+        providers += tried
         if result is not None:
-            hit_token_limit |= result.response.finish_reason == "length"
-            found = check(result)
-            if found is None:
-                return result, usage
-            problem = found
+            response = result.response
+            hit_token_limit |= response.finish_reason == "length"
+            if response.finish_reason == "content_filter":
+                # stopped partway: what it wrote is a fragment, however long
+                refused = True
+                problem = refusal_problem(
+                    model_id, native_finish_reason(response), str(result.output)
+                )
+            elif (found := check(result)) is None:
+                return result, usage, ", ".join(dict.fromkeys(providers)) or None
+            else:
+                reason = native_finish_reason(response)
+                problem = found + (f" (finish reason: {reason})" if reason else "")
         logger.warning(
             "Run %s step %d (%s) %s %d failed: %s",
             run.id,
@@ -1023,16 +1129,24 @@ async def _attempts[T](
         repo.record_failed_attempt(
             run.id,
             step.index,
-            note=f"{label} {number}: {problem}",
+            note=f"{label} {number}: {problem}" + (f" (via {', '.join(tried)})" if tried else ""),
             usage=usage,
             count_attempt=label == "attempt",
         )
+        if refused:
+            raise RefusedError(f"Step {step.index} ({step.label}) {problem}. {REFUSAL_HINT}")
 
     hint = f". {reasoning_hint(max_tokens, model_id)}" if hit_token_limit else ""
     raise StepFailedError(
         f"Step {step.index} ({step.label}) failed after {settings.content_retries} {label}s: "
         f"{problem}{hint}"
     )
+
+
+def last_native_reason(messages: Sequence[ModelMessage]) -> str | None:
+    """The native finish reason of the last response among `messages`, if any."""
+    responses = [m for m in messages if isinstance(m, ModelResponse)]
+    return native_finish_reason(responses[-1]) if responses else None
 
 
 def describe_model_failure(
@@ -1067,7 +1181,8 @@ async def call_with_http_retries[T](
         try:
             return await call()
         except ModelHTTPError as e:
-            if e.status_code in _FATAL_HTTP_STATUSES or attempt == settings.http_retries:
+            fatal = e.status_code in _FATAL_HTTP_STATUSES or is_refusal_error(e)
+            if fatal or attempt == settings.http_retries:
                 raise
             delay = settings.retry_backoff_seconds * 2**attempt
             if e.status_code == 429:
