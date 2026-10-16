@@ -55,6 +55,7 @@ from longform_writer.pipeline import (
     usage_of,
 )
 from longform_writer.prompts import REVISE_STORY_PROMPT
+from longform_writer.telemetry import RequestTag, tagged
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -401,7 +402,8 @@ async def revise_story(
             step_settings, session_id=session_id(run_id, "revise", current.model_id)
         )
         logger.info("Run %s round %d: Revise chat on %s", run_id, round_number, current.model_id)
-        with capture_run_messages() as messages:
+        tag = RequestTag(run_id, "revise", round_number=round_number, purpose="revise chat")
+        with capture_run_messages() as messages, tagged(tag):
             try:
                 result = await call_with_http_retries(
                     lambda: revise_agent.run(
@@ -506,7 +508,14 @@ async def editor_pass(
                 record.step.label,
                 editor.model_id,
             )
-            with capture_run_messages() as messages:
+            tag = RequestTag(
+                run_id,
+                "editor",
+                record.step.index,
+                round_number=round_number,
+                purpose="editor pass",
+            )
+            with capture_run_messages() as messages, tagged(tag):
                 try:
                     result = await call_with_http_retries(
                         lambda: editor_agent.run(
