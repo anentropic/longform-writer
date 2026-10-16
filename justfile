@@ -72,3 +72,7 @@ clean-exports:
 reset:
     rm -f {{db}} {{db}}-wal {{db}}-shm
     rm -rf data/exports
+
+# Sum each run's model requests: how many, tokens, and cost in OpenRouter credits
+costs:
+    @sqlite3 -header -column {{db}} "SELECT substr(r.run_id, 1, 8) AS run, COUNT(*) AS requests, SUM(r.status != 'ok') AS failed, SUM(r.input_tokens) AS input, SUM(r.cache_read_tokens) AS cached, SUM(r.output_tokens) AS output, SUM(r.reasoning_tokens) AS reasoning, printf('%.4f', SUM(r.cost)) AS cost, datetime(MIN(r.started_at), 'localtime') AS started FROM model_requests r GROUP BY r.run_id ORDER BY MIN(r.started_at) DESC"

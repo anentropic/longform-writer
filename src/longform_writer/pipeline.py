@@ -45,6 +45,7 @@ from longform_writer.prompts import (
     previous_story_note,
     render_prompt,
 )
+from longform_writer.telemetry import RequestTag, tagged
 
 if TYPE_CHECKING:
     from pydantic_ai import AgentRunResult
@@ -875,6 +876,7 @@ async def _write(
         step,
         sleep,
         label="attempt",
+        conversation="story",
         first=record.attempts + 1,  # attempts from earlier resumes count too
         model_id=step.model_id,
         max_tokens=step.settings.max_tokens,
@@ -945,6 +947,7 @@ async def _run_editor(
         record.step,
         sleep,
         label="editor attempt",
+        conversation="editor",
         model_id=editor.model_id,
         max_tokens=editor.settings.max_tokens,
         call=lambda: editor_agent.run(
@@ -987,6 +990,7 @@ async def _revise(
         step,
         sleep,
         label="revision attempt",
+        conversation="story",
         model_id=pending.model_id,
         max_tokens=step.settings.max_tokens,
         call=lambda: writer_agent.run(
@@ -1040,6 +1044,7 @@ async def _attempts[T](
     sleep: Sleep,
     *,
     label: str,
+    conversation: str,
     model_id: str,
     max_tokens: int | None,
     call: Callable[[], Awaitable[AgentRunResult[T]]],
@@ -1052,7 +1057,8 @@ async def _attempts[T](
     Returns the result, its usage, and the providers OpenRouter routed every attempt to
     (joined: more than one, a reroute). Each failed attempt is recorded on the step with why
     it failed and its provider; only the writer's (`label="attempt"`) count towards the
-    step's attempts.
+    step's attempts. Its requests are tagged with the step, `label` and attempt number, in
+    `conversation` (`llm.session_id`'s), for their telemetry.
     """
     settings = run.settings
     problem = "no attempts made"
@@ -1070,7 +1076,8 @@ async def _attempts[T](
         )
         result: AgentRunResult[T] | None = None
         refused = False
-        with capture_run_messages() as messages:
+        tag = RequestTag(run.id, conversation, step.index, purpose=label, attempt=number)
+        with capture_run_messages() as messages, tagged(tag):
             try:
                 result = await call_with_http_retries(call, settings, sleep)
             except ContentFilterError:
