@@ -234,7 +234,7 @@ def plan_steps(
         chapter_number: int | None = None,
     ) -> None:
         step_config = pipeline_step.config
-        writes = kind in ("chapter", "title")
+        writes = step_config.uses_writer
         default = writer_model if writes else planner_model
         model_id = (overrides.get(pipeline_step.name) or step_config.model or default).strip()
         values = _step_values(common, genre_name, guidance, prompt_name, chapter_number)
