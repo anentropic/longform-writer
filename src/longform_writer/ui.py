@@ -243,14 +243,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 value=config.planner_model,
                                 allow_custom_value=True,
                                 label="Planner model",
-                                info="Every step but the chapters (planning, Finalise)",
+                                info="Every step but the chapters and Finalise",
                             )
                             writer_model = gr.Dropdown(
                                 model_choices,
                                 value=config.writer_model,
                                 allow_custom_value=True,
                                 label="Writer model",
-                                info="The chapters",
+                                info="The chapters and Finalise",
                             )
                         with gr.Row():
                             planner_reasoning = gr.Dropdown(
