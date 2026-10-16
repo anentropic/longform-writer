@@ -2,7 +2,7 @@
 
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, ClassVar
 
 import pytest
 
@@ -30,6 +30,7 @@ def test_shipped_workspace_loads():
         "critique",
         "final_plan",
         "characters",
+        "lore_brief",
         "chapters",
         "title",
     ]
@@ -239,6 +240,15 @@ def test_a_default_effort_its_model_doesnt_take_is_refused(
         load_workspace(write_workspace(tmp_path, config=addition + config))
 
 
+def test_a_title_steps_effort_is_checked_against_the_writer(tmp_path: Path):
+    config = MINIMAL_CONFIG.replace(
+        "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
+    ).replace("writer:\n  model: test/default\n", "writer:\n  model: test/other\n")
+    config += "  title:\n    type: title\n    reasoning: high\n"
+    with pytest.raises(ConfigError, match=r"pipeline\.title: test/other takes"):
+        load_workspace(write_workspace(tmp_path, config=config))
+
+
 def test_unknown_step_key_is_rejected(tmp_path: Path):
     config = MINIMAL_CONFIG.replace("    temperature: 0.3", "    temprature: 0.3")
     with pytest.raises(ConfigError, match="temprature"):
@@ -270,6 +280,50 @@ class TestTitleStep:
             load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))
 
 
+class TestLore:
+    LORE_PROMPTS: ClassVar = {**MINIMAL_PROMPTS, "brief": "Brief.", "more": "More."}
+
+    def test_the_lore_step_must_come_before_the_chapters(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "  brief:\n    type: lore\n"
+        with pytest.raises(ConfigError, match="must come before the chapters step"):
+            load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
+
+    def test_at_most_one_lore_step(self, tmp_path: Path):
+        steps = "  brief:\n    type: lore\n  more:\n    type: lore\n  chapters:\n"
+        config = MINIMAL_CONFIG.replace("  chapters:\n", steps)
+        with pytest.raises(ConfigError, match="at most one `type: lore` step"):
+            load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
+
+    def test_lore_folders_are_relative_to_the_config(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + (
+            "lore:\n"
+            "  - name: World\n    path: ../world\n    glossary: glossary.md\n"
+            "  - name: Home\n    path: ~/world\n"
+        )
+        world, home = load_workspace(write_workspace(tmp_path, config=config)).config.lore
+        assert (world.name, world.path, world.glossary) == (
+            "World",
+            tmp_path.parent / "world",
+            "glossary.md",
+        )
+        assert (home.path, home.glossary) == (Path.home() / "world", None)
+
+    def test_there_is_no_lore_by_default(self, tmp_path: Path):
+        config = load_workspace(write_workspace(tmp_path)).config
+        assert (config.lore, config.find_lore("World")) == ([], None)
+
+    @pytest.mark.parametrize(
+        ("names", "error"),
+        [(["World", "World"], "must be unique"), (["None"], "choice of no lore")],
+    )
+    def test_lore_names_must_be_unique_and_not_none(
+        self, tmp_path: Path, names: list[str], error: str
+    ):
+        entries = "".join(f"  - name: {name}\n    path: lore\n" for name in names)
+        with pytest.raises(ConfigError, match=error):
+            load_workspace(write_workspace(tmp_path, config=MINIMAL_CONFIG + "lore:\n" + entries))
+
+
 @pytest.mark.parametrize(
     ("template", "expected"),
     [
@@ -285,9 +339,12 @@ def test_has_guidance_slot(template: str, expected: bool):
 
 
 class TestEditorAndRevise:
-    def test_shipped_editor_sees_the_final_plan_and_characters(self):
+    def test_shipped_editor_sees_the_final_plan_characters_and_lore_brief(self):
         editor = load_workspace(REPO_ROOT / "config.yaml").config.editor
-        assert (editor.context_steps, editor.recent_chapters) == (["final_plan", "characters"], 2)
+        assert (editor.context_steps, editor.recent_chapters) == (
+            ["final_plan", "characters", "lore_brief"],
+            2,
+        )
 
     def test_shipped_sequel_carries_the_characters(self):
         sequel = load_workspace(REPO_ROOT / "config.yaml").config.sequel

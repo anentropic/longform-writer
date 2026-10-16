@@ -3,21 +3,25 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Collection, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
-from pydantic_ai import Agent, ModelRequest
+from pydantic_ai import Agent, ModelRequest, ModelResponse
 from pydantic_ai.models import Model
 from pydantic_ai.models.openrouter import OpenRouterModel, OpenRouterModelSettings
 from pydantic_ai.models.wrapper import WrapperModel
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 
+from longform_writer.telemetry import RequestTelemetry, current_tag
+
 if TYPE_CHECKING:
-    from pydantic_ai import ModelMessage, ModelResponse
+    from pydantic_ai import ModelMessage
     from pydantic_ai.models import ModelRequestParameters
     from pydantic_ai.settings import ModelSettings
 
     from longform_writer.domain import StepSettings
+    from longform_writer.telemetry import Recorder, RequestStatus
 
 logger = logging.getLogger(__name__)
 
@@ -30,10 +34,21 @@ writer_agent = Agent(output_type=str, name="longform-writer")
 class OpenRouterModels:
     """Model factory that shares one provider (and HTTP client) across model ids."""
 
-    def __init__(self, api_key: str, *, unforced_tool_choice: Collection[str] = ()) -> None:
-        """`unforced_tool_choice`: models whose providers refuse a required tool call."""
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        unforced_tool_choice: Collection[str] = (),
+        record: Recorder | None = None,
+    ) -> None:
+        """
+        `unforced_tool_choice`: models whose providers refuse a required tool call.
+
+        `record` gets every request's telemetry (`Repository.record_request`).
+        """
         self._provider = OpenRouterProvider(api_key=api_key, app_title="longform-writer")
         self._unforced = frozenset(unforced_tool_choice)
+        self._record = record
         self._models: dict[str, Model] = {}
 
     def __call__(self, model_id: str) -> Model:
@@ -46,7 +61,7 @@ class OpenRouterModels:
                 if model_id in self._unforced
                 else None,
             )
-            self._models[model_id] = LoggedModel(model)
+            self._models[model_id] = LoggedModel(model, record=self._record)
         return self._models[model_id]
 
 
@@ -54,8 +69,14 @@ class LoggedModel(WrapperModel):
     """
     A model that logs each request as it's sent, and its reply (or failure) when it's done.
 
-    Every request: an agent's own retries (e.g. an output validator's) included.
+    Every request: an agent's own retries (e.g. an output validator's) included. With a
+    `record`er, each request's telemetry (`RequestTelemetry`) goes to it too, tagged with
+    what it was for (`telemetry.tagged`).
     """
+
+    def __init__(self, wrapped: Model, *, record: Recorder | None = None) -> None:
+        super().__init__(wrapped)
+        self._record = record
 
     async def request(
         self,
@@ -73,9 +94,37 @@ class LoggedModel(WrapperModel):
             "none" if max_tokens is None else max_tokens,
         )
         start = time.monotonic()
+        started_at = datetime.now(UTC)
+
+        def record(
+            status: RequestStatus,
+            response: ModelResponse | None = None,
+            error: BaseException | None = None,
+        ) -> None:
+            if self._record is None:
+                return
+            try:
+                self._record(
+                    RequestTelemetry(
+                        model_id=name,
+                        started_at=started_at,
+                        finished_at=datetime.now(UTC),
+                        status=status,
+                        message_count=len(messages),
+                        request_chars=_chars(messages),
+                        settings=dict(model_settings or {}),
+                        tag=current_tag(),
+                        response=response,
+                        error=error,
+                    )
+                )
+            except Exception:  # telemetry never fails a request
+                logger.exception("Couldn't record a request to %s", name)
+
         try:
             response = await super().request(messages, model_settings, model_request_parameters)
         except BaseException as e:  # cancelled (by Cancel) too: it's re-raised either way
+            record("cancelled" if isinstance(e, asyncio.CancelledError) else "error", error=e)
             logger.info(
                 "No reply from %s after %.1fs: %s",
                 name,
@@ -85,14 +134,18 @@ class LoggedModel(WrapperModel):
                 else f"{type(e).__name__}: {e}",
             )
             raise
+        # the provider's own reason too (e.g. `refusal`, behind OpenRouter's `content_filter`)
+        native = (response.provider_details or {}).get("finish_reason")
         logger.info(
-            "Reply from %s in %.1fs: %s tokens in, %s out, finish %s",
+            "Reply from %s in %.1fs: %s tokens in, %s out, finish %s%s",
             name,
             time.monotonic() - start,
             f"{response.usage.input_tokens:,}",
             f"{response.usage.output_tokens:,}",
             response.finish_reason or "unknown",
+            f" ({native})" if native and native != response.finish_reason else "",
         )
+        record("ok", response)
         return response
 
 
@@ -108,15 +161,28 @@ def _chars(messages: Sequence[ModelMessage]) -> int:
     return total
 
 
-def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
-    """Build model settings; per-model extras from config may add any OpenRouter setting."""
+def make_model_settings(
+    settings: StepSettings, *, session_id: str | None = None
+) -> OpenRouterModelSettings:
+    """
+    Build model settings; per-model extras from config may add any OpenRouter setting.
+
+    `session_id` (`session_id`) has OpenRouter keep routing a conversation to the provider
+    holding its prompt cache. Usage accounting is asked for, so replies carry their cost.
+    """
     extras = dict(settings.extras)
     extra_body = cast("dict[str, Any]", extras.pop("extra_body", None) or {})
     merged: dict[str, Any] = {
+        # OpenRouter's usage accounting: each reply's cost (kept in `model_requests`)
+        "openrouter_usage": {"include": True},
         **extras,
         "temperature": settings.temperature,
         # min_p isn't a standard OpenAI param; OpenRouter accepts it in the body
-        "extra_body": {**extra_body, "min_p": settings.min_p},
+        "extra_body": {
+            **extra_body,
+            "min_p": settings.min_p,
+            **({"session_id": session_id} if session_id else {}),
+        },
     }
     if settings.max_tokens is not None:  # else the model's own output limit
         merged["max_tokens"] = settings.max_tokens
@@ -132,6 +198,28 @@ def make_model_settings(settings: StepSettings) -> OpenRouterModelSettings:
             cast("dict[str, Any]", reasoning), settings.max_tokens
         )
     return cast("OpenRouterModelSettings", merged)
+
+
+def session_id(run_id: str, conversation: str, model_id: str) -> str:
+    """
+    OpenRouter's session for one of a run's conversations (`story`, `editor`, `revise`).
+
+    One per model too: each provider caches a model's prompts apart. Without one, OpenRouter
+    only keeps to a provider after a cache hit, so the first follow-up may go elsewhere.
+    """
+    return f"{run_id}:{conversation}:{model_id}"[:256]  # OpenRouter's limit
+
+
+def provider_of(response: ModelResponse) -> str | None:
+    """The provider OpenRouter sent a request to (e.g. Google, Google AI Studio), if it said."""
+    provider = (response.provider_details or {}).get("downstream_provider")
+    return provider if isinstance(provider, str) else None
+
+
+def providers_of(messages: Iterable[ModelMessage]) -> list[str]:
+    """The providers of the responses among `messages`, once each, in order."""
+    found = (provider_of(m) for m in messages if isinstance(m, ModelResponse))
+    return list(dict.fromkeys(p for p in found if p))
 
 
 # the smallest reasoning budget Anthropic (and OpenRouter) take

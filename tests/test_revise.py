@@ -2,7 +2,7 @@
 
 import asyncio
 import sqlite3
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 import pytest
 from pydantic_ai import ModelMessage, ModelRequest, ModelResponse, TextPart, ThinkingPart
@@ -11,7 +11,9 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import RevisionEdit, StepEdit
+from longform_writer.editor import REDO_ONLY
 from longform_writer.export import story_title
+from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
     changed_since_draft,
     generate_run,
@@ -21,6 +23,7 @@ from longform_writer.pipeline import (
 from longform_writer.revise import (
     REVISE_MAX_TOKENS,
     PartEdit,
+    accept_if_decided,
     apply_decisions,
     apply_to_copy,
     chat_history,
@@ -56,6 +59,7 @@ from .conftest import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from longform_writer.config import ReasoningEffort, Workspace
@@ -291,6 +295,27 @@ class TestChat:
         # 0: no limit, not the default REVISE_MAX_TOKENS; and the model's own reasoning
         assert "max_tokens" not in unlimited and "openrouter_reasoning" not in unlimited
 
+    async def test_a_round_names_its_session_and_keeps_its_provider(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        sessions: list[object] = []
+
+        def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            extra_body = cast("dict[str, object]", (info.model_settings or {}).get("extra_body"))
+            sessions.append(extra_body["session_id"])
+            return ModelResponse(
+                parts=[ThinkingPart("Hmm...")],
+                finish_reason="length",
+                provider_details={"downstream_provider": "Moonshot AI"},
+            )
+
+        number = repo.start_round(run_id, "chat", "rev/model", request="Hi.")
+        await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(all_reasoning))
+        assert sessions == [f"{run_id}:revise:rev/model"]
+        (current,) = repo.get_rounds(run_id)
+        assert (current.status, current.provider) == ("failed", "Moonshot AI")  # failed too
+
     async def test_cancelling_fails_the_round(self, repo: Repository, workspace: Workspace):
         run_id = await finished(repo, workspace)
         started = asyncio.Event()
@@ -367,25 +392,41 @@ class TestRedo:
         )
         assert [(e.step_index, e.edit.replace) for e in redo.edits] == [(4, "Scrawled")]
 
-    async def test_an_editor_pass_edit_is_redone_by_the_chat(
+    async def test_an_editor_pass_edit_is_redone_by_its_editor(
         self, repo: Repository, workspace: Workspace
     ):
         run_id = await finished(repo, workspace)
-        number = repo.start_round(run_id, "editor", "ed/model", reasoning="low", max_tokens=5000)
+        number = repo.start_round(
+            run_id, "editor", "ed/model", reasoning="low", max_tokens=5000, temperature=0.4
+        )
         await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
 
         apply_decisions(repo, run_id, number, {1}, {3: ""})  # no comment
         again = start_redo(repo, run_id, number)
         assert again is not None
         redo = repo.get_rounds(run_id)[-1]
-        assert (redo.kind, redo.model_id, redo.targets) == ("chat", "ed/model", [5])
-        # its reasoning, but the chat's own max_tokens: the editor's was for one chapter
-        assert (redo.reasoning, redo.max_tokens) == ("low", None)
+        assert (redo.kind, redo.model_id, redo.targets, redo.redo_of) == (
+            "editor",
+            "ed/model",
+            [5],
+            number,
+        )
+        # asked as the round was
+        assert (redo.reasoning, redo.max_tokens, redo.temperature) == ("low", 5000, 0.4)
         # no comment: nothing put in the author's words, the intro covers it
         assert redo.request is not None and "My comment" not in redo.request
-        assert redo.request.endswith(
+
+        llm = FakeLLM(edits=lambda _m: [{"find": "chapter", "replace": "Chapter", "reason": "R."}])
+        await editor_pass(repo, workspace, run_id, again, llm)
+        ((model_id, messages),) = llm.editor_calls  # only the chapter with an edit to redo
+        assert model_id == "ed/model"
+        assert user_prompts(messages)[-1].endswith(
             "### 1. Chapter 3: Emphasis.\n\nPassage:\n> chapter\n\nProposed:\n> CHAPTER"
+            f"\n\n{REDO_ONLY}"
         )
+        assert [(e.step_index, e.edit.replace) for e in repo.get_rounds(run_id)[-1].edits] == [
+            (5, "Chapter")
+        ]
 
     def test_redo_request_quotes_passages_as_blocks_and_marks_cuts(self):
         edit = RevisionEdit(
@@ -407,18 +448,18 @@ class TestRedo:
         assert start_redo(repo, run_id, number) is None
         assert len(repo.get_rounds(run_id)) == 1
 
-    async def test_a_reopened_chat_round_redoes_with_every_chapter_still_editable(
+    async def test_a_reopened_chat_round_redoes_with_its_rounds_steps_editable(
         self, repo: Repository, workspace: Workspace
     ):
         run_id = await finished(repo, workspace)
         first = repo.start_round(run_id, "chat", "rev/model", request="Past tense.", targets=[3, 4])
         await revise_story(repo, workspace, run_id, first, FakeLLM(revise=lambda _m: TWO_EDITS))
         apply_decisions(repo, run_id, first, set())
-        reopened = reopen_round(repo, run_id, first)  # stores no targets: every chapter
+        reopened = reopen_round(repo, run_id, first)  # with the round's targets
         apply_decisions(repo, run_id, reopened, set(), {2: ""})
 
         start_redo(repo, run_id, reopened)
-        assert repo.get_rounds(run_id)[-1].targets == [3, 4, 5]
+        assert repo.get_rounds(run_id)[-1].targets == [3, 4]
 
     async def test_a_copy_isnt_made_when_an_edit_is_both_applied_and_redone(
         self, repo: Repository, workspace: Workspace
@@ -500,6 +541,26 @@ class TestEditorPass:
         assert current.status == "ready"
         assert [e.step_index for e in current.edits] == [3, 5]
         assert current.error is not None and current.error.startswith("Chapter 2: ")
+
+    async def test_a_refused_chapter_keeps_the_others_edits(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+
+        def edits(message: str) -> Edits:
+            if "# Chapter 2: edit this" in message:
+                raise ModelHTTPError(400, "ed/model", body="Request flagged by moderation")
+            return shout(message)
+
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=edits))
+        (current,) = repo.get_rounds(run_id)
+        assert current.status == "ready"
+        assert [e.step_index for e in current.edits] == [3, 5]
+        assert current.error == (
+            "Chapter 2: refused by ed/model's safety filter "
+            "(finish reason: HTTP 400: Request flagged by moderation)"
+        )
 
 
 async def test_edits_that_no_longer_match_are_stale(repo: Repository, workspace: Workspace):
@@ -905,7 +966,7 @@ class TestRevisingAStoryPausedForReview:
         assert steps[3].output == "[new/model] Write chapter 2."
 
 
-async def test_default_targets_are_the_chapters_or_while_paused_the_plan(
+async def test_default_targets_are_the_step_in_review_the_chapters_or_the_plan(
     repo: Repository, tmp_path: Path
 ):
     config = MINIMAL_CONFIG + "editor:\n  context_steps: [plan]\n"
@@ -914,8 +975,21 @@ async def test_default_targets_are_the_chapters_or_while_paused_the_plan(
     run = repo.get_run(run_id)
     assert run is not None
     steps = repo.get_steps(run_id)
-    # written steps only: not chapter 2, in review
-    assert target_choices(steps) == [("Brainstorm", 1), ("Plan", 2), ("Chapter 1", 3)]
+    # written steps, and chapter 2 in review
+    assert target_choices(steps) == [
+        ("Brainstorm", 1),
+        ("Plan", 2),
+        ("Chapter 1", 3),
+        ("Chapter 2", 4),
+    ]
+    assert default_targets(run, steps, ["plan"]) == [4]
+
+    # stopped, with nothing in review: the plan
+    repo.cancel_review(run_id, 4)
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+    assert target_choices(steps)[-1] == ("Chapter 1", 3)
     assert default_targets(run, steps, ["plan"]) == [2]
 
     finished_id = create_run(repo, workspace, "run2")
@@ -925,8 +999,195 @@ async def test_default_targets_are_the_chapters_or_while_paused_the_plan(
     assert default_targets(finished_run, repo.get_steps(finished_id), ["plan"]) == [3, 4, 5]
 
 
+async def test_finalise_in_review_is_the_default_though_edits_cant_edit_it(
+    repo: Repository, title_workspace: Workspace
+):
+    run_id = await finished(repo, title_workspace, title_llm())
+    repo.review_step(run_id, 6)
+    run = repo.get_run(run_id)
+    assert run is not None
+    steps = repo.get_steps(run_id)
+    assert default_targets(run, steps, []) == [6]  # to rewrite or regenerate
+    assert 6 not in [index for _, index in target_choices(steps)]
+
+
 def test_parts_label_lists_chapters_by_runs(workspace: Workspace):
     steps = make_steps(workspace, n_chapters=3)
     assert parts_label([steps[i] for i in (1, 2, 3, 4)]) == "Plan, Chapters 1–3"
     assert parts_label([steps[i] for i in (2, 4)]) == "Chapters 1, 3"
     assert parts_label([steps[2]]) == "Chapter 1"
+
+
+class TestRoundsOnTheStepInReview:
+    async def test_a_chat_round_edits_its_latest_version_for_accept(
+        self, repo: Repository, workspace: Workspace
+    ):
+        reply: Reply = {
+            "message": "Tightened it.",
+            "edits": [{"part": "Chapter 2", "find": "Write", "replace": "Wrote", "reason": "R."}],
+        }
+        llm = FakeLLM(revise=lambda _m: reply)
+        run_id = await paused_at_chapter_2(repo, workspace, llm)
+        number = repo.start_round(
+            run_id,
+            "chat",
+            "rev/model",
+            request="Past tense.",
+            targets=[4],
+            temperature=0.2,
+            min_p=0.3,
+        )
+        await revise_story(repo, workspace, run_id, number, llm)
+
+        # it sees the draft, said to be one, as it may edit it
+        _, messages = llm.revise_calls[0]
+        assert instructions_of(messages).endswith(
+            "# The story\n\n(Not written yet: Chapter 3. They'll be written from the plan.)\n\n"
+            "(Chapter 2: a draft the author is reviewing, not accepted yet.)\n\n"
+            f"## Chapter 1\n\n{CHAPTER_1}\n\n## Chapter 2\n\n{CHAPTER_2}"
+        )
+        assert apply_decisions(repo, run_id, number, {1}) == {1: "applied"}
+        chapter2 = repo.get_steps(run_id)[3]
+        assert (chapter2.status, chapter2.output) == ("review", None)  # Accept promotes it
+        assert chapter2.versions[-1].source == "revision"
+        assert chapter2.latest_text == "[run/model] Wrote chapter 2."
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "awaiting_review"
+
+    async def test_its_temperature_and_min_p_are_sent(self, repo: Repository, workspace: Workspace):
+        run_id = await finished(repo, workspace)
+        settings: list[dict[str, object]] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            settings.append(dict(info.model_settings or {}))
+            return ModelResponse(parts=[ThinkingPart("Hmm...")], finish_reason="length")
+
+        number = repo.start_round(
+            run_id, "chat", "rev/model", request="Hi.", temperature=0.2, min_p=0.3
+        )
+        await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(respond))
+        assert settings[0]["temperature"] == 0.2
+        assert cast("dict[str, object]", settings[0]["extra_body"])["min_p"] == 0.3
+
+    async def test_accepting_waits_for_the_editors_round_to_be_decided(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await paused_at_chapter_2(repo, workspace, FakeLLM())
+        repo.set_accepting(run_id, 4, accepting=True)
+        number = repo.start_round(run_id, "editor", "ed/model", targets=[4])
+        await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
+        assert not accept_if_decided(repo, run_id)  # its edits wait for a decision
+
+        apply_decisions(repo, run_id, number, set(), {1: "Quieter."})
+        again = start_redo(repo, run_id, number)
+        assert again is not None
+        assert not accept_if_decided(repo, run_id)  # nor while it's asked again
+        await editor_pass(repo, workspace, run_id, again, FakeLLM())  # proposes nothing
+
+        assert accept_if_decided(repo, run_id)
+        chapter2 = repo.get_steps(run_id)[3]
+        assert (chapter2.status, chapter2.output, chapter2.accepting) == (
+            "done",
+            CHAPTER_2,
+            False,
+        )
+        # each pass over it left an editor version, so Accept wouldn't run it again
+        assert [v.source for v in chapter2.versions] == ["writer", "editor", "editor"]
+
+    async def test_a_failed_round_isnt_accepted_on(self, repo: Repository, workspace: Workspace):
+        run_id = await paused_at_chapter_2(repo, workspace, FakeLLM())
+        repo.set_accepting(run_id, 4, accepting=True)
+        number = repo.start_round(run_id, "editor", "ed/model", targets=[4])
+        bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
+        await editor_pass(repo, workspace, run_id, number, bad)
+
+        assert repo.get_rounds(run_id)[0].status == "failed"
+        assert not repo.get_steps(run_id)[3].accepting
+        assert not accept_if_decided(repo, run_id)
+
+    async def test_an_editor_pass_goes_over_the_chapters_chosen_with_the_note(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        llm = FakeLLM(edits=shout)
+        number = repo.start_round(
+            run_id, "editor", "ed/model", request="Watch the dialogue.", targets=[3, 5]
+        )
+        await editor_pass(repo, workspace, run_id, number, llm)
+
+        assert [e.step_index for e in repo.get_rounds(run_id)[0].edits] == [3, 5]
+        _, messages = llm.editor_calls[0]
+        assert user_prompts(messages)[-1].endswith(
+            f"# Chapter 1: edit this chapter\n\n{CHAPTER_1}\n\n"
+            "# The author's note\n\nWatch the dialogue."
+        )
+
+
+async def test_a_round_refused_by_an_error_says_so(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(403, "rev/model", body="Request flagged by moderation")
+
+    number = repo.start_round(run_id, "chat", "rev/model", request="Darker.")
+    await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(refuse))
+    (current,) = repo.get_rounds(run_id)
+    assert current.error == (
+        "refused by rev/model's safety filter (finish reason: HTTP 403: Request flagged by "
+        "moderation): ask in other words, or on another model"
+    )
+
+
+async def test_a_refused_round_says_so(repo: Repository, workspace: Workspace):
+    run_id = await finished(repo, workspace)
+
+    def refuse(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(
+            parts=[], finish_reason="content_filter", provider_details={"finish_reason": "refusal"}
+        )
+
+    number = repo.start_round(run_id, "chat", "rev/model", request="Darker.")
+    await revise_story(repo, workspace, run_id, number, lambda _: FunctionModel(refuse))
+    (current,) = repo.get_rounds(run_id)
+    assert (current.status, current.error) == (
+        "failed",
+        "refused by rev/model's safety filter (finish reason: refusal): ask in other words, "
+        "or on another model",
+    )
+
+
+class TestTelemetry:
+    """A round's requests are saved in `model_requests`, tagged with the round."""
+
+    async def test_a_chat_rounds_request_is_tagged_with_the_round(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        llm = FakeLLM(revise=lambda _m: TWO_EDITS)
+        number = repo.start_round(run_id, "chat", "rev/model", request="Past tense, please.")
+        await revise_story(repo, workspace, run_id, number, logged(llm, repo))
+
+        (row,) = repo.get_requests(run_id)
+        assert (row["conversation"], row["round"], row["purpose"], row["step_index"]) == (
+            "revise",
+            number,
+            "revise chat",
+            None,
+        )
+        assert row["model_id"] == "rev/model" and row["status"] == "ok"
+
+    async def test_an_editor_pass_tags_each_chapters_request(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, logged(FakeLLM(edits=shout), repo))
+
+        rows = repo.get_requests(run_id)
+        assert sorted((r["step_index"], r["round"], r["conversation"]) for r in rows) == [
+            (index, number, "editor") for index in (3, 4, 5)
+        ]
+
+
+def logged(llm: FakeLLM, repo: Repository) -> Callable[[str], LoggedModel]:
+    return lambda model_id: LoggedModel(llm(model_id), record=repo.record_request)

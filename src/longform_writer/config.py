@@ -1,5 +1,6 @@
 """Application config: YAML loading, validation and cross-checks against the prompts."""
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self, cast
@@ -65,9 +66,9 @@ class GenerationSettings(_Strict):
     max_tokens: int | None = Field(default=None, gt=0)
     """Per response, reasoning included; None leaves it to the model's own output limit."""
     planner_reasoning: ReasoningEffort | None = None
-    """Reasoning effort for every step but the chapters; None: each model's own (`models`)."""
+    """Reasoning effort for every step but the chapters and Finalise; None: the model's own."""
     writer_reasoning: ReasoningEffort | None = None
-    """Reasoning effort for the chapters; None: each model's own (`models`)."""
+    """Reasoning effort for the chapters and Finalise; None: the model's own (`models`)."""
     min_response_chars: int = Field(default=500, ge=0)
     content_retries: int = Field(default=5, ge=1)
     http_retries: int = Field(default=3, ge=0)
@@ -114,8 +115,11 @@ class ChapterPrompts(_Strict):
 class StepConfig(_Strict):
     """One entry of the `pipeline` map; an empty YAML value means all defaults."""
 
-    type: Literal["prompt", "chapters", "title"] = "prompt"
-    """`title`: the reply gives title, teaser, synopsis and author's notes, stored on the run."""
+    type: Literal["prompt", "chapters", "title", "lore"] = "prompt"
+    """
+    `title`: the reply gives title, teaser, synopsis and author's notes, stored on the run.
+    `lore`: the lore brief, only for a run with lore (the last step to read it in full).
+    """
     prompt: str | None = None
     label: str | None = None
     model: str | None = None
@@ -124,7 +128,7 @@ class StepConfig(_Strict):
     max_tokens: int | None = Field(default=None, gt=0)
     min_response_chars: int | None = Field(default=None, ge=0)
     reasoning: ReasoningEffort | None = None
-    """Replaces the run's planner (or, for chapters, writer) reasoning for this step."""
+    """Replaces the run's planner (or, for chapters and Finalise, writer) reasoning here."""
     prompts: ChapterPrompts | None = None
 
     @model_validator(mode="after")
@@ -134,6 +138,11 @@ class StepConfig(_Strict):
         if self.type == "chapters" and self.prompt is not None:
             raise ValueError("a `type: chapters` step takes `prompts`, not `prompt`")
         return self
+
+    @property
+    def uses_writer(self) -> bool:
+        """Whether the run's writer (model and reasoning), not the planner, is the default."""
+        return self.type in ("chapters", "title")
 
 
 class EditorConfig(_Strict):
@@ -158,6 +167,29 @@ class SequelConfig(_Strict):
     """Pipeline steps (before the chapters) whose outputs it carries, e.g. the characters."""
 
 
+# the New story form's choice of no lore
+NO_LORE = "None"
+
+
+class LoreConfig(_Strict):
+    """A setting's lore: a folder of markdown, chosen by name per run in the UI."""
+
+    name: str = Field(min_length=1)
+    """What the New story form's Lore dropdown calls it."""
+    path: Path
+    """The folder; a relative one is from the config file's folder."""
+    glossary: str | None = None
+    """
+    The glossary's path within a lore folder: `### Term` entries, each optionally followed by
+    an `*Also: alias; alias.*` line. The editor gets the entries for the terms a chapter uses.
+    """
+
+
+def resolve_lore_path(path: Path, base: Path) -> Path:
+    """A lore folder, `~` expanded: a relative one is from `base` (the config file's folder)."""
+    return Path(os.path.normpath(base / path.expanduser()))
+
+
 @dataclass(frozen=True)
 class PipelineStep:
     """A pipeline entry with its defaults resolved."""
@@ -168,6 +200,15 @@ class PipelineStep:
     @property
     def is_chapters(self) -> bool:
         return self.config.type == "chapters"
+
+    @property
+    def uses_writer(self) -> bool:
+        """Whether the run's writer model (not the planner's) is the step's default."""
+        return self.config.uses_writer
+
+    @property
+    def is_lore(self) -> bool:
+        return self.config.type == "lore"
 
     @property
     def label(self) -> str:
@@ -210,6 +251,8 @@ class AppConfig(_Strict):
     """Defaults for the chapters."""
     editor: EditorConfig = EditorConfig()
     sequel: SequelConfig = SequelConfig()
+    lore: list[LoreConfig] = []
+    """The lore folders a story can be given, by name, in the New story form."""
     generation: GenerationDefaults = GenerationDefaults()
     retries: RetrySettings = RetrySettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
@@ -307,6 +350,11 @@ class AppConfig(_Strict):
         if title_steps and names.index(title_steps[0]) < names.index(chapter_steps[0]):
             raise ValueError("the `type: title` step must come after the chapters step")
         before_chapters = names[: names.index(chapter_steps[0])]
+        lore_steps = [name for name, step in self.pipeline.items() if step.type == "lore"]
+        if len(lore_steps) > 1:
+            raise ValueError(f"pipeline can have at most one `type: lore` step, found {lore_steps}")
+        if lore_steps and lore_steps[0] not in before_chapters:
+            raise ValueError("the `type: lore` step must come before the chapters step")
         for key, steps in (
             ("editor", self.editor.context_steps),
             ("sequel", self.sequel.context_steps),
@@ -318,6 +366,15 @@ class AppConfig(_Strict):
         return self
 
     @model_validator(mode="after")
+    def _check_lore(self) -> Self:
+        names = [lore.name for lore in self.lore]
+        if dupes := sorted({name for name in names if names.count(name) > 1}):
+            raise ValueError(f"lore names must be unique, found {dupes} more than once")
+        if NO_LORE in names:
+            raise ValueError(f"`{NO_LORE}` is the New story form's choice of no lore: rename it")
+        return self
+
+    @model_validator(mode="after")
     def _check_efforts(self) -> Self:
         """
         Refuse a default reasoning effort its model doesn't take (its `efforts`).
@@ -326,7 +383,7 @@ class AppConfig(_Strict):
         """
 
         def role(step: StepConfig) -> RoleConfig:
-            return self.writer if step.type == "chapters" else self.planner
+            return self.writer if step.uses_writer else self.planner
 
         defaults: list[tuple[str, str, ReasoningEffort | None]] = [
             ("planner", self.planner.model, self.planner.reasoning),
@@ -383,13 +440,19 @@ class AppConfig(_Strict):
 
     def resolve_paths(self, base: Path) -> AppConfig:
         """Return a copy with relative paths resolved against `base` (the config file's dir)."""
-        return self.model_copy(
-            update={
-                field: base / path
-                for field in ("database_path", "exports_dir", "prompts_dir")
-                if not (path := getattr(self, field)).is_absolute()
-            }
-        )
+        update: dict[str, Any] = {
+            field: base / path
+            for field in ("database_path", "exports_dir", "prompts_dir")
+            if not (path := getattr(self, field)).is_absolute()
+        }
+        update["lore"] = [
+            lore.model_copy(update={"path": resolve_lore_path(lore.path, base)})
+            for lore in self.lore
+        ]
+        return self.model_copy(update=update)
+
+    def find_lore(self, name: str) -> LoreConfig | None:
+        return next((lore for lore in self.lore if lore.name == name), None)
 
 
 @dataclass(frozen=True)

@@ -8,19 +8,21 @@ from typing import TYPE_CHECKING
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import PreviousStory, StepEdit
+from longform_writer.domain import NewRun, PreviousStory, StepEdit
 from longform_writer.export import (
     file_stem,
     metadata,
     planning_markdown,
     planning_overview_markdown,
+    previous_story_line,
     revisions_markdown,
     story_markdown,
     story_title,
     summary_markdown,
     write_exports,
 )
-from longform_writer.pipeline import decide_edits, generate_run
+from longform_writer.pipeline import generate_run, plan_steps
+from longform_writer.revise import apply_decisions
 
 from .conftest import (
     MINIMAL_CONFIG,
@@ -139,7 +141,56 @@ def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Wo
         "chapters": 2,
         "planning": ["Characters"],
         "writer_sees_all": False,
+        "changes": [],
+        "chapters_saw_all": [],  # none written yet
     }
+
+
+def test_a_sequels_summary_says_which_chapters_saw_the_previous_story(
+    repo: Repository, workspace: Workspace
+):
+    previous = PreviousStory("The Last Witness", ("One.", "Two."), run_id="run0")
+    settings = workspace.config.run_defaults.model_copy(update={"n_chapters": 3})
+    repo.create_run(
+        NewRun(
+            id="sequel",
+            planner_model="run/model",
+            writer_model="run/model",
+            genre_name="Noir",
+            genre_context_name="Noir",
+            genre_guidance=dict(NOIR.guidance),
+            story_prompt="What came next.",
+            settings=settings,
+            previous_story=previous,
+        ),
+        plan_steps(
+            workspace,
+            genre_name="Noir",
+            story_prompt="What came next.",
+            planner_model="run/model",
+            writer_model="run/model",
+            settings=settings,
+            previous_story=previous,
+        ),
+    )
+    chapters = [r.step.index for r in repo.get_steps("sequel") if r.step.kind == "chapter"]
+    repo.add_version("sequel", chapters[0], source="writer", model_id="m", output="C1.")
+    repo.set_writer_sees_all("sequel", sees_all=True)
+    repo.set_writer_sees_all("sequel", sees_all=True)  # unchanged: not recorded again
+    repo.add_version("sequel", chapters[1], source="writer", model_id="m", output="C2.")
+    run = repo.get_run("sequel")
+    assert run is not None and run.previous_story is not None
+    assert [sees_all for _, sees_all in run.previous_story.changes] == [True]
+    steps = repo.get_steps("sequel")
+
+    # chapter 1 was written before the change; chapter 3, still to come, will see it in full
+    assert previous_story_line(run.previous_story, steps) == (
+        '*Sequel to "The Last Witness": its full text (2 chapters) went to the planning steps '
+        "and Chapters 2–3; the other chapters and Finalise saw only its last chapter.*"
+    )
+    meta = metadata(run, steps)["previous_story"]
+    assert (meta["writer_sees_all"], meta["chapters_saw_all"]) == (True, [2])
+    assert [change["writer_sees_all"] for change in meta["changes"]] == [True]
 
 
 def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):
@@ -259,15 +310,17 @@ def test_an_edit_asked_for_again_in_review_keeps_its_comment_in_metadata(
 ):
     run_id = create_run(repo, workspace, editor=make_editor(workspace))
     repo.add_version(run_id, 3, source="writer", model_id="run/model", output="One two.")
-    repo.request_edits(run_id, 3, make_editor(workspace), accepting=False)
+    repo.set_step_status(run_id, 3, "review")
+    number = repo.start_round(run_id, "editor", "ed/model", targets=[3])
     edits = [StepEdit("One", "Uno", "Spanish."), StepEdit("two", "dos", "Spanish.")]
-    repo.propose_edits(run_id, 3, 2, edits)
-    decide_edits(repo, run_id, 3, {1}, {2: "Keep it English."})
+    repo.add_round_edits(run_id, number, [(3, e) for e in edits])
+    repo.finish_round(run_id, number, status="ready")
+    apply_decisions(repo, run_id, number, {1}, {2: "Keep it English."})
     run = repo.get_run(run_id)
     assert run is not None
 
-    proposals = metadata(run, repo.get_steps(run_id))["steps"][2]["versions"][1]["proposals"]
-    assert [(p["status"], p["comment"]) for p in proposals] == [
+    (decided,) = metadata(run, repo.get_steps(run_id), repo.get_rounds(run_id))["revision_rounds"]
+    assert [(e["status"], e["comment"]) for e in decided["edits"]] == [
         ("applied", None),
         ("redo", "Keep it English."),
     ]
@@ -280,12 +333,24 @@ def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspac
 
 async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspace):
     run, steps = await generated(repo, workspace)
-    number = repo.start_round(run.id, "chat", "rev/model", request="Fix.")
+    number = repo.start_round(
+        run.id,
+        "chat",
+        "rev/model",
+        request="Fix.",
+        targets=[3],
+        temperature=0.4,
+        min_p=0.2,
+        redo_of=7,
+    )
     repo.add_round_edits(run.id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
     repo.finish_round(run.id, number, status="ready", reply="Done.")
 
     (current,) = metadata(run, steps, repo.get_rounds(run.id))["revision_rounds"]
     assert (current["kind"], current["request"], current["reply"]) == ("chat", "Fix.", "Done.")
+    # the request's own settings, and what it may edit and asks again for
+    assert (current["temperature"], current["min_p"]) == (0.4, 0.2)
+    assert (current["targets"], current["redo_of"]) == ([3], 7)
     assert current["edits"] == [
         {
             "number": 1,

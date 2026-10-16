@@ -4,7 +4,7 @@ import json
 import logging
 import sqlite3
 from contextlib import closing, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
@@ -14,6 +14,8 @@ from longform_writer.domain import (
     EditStatus,
     Finalise,
     Genre,
+    GlossaryTerm,
+    Lore,
     NewRun,
     PlannedStep,
     PreviousStory,
@@ -40,10 +42,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from longform_writer.config import ReasoningEffort
+    from longform_writer.telemetry import RequestTelemetry
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 25
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -118,6 +121,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     proposals TEXT,
     editor_json TEXT,
     restored_from INTEGER,
+    provider TEXT,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -139,6 +143,10 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     targets TEXT,
     reasoning TEXT,
     max_tokens INTEGER,
+    provider TEXT,
+    temperature REAL,
+    min_p REAL,
+    redo_of INTEGER,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -174,7 +182,51 @@ CREATE TABLE IF NOT EXISTS genre_guidance (
     guidance TEXT NOT NULL,
     PRIMARY KEY (genre_id, prompt_name)
 );
+CREATE TABLE IF NOT EXISTS run_lore (
+    run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+    lore_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS model_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    conversation TEXT,
+    step_index INTEGER,
+    round INTEGER,
+    purpose TEXT,
+    attempt INTEGER,
+    model_id TEXT NOT NULL,
+    session_id TEXT,
+    settings_json TEXT NOT NULL,
+    message_count INTEGER NOT NULL,
+    request_chars INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error_type TEXT,
+    error TEXT,
+    http_status INTEGER,
+    error_body_json TEXT,
+    response_model TEXT,
+    provider TEXT,
+    generation_id TEXT,
+    finish_reason TEXT,
+    native_finish_reason TEXT,
+    service_tier TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    reasoning_tokens INTEGER,
+    cost REAL,
+    upstream_cost REAL,
+    is_byok INTEGER,
+    usage_json TEXT,
+    provider_details_json TEXT,
+    response_json TEXT
+);
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
+CREATE INDEX IF NOT EXISTS model_requests_run ON model_requests(run_id, step_index);
 """
 
 
@@ -321,10 +373,109 @@ _MIGRATIONS = {
         "ALTER TABLE revision_rounds ADD COLUMN reasoning TEXT",
         "ALTER TABLE revision_rounds ADD COLUMN max_tokens INTEGER",
     ],
+    # the provider OpenRouter routed a version's (or round's) requests to
+    21: [
+        "ALTER TABLE step_versions ADD COLUMN provider TEXT",
+        "ALTER TABLE revision_rounds ADD COLUMN provider TEXT",
+    ],
+    # a round's own temperature and min_p, and the round an editor pass redoes edits of; an
+    # editor pass asked for in review, not decided yet, becomes a round of its own (as every
+    # editor pass now is), its edits to decide on there. One the editor hadn't finished is
+    # failed, as the app stopping fails a round: Accept or Run editor asks again
+    22: [
+        "ALTER TABLE revision_rounds ADD COLUMN temperature REAL",
+        "ALTER TABLE revision_rounds ADD COLUMN min_p REAL",
+        "ALTER TABLE revision_rounds ADD COLUMN redo_of INTEGER",
+        # its usage stays the step's, where it was counted
+        """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status, error,
+            created_at, targets, reasoning, max_tokens, provider, temperature, min_p)
+        SELECT v.run_id,
+            (SELECT COALESCE(MAX(r.round), 0) + 1 FROM revision_rounds r
+                WHERE r.run_id = v.run_id),
+            'editor', v.model_id, v.feedback,
+            CASE WHEN v.proposals IS NULL THEN 'failed' ELSE 'ready' END,
+            CASE WHEN v.proposals IS NULL
+                THEN 'interrupted: the app was upgraded while it was running' END,
+            v.created_at, json_array(v.step_index),
+            json_extract(v.editor_json, '$.settings.reasoning'),
+            json_extract(v.editor_json, '$.settings.max_tokens'), v.provider,
+            json_extract(v.editor_json, '$.settings.temperature'),
+            json_extract(v.editor_json, '$.settings.min_p')
+        FROM step_versions v WHERE v.source = 'editor' AND v.output IS NULL""",
+        """INSERT INTO revision_edits (run_id, round, number, step_index, find, replace, reason)
+        SELECT v.run_id,
+            (SELECT MAX(r.round) FROM revision_rounds r WHERE r.run_id = v.run_id),
+            p.key + 1, v.step_index, json_extract(p.value, '$.find'),
+            json_extract(p.value, '$.replace'), json_extract(p.value, '$.reason')
+        FROM step_versions v, json_each(v.proposals) p
+        WHERE v.source = 'editor' AND v.output IS NULL AND v.proposals IS NOT NULL""",
+        # a ready round with nothing proposed has nothing to decide
+        """UPDATE revision_rounds SET status = 'done' WHERE status = 'ready'
+            AND NOT EXISTS (SELECT 1 FROM revision_edits e
+                WHERE e.run_id = revision_rounds.run_id AND e.round = revision_rounds.round)""",
+        """UPDATE steps SET accepting = 0 WHERE accepting = 1 AND NOT EXISTS (
+            SELECT 1 FROM step_versions v
+            WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+                AND v.source = 'editor' AND v.output IS NULL AND v.proposals IS NOT NULL
+                AND json_array_length(v.proposals) > 0)""",
+        "DELETE FROM step_versions WHERE source = 'editor' AND output IS NULL",
+    ],
+    # a setting's lore, snapshotted from its folder: a table of its own, so listing runs
+    # doesn't read it
+    23: [
+        """CREATE TABLE IF NOT EXISTS run_lore (
+            run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
+            lore_json TEXT NOT NULL
+        )"""
+    ],
+    # telemetry: a row per model request (`telemetry.RequestTelemetry`). Not a run's data
+    # (not in `_RUN_TABLES`, no foreign key): it outlives a deleted run, and isn't copied
+    24: [
+        """CREATE TABLE IF NOT EXISTS model_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT,
+            conversation TEXT,
+            step_index INTEGER,
+            round INTEGER,
+            purpose TEXT,
+            attempt INTEGER,
+            model_id TEXT NOT NULL,
+            session_id TEXT,
+            settings_json TEXT NOT NULL,
+            message_count INTEGER NOT NULL,
+            request_chars INTEGER NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            error_type TEXT,
+            error TEXT,
+            http_status INTEGER,
+            error_body_json TEXT,
+            response_model TEXT,
+            provider TEXT,
+            generation_id TEXT,
+            finish_reason TEXT,
+            native_finish_reason TEXT,
+            service_tier TEXT,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cache_read_tokens INTEGER,
+            cache_write_tokens INTEGER,
+            reasoning_tokens INTEGER,
+            cost REAL,
+            upstream_cost REAL,
+            is_byok INTEGER,
+            usage_json TEXT,
+            provider_details_json TEXT,
+            response_json TEXT
+        )""",
+        "CREATE INDEX IF NOT EXISTS model_requests_run ON model_requests(run_id, step_index)",
+    ],
     # genres moved from genres.yaml into the database, which starts with none. A run keeps
     # its genre's id (none for older runs) and context name (the name its prompts were given),
     # and its guidance moves into a table of its own
-    21: [
+    25: [
         "ALTER TABLE runs ADD COLUMN genre_id TEXT",
         "ALTER TABLE runs ADD COLUMN genre_context_name TEXT NOT NULL DEFAULT ''",
         "UPDATE runs SET genre_context_name = genre_name",
@@ -385,6 +536,7 @@ _RUN_TABLES = (
     ("revision_rounds", "run_id"),
     ("revision_edits", "run_id"),
     ("run_guidance", "run_id"),
+    ("run_lore", "run_id"),
 )
 
 _NO_USAGE = Usage()
@@ -508,7 +660,7 @@ class Repository:
                     run.settings.model_dump_json(),
                     run.mode,
                     json.dumps(asdict(run.editor)) if run.editor else None,
-                    json.dumps(asdict(run.previous_story)) if run.previous_story else None,
+                    _previous_story_json(run.previous_story) if run.previous_story else None,
                     run.custom_title,
                 ),
             )
@@ -516,6 +668,11 @@ class Repository:
                 "INSERT INTO run_guidance (run_id, prompt_name, guidance) VALUES (?, ?, ?)",
                 [(run.id, name, text) for name, text in run.genre_guidance.items()],
             )
+            if run.lore is not None:
+                conn.execute(
+                    "INSERT INTO run_lore (run_id, lore_json) VALUES (?, ?)",
+                    (run.id, json.dumps(asdict(run.lore), ensure_ascii=False)),
+                )
             _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
         assert record is not None
@@ -588,9 +745,26 @@ class Repository:
     def get_run(self, run_id: str) -> RunRecord | None:
         with self._connect() as conn:
             row = conn.execute(f"{_RUN_SELECT} WHERE runs.id = ?", (run_id,)).fetchone()
-        return _run_from_row(row) if row else None
+            lore = conn.execute(
+                "SELECT lore_json FROM run_lore WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        if row is None:
+            return None
+        return replace(_run_from_row(row), lore=_lore_from_json(lore[0]) if lore else None)
+
+    def run_exists(self, run_id: str) -> bool:
+        """Whether the run is there, without reading it (or its lore)."""
+        with self._connect() as conn:
+            row = conn.execute("SELECT 1 FROM runs WHERE id = ?", (run_id,)).fetchone()
+        return row is not None
 
     def list_runs(self) -> list[RunRecord]:
+        """
+        Every run, newest first, without its lore (`lore` is None): `get_run` reads it.
+
+        A lore is a whole corpus, so listing doesn't read it (the UI lists runs on every
+        refresh).
+        """
         with self._connect() as conn:
             rows = conn.execute(f"{_RUN_SELECT} ORDER BY runs.created_at DESC").fetchall()
         return [_run_from_row(row) for row in rows]
@@ -643,6 +817,24 @@ class Repository:
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
+    def record_request(self, telemetry: RequestTelemetry) -> None:
+        """Save a model request's telemetry as a `model_requests` row."""
+        row = telemetry.row()
+        columns = ", ".join(row)
+        with self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO model_requests ({columns}) VALUES ({', '.join('?' * len(row))})",
+                tuple(row.values()),
+            )
+
+    def get_requests(self, run_id: str) -> list[dict[str, Any]]:
+        """A run's `model_requests` rows, as sent."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM model_requests WHERE run_id = ? ORDER BY id", (run_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def record_failed_attempt(
         self,
         run_id: str,
@@ -678,11 +870,14 @@ class Repository:
         output: str,
         usage: Usage = _NO_USAGE,
         edits: Sequence[StepEdit] = (),
+        provider: str | None = None,
     ) -> None:
         """Save a writer or editor output; a writer's also counts as one of the attempts."""
         now = _ts(_now())
         with self._connect() as conn:
-            _insert_version(conn, run_id, step_index, source, model_id, output, edits, usage, now)
+            _insert_version(
+                conn, run_id, step_index, source, model_id, output, edits, usage, now, provider
+            )
             _add_usage(conn, run_id, step_index, usage)
             if source == "writer":
                 conn.execute(
@@ -742,11 +937,25 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def add_feedback(
-        self, run_id: str, step_index: int, *, model_id: str, feedback: str, prompt: str
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        model_id: str,
+        feedback: str,
+        prompt: str,
+        settings: StepSettings | None = None,
     ) -> None:
-        """Queue a revision: a feedback version with no output until the model replies."""
+        """
+        Queue a revision: a feedback version with no output until the model replies.
+
+        With `settings`, the step's model and settings become `model_id` and them first, for
+        this revision and what follows (as Regenerate's do).
+        """
         now = _ts(_now())
         with self._connect() as conn:
+            if settings is not None:
+                _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
                 """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
                     feedback, prompt, created_at)
@@ -757,113 +966,25 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def fill_version(
-        self, run_id: str, step_index: int, version: int, *, output: str, usage: Usage = _NO_USAGE
-    ) -> None:
-        """Save the revision a pending feedback version was waiting for."""
-        now = _ts(_now())
-        with self._connect() as conn:
-            conn.execute(
-                """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?, text_at = ?
-                WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (output, *usage, now, run_id, step_index, version),
-            )
-            _add_usage(conn, run_id, step_index, usage)
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-
-    def request_edits(
-        self,
-        run_id: str,
-        step_index: int,
-        editor: EditorSettings,
-        *,
-        accepting: bool,
-        redo: str | None = None,
-    ) -> None:
-        """
-        Ask for an editor pass on a step in review: an editor version with no text yet.
-
-        `editor` is the pass's own (the chapter's stays as it was); `accepting` has it
-        accepted once the edits are decided. `redo`, a request for some of an earlier pass's
-        edits again, is kept as the version's `feedback`.
-        """
-        now = _ts(_now())
-        with self._connect() as conn:
-            conn.execute(
-                """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    created_at, editor_json, feedback)
-                VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), 'editor', ?, ?, ?, ?)""",
-                (
-                    run_id,
-                    step_index,
-                    run_id,
-                    step_index,
-                    editor.model_id,
-                    now,
-                    json.dumps(asdict(editor)),
-                    redo,
-                ),
-            )
-            conn.execute(
-                "UPDATE steps SET accepting = ? WHERE run_id = ? AND step_index = ?",
-                (int(accepting), run_id, step_index),
-            )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-
-    def propose_edits(
-        self,
-        run_id: str,
-        step_index: int,
-        version: int,
-        edits: Sequence[StepEdit],
-        *,
-        usage: Usage = _NO_USAGE,
-    ) -> None:
-        """Save the edits a pending editor version proposed, for the user to decide on."""
-        now = _ts(_now())
-        with self._connect() as conn:
-            conn.execute(
-                """UPDATE step_versions SET proposals = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?
-                WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (
-                    _proposals_json([ProposedEdit(edit) for edit in edits]),
-                    *usage,
-                    run_id,
-                    step_index,
-                    version,
-                ),
-            )
-            _add_usage(conn, run_id, step_index, usage)
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-
-    def decide_edits(
         self,
         run_id: str,
         step_index: int,
         version: int,
         *,
         output: str,
-        proposals: Sequence[ProposedEdit],
+        usage: Usage = _NO_USAGE,
+        provider: str | None = None,
     ) -> None:
-        """Give a pending editor version its text: the applied `proposals` (by status)."""
+        """Save the revision a pending feedback version was waiting for."""
         now = _ts(_now())
-        applied = [p.edit for p in proposals if p.status == "applied"]
         with self._connect() as conn:
             conn.execute(
-                """UPDATE step_versions SET output = ?, edits = ?, proposals = ?, text_at = ?
+                """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
+                    cache_read_tokens = ?, text_at = ?, provider = ?
                 WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (
-                    output,
-                    json.dumps([asdict(edit) for edit in applied]),
-                    _proposals_json(proposals),
-                    now,
-                    run_id,
-                    step_index,
-                    version,
-                ),
+                (output, *usage, now, provider, run_id, step_index, version),
             )
+            _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def review_step(self, run_id: str, step_index: int, *, rewrite: bool = False) -> None:
@@ -1000,6 +1121,14 @@ class Repository:
                 )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
+    def set_accepting(self, run_id: str, step_index: int, *, accepting: bool) -> None:
+        """Have a step in review accepted once the editor's round on it is decided, or not."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE steps SET accepting = ? WHERE run_id = ? AND step_index = ?",
+                (int(accepting), run_id, step_index),
+            )
+
     def set_step_status(self, run_id: str, step_index: int, status: StepStatus) -> None:
         now = _ts(_now())
         with self._connect() as conn:
@@ -1072,13 +1201,16 @@ class Repository:
         targets: Sequence[int] | None = None,
         reasoning: ReasoningEffort | None = None,
         max_tokens: int | None = None,
+        temperature: float | None = None,
+        min_p: float | None = None,
+        redo_of: int | None = None,
     ) -> int:
         """
         Open a `working` revision round; returns its number.
 
-        `targets`: the steps a chat round may edit, by index (None: every chapter).
-        `reasoning`, `max_tokens`: the round's own (None: the default; a max_tokens of 0: no
-        limit).
+        `targets`: the steps it may edit, by index (None: every chapter). `reasoning`,
+        `max_tokens`, `temperature`, `min_p`: the round's own (None: the default; a max_tokens
+        of 0: no limit). `redo_of`: the round whose edits sent back it asks for again.
         """
         now = _ts(_now())
         with self._connect() as conn:
@@ -1088,8 +1220,9 @@ class Repository:
             ).fetchone()
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
-                    created_at, reopened_from, targets, reasoning, max_tokens)
-                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?)""",
+                    created_at, reopened_from, targets, reasoning, max_tokens, temperature, min_p,
+                    redo_of)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     number,
@@ -1101,6 +1234,9 @@ class Repository:
                     None if targets is None else json.dumps(list(targets)),
                     reasoning,
                     max_tokens,
+                    temperature,
+                    min_p,
+                    redo_of,
                 ),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1136,15 +1272,19 @@ class Repository:
         reply: str | None = None,
         usage: Usage = _NO_USAGE,
         error: str | None = None,
+        provider: str | None = None,
     ) -> None:
+        """Record a round's outcome; a failed one isn't accepted on (see `_unaccept`)."""
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
                 """UPDATE revision_rounds SET status = ?, reply = ?, error = ?,
-                    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?
+                    input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, provider = ?
                 WHERE run_id = ? AND round = ?""",
-                (status, reply, error, *usage, run_id, round_number),
+                (status, reply, error, *usage, provider, run_id, round_number),
             )
+            if status == "failed":
+                _unaccept(conn, run_id)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def get_rounds(self, run_id: str) -> list[RevisionRound]:
@@ -1183,8 +1323,9 @@ class Repository:
         Record the decision on a round's edits and apply the accepted ones, all at once.
 
         `statuses` maps edit numbers to their outcome; `updates` gives each changed step as
-        (step index, new text, edits applied), saved as a version that becomes its output.
-        `comments` are the author's, on edits sent back to be redone, by number.
+        (step index, new text, edits applied), saved as a version that becomes a done step's
+        output (a step in review's is its latest, for Accept). `comments` are the author's,
+        on edits sent back to be redone, by number.
         """
         now = _ts(_now())
         notes = comments or {}
@@ -1199,16 +1340,15 @@ class Repository:
                 _insert_version(
                     conn, run_id, step_index, source, model_id, output, edits, _NO_USAGE, now
                 )
-                conn.execute(
-                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
-                    (output, run_id, step_index),
-                )
+                _set_done_output(conn, run_id, step_index, output)
             # applied_at stays unset if nothing was applied (all rejected or stale), as
-            # migration 7 leaves such rounds: there's nothing to restore from before them
+            # migration 7 leaves such rounds: there's nothing to restore from before them (an
+            # editor pass's unchanged version of the step in review doesn't count)
+            applied = any(status == "applied" for status in statuses.values())
             conn.execute(
                 """UPDATE revision_rounds SET status = 'done', applied_at = ?
                 WHERE run_id = ? AND round = ?""",
-                (now if updates else None, run_id, round_number),
+                (now if applied else None, run_id, round_number),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1231,10 +1371,7 @@ class Repository:
                     _NO_USAGE,
                     now,
                 )
-                conn.execute(
-                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
-                    (output, run_id, step_index),
-                )
+                _set_done_output(conn, run_id, step_index, output)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def fail_round_if_working(self, run_id: str, round_number: int, *, error: str) -> None:
@@ -1246,16 +1383,25 @@ class Repository:
                 (error, run_id, round_number),
             )
             if cursor.rowcount:
+                _unaccept(conn, run_id)
                 conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
 
     def fail_working_rounds(self) -> int:
         """Mark revision rounds left working by a previous process as failed; call at startup."""
         with self._connect() as conn:
+            runs = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT DISTINCT run_id FROM revision_rounds WHERE status = 'working'"
+                )
+            ]
             cursor = conn.execute(
                 """UPDATE revision_rounds SET status = 'failed',
                     error = 'interrupted: the app stopped while it was running'
                 WHERE status = 'working'"""
             )
+            for run_id in runs:
+                _unaccept(conn, run_id)
             return cursor.rowcount
 
     def set_custom_title(self, run_id: str, title: str | None) -> None:
@@ -1264,6 +1410,27 @@ class Repository:
             conn.execute(
                 "UPDATE runs SET custom_title = ?, updated_at = ? WHERE id = ?",
                 (title, _ts(_now()), run_id),
+            )
+
+    def set_writer_sees_all(self, run_id: str, *, sees_all: bool) -> None:
+        """
+        Whether a sequel's chapters written from now on see its previous story in full.
+
+        A change is recorded (`PreviousStory.changes`), so what each chapter saw is known.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT previous_story_json FROM runs WHERE id = ?", (run_id,)
+            ).fetchone()
+            data = cast("dict[str, Any] | None", json.loads(row[0]) if row and row[0] else None)
+            if data is None or data["writer_sees_all"] == sees_all:
+                return
+            data["writer_sees_all"] = sees_all
+            data["changes"] = [*data.get("changes", []), [now, sees_all]]
+            conn.execute(
+                "UPDATE runs SET previous_story_json = ?, updated_at = ? WHERE id = ?",
+                (json.dumps(data), now, run_id),
             )
 
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
@@ -1342,12 +1509,14 @@ def _insert_version(
     edits: Sequence[StepEdit],
     usage: Usage,
     now: str | None,
+    provider: str | None = None,
 ) -> None:
     conn.execute(
         """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at, text_at)
+            output, edits, input_tokens, output_tokens, cache_read_tokens, created_at, text_at,
+            provider)
         VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             run_id,
             step_index,
@@ -1360,6 +1529,7 @@ def _insert_version(
             *usage,
             now,
             now,
+            provider,
         ),
     )
 
@@ -1384,6 +1554,19 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
     )
 
 
+def _set_done_output(conn: sqlite3.Connection, run_id: str, step_index: int, output: str) -> None:
+    """Make `output` a done step's: a step in review's waits for Accept, as its latest."""
+    conn.execute(
+        "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ? AND status = 'done'",
+        (output, run_id, step_index),
+    )
+
+
+def _unaccept(conn: sqlite3.Connection, run_id: str) -> None:
+    """A run's step in review isn't to be accepted after all: its editor's round failed."""
+    conn.execute("UPDATE steps SET accepting = 0 WHERE run_id = ? AND status = 'review'", (run_id,))
+
+
 def _set_step_model(
     conn: sqlite3.Connection, run_id: str, step_index: int, model_id: str, settings: StepSettings
 ) -> None:
@@ -1394,7 +1577,7 @@ def _set_step_model(
         (model_id, json.dumps(asdict(settings)), run_id, step_index),
     )
     # a revision is written on its feedback version's model (with the step's settings): one
-    # that failed is retried on the new one. A pending editor pass keeps the chapter's editor
+    # that failed is retried on the new one
     conn.execute(
         """UPDATE step_versions SET model_id = ?
         WHERE run_id = ? AND step_index = ? AND output IS NULL AND source = 'feedback'
@@ -1551,6 +1734,10 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         targets=None if row["targets"] is None else json.loads(row["targets"]),
         reasoning=cast("ReasoningEffort | None", row["reasoning"]),
         max_tokens=row["max_tokens"],
+        provider=row["provider"],
+        temperature=row["temperature"],
+        min_p=row["min_p"],
+        redo_of=row["redo_of"],
     )
 
 
@@ -1567,16 +1754,43 @@ def _editor_from_json(value: str | None) -> EditorSettings | None:
     )
 
 
+def _previous_story_json(previous: PreviousStory) -> str:
+    data = asdict(previous)
+    data["changes"] = [[_ts(at), sees_all] for at, sees_all in previous.changes]
+    return json.dumps(data)
+
+
 def _previous_story_from_json(value: str | None) -> PreviousStory | None:
     if value is None:
         return None
     data = cast("dict[str, Any]", json.loads(value))
+    changes: list[tuple[datetime, bool]] = []
+    for at, sees_all in data.get("changes", ()):
+        when = _parse_ts(at)
+        assert when is not None
+        changes.append((when, bool(sees_all)))
     return PreviousStory(
         title=data["title"],
         chapters=tuple(data["chapters"]),
         writer_sees_all=data["writer_sees_all"],
         run_id=data.get("run_id"),
         planning=tuple((label, text) for label, text in data.get("planning", ())),
+        changes=tuple(changes),
+    )
+
+
+def _lore_from_json(value: str | None) -> Lore | None:
+    if value is None:
+        return None
+    data = cast("dict[str, Any]", json.loads(value))
+    return Lore(
+        path=data["path"],
+        files=tuple((path, text) for path, text in data["files"]),
+        glossary=tuple(
+            GlossaryTerm(term["name"], tuple(term["aliases"]), term["definition"])
+            for term in data["glossary"]
+        ),
+        name=data.get("name", ""),
     )
 
 
@@ -1599,15 +1813,7 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         proposals=_proposals_from_json(row["proposals"]),
         editor=_editor_from_json(row["editor_json"]),
         restored_from=row["restored_from"],
-    )
-
-
-def _proposals_json(proposals: Sequence[ProposedEdit]) -> str:
-    return json.dumps(
-        [
-            {**asdict(p.edit), "status": p.status, **({"comment": p.comment} if p.comment else {})}
-            for p in proposals
-        ]
+        provider=row["provider"],
     )
 
 

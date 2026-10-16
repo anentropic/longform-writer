@@ -198,3 +198,54 @@ def test_revision_cancelled_while_queued_cleans_up(repo: Repository, workspace: 
         assert status(repo, "queued") == "completed"
     finally:
         jobs.shutdown()
+
+
+def test_revision_work_then_starts_another_job(repo: Repository, workspace: Workspace):
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    try:
+        create_run(repo, workspace)
+        repo.set_status("run1", "completed")
+        followed: list[bool] = []
+
+        async def work(_factory: object) -> None:
+            await asyncio.sleep(0)
+
+        def then() -> None:
+            followed.append(jobs.is_active("run1"))  # the work's job is gone
+            jobs.submit("run1")  # e.g. carrying the run on
+
+        assert jobs.submit_revision("run1", work, on_cancel=lambda: None, then=then)
+        wait_for(lambda: bool(followed) and not jobs.is_active("run1"))
+        assert followed == [False]
+        assert status(repo, "run1") == "completed"  # the run's own job ran to the end
+    finally:
+        jobs.shutdown()
+
+
+def test_revision_work_that_fails_or_is_cancelled_is_not_followed(
+    repo: Repository, workspace: Workspace
+):
+    jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+    try:
+        create_run(repo, workspace)
+        followed: list[str] = []
+
+        async def fail(_factory: object) -> None:
+            raise RuntimeError("boom")
+
+        async def block(_factory: object) -> None:
+            await asyncio.sleep(10)
+
+        jobs.submit_revision(
+            "run1", fail, on_cancel=lambda: None, then=lambda: followed.append("x")
+        )
+        wait_for(lambda: not jobs.is_active("run1"))
+        jobs.submit_revision(
+            "run1", block, on_cancel=lambda: None, then=lambda: followed.append("y")
+        )
+        jobs.cancel("run1")
+        wait_for(lambda: not jobs.is_active("run1"))
+        time.sleep(0.05)
+        assert followed == []
+    finally:
+        jobs.shutdown()

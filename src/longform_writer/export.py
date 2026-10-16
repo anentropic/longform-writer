@@ -7,11 +7,15 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
+from longform_writer.lore import lore_size, tokens_label
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
 
     from longform_writer.domain import (
+        Lore,
+        PlannedStep,
         PreviousStory,
         RevisionRound,
         RunRecord,
@@ -68,13 +72,24 @@ def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: 
     return "\n\n".join(header) + "\n\n" + body + "\n"
 
 
-def previous_story_line(previous: PreviousStory) -> str:
-    """What a sequel's steps saw of its previous story."""
-    full, last = (
-        ("the planning steps and the chapters", "Finalise")
-        if previous.writer_sees_all
-        else ("the planning steps", "the chapters and Finalise")
-    )
+def previous_story_line(previous: PreviousStory, steps: Sequence[StepRecord] = ()) -> str:
+    """
+    What a sequel's steps saw of its previous story.
+
+    If Writer sees the full previous story was changed mid-story, each chapter saw what it
+    was set to when the chapter was written (`chapter_saw_all`).
+    """
+    chapters = [r for r in steps if r.step.kind == "chapter"]
+    saw = [r.step for r in chapters if chapter_saw_all(previous, r)]
+    sees_all = len(saw) == len(chapters) if previous.changes and chapters else None
+    if sees_all is None:  # never changed: every chapter saw what it's set to
+        sees_all = previous.writer_sees_all
+    if saw and not sees_all:
+        full, last = f"the planning steps and {parts_label(saw)}", "the other chapters and Finalise"
+    elif sees_all:
+        full, last = "the planning steps and the chapters", "Finalise"
+    else:
+        full, last = "the planning steps", "the chapters and Finalise"
     planning = "".join(f" and {label}" for label, _ in previous.planning)
     return (
         f'*Sequel to "{previous.title}": its full text ({len(previous.chapters)} chapters)'
@@ -82,13 +97,61 @@ def previous_story_line(previous: PreviousStory) -> str:
     )
 
 
-def summary_markdown(run: RunRecord) -> str:
+def lore_line(lore: Lore, *, editor: bool) -> str:
+    """What the steps saw of a setting's lore; `editor`: the story's chapters are edited."""
+    terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    glossary = (
+        " The editor got the glossary entries for the terms each chapter uses."
+        if editor and lore.glossary
+        else ""
+    )
+    name = f"{lore.name}, " if lore.name else ""
+    return (
+        f"*Lore: {name}{len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
+        f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
+        f"Lore brief written from it instead.{glossary}*"
+    )
+
+
+def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
+    """
+    Whether a sequel's chapter saw its previous story in full when its text was written.
+
+    That's when its writer, or a feedback revision, last wrote it (an edit doesn't change what
+    it was written from); a chapter not written yet will see what it's set to now.
+    """
+    written = [
+        v for v in record.lineage if v.source in ("writer", "feedback") and v.output is not None
+    ]
+    return previous.sees_all_at(written[-1].created_at) if written else previous.writer_sees_all
+
+
+def parts_label(steps: Sequence[PlannedStep]) -> str:
+    """E.g. 'Final plan, Characters, Chapters 1–3, 5': chapters by number, in runs."""
+    names = [s.label for s in steps if s.kind != "chapter" or s.chapter_number is None]
+    numbers = sorted(
+        s.chapter_number for s in steps if s.kind == "chapter" and s.chapter_number is not None
+    )
+    if numbers:
+        spans: list[list[int]] = []
+        for number in numbers:
+            if spans and number == spans[-1][-1] + 1:
+                spans[-1].append(number)
+            else:
+                spans.append([number])
+        listed = ", ".join(str(s[0]) if len(s) == 1 else f"{s[0]}–{s[-1]}" for s in spans)
+        names.append(f"{'Chapter' if len(numbers) == 1 else 'Chapters'} {listed}")
+    return ", ".join(names)
+
+
+def summary_markdown(run: RunRecord, steps: Sequence[StepRecord] = ()) -> str:
     """What went into the story (background, prompt) and what Finalise made of it."""
     not_yet = "*Not generated yet: use **Continue** to run the Finalise step.*"
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
-        *([previous_story_line(run.previous_story)] if run.previous_story else []),
+        *([lore_line(run.lore, editor=run.editor is not None)] if run.lore else []),
+        *([previous_story_line(run.previous_story, steps)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),
         "## Author's notes",
@@ -143,7 +206,7 @@ _SOURCE_LABELS: dict[VersionSource, str] = {
     "writer": "Writer",
     "editor": "Editor",
     "feedback": "Revision on feedback",
-    "revision": "Edits from the Revise chat",
+    "revision": "Suggested edits",
     "restore": "Restored",
     "manual": "Edited by you",
 }
@@ -158,9 +221,11 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
         parts = [f"## {record.step.label}"]
         for v in record.versions:
             tokens = f" · {v.input_tokens} in / {v.output_tokens} out" if v.input_tokens else ""
+            via = f" via {v.provider}" if v.provider else ""
             origin = f" version {v.restored_from}" if v.restored_from else ""
             parts.append(
-                f"### {v.version}. {_SOURCE_LABELS[v.source]}{origin}\n\n*{v.model_id}{tokens}*"
+                f"### {v.version}. {_SOURCE_LABELS[v.source]}{origin}\n\n"
+                f"*{v.model_id}{via}{tokens}*"
             )
             if v.feedback:
                 parts.append(f"**Feedback:**\n\n{_quote(v.feedback)}")
@@ -237,8 +302,28 @@ def metadata(
             "chapters": len(run.previous_story.chapters),
             "planning": [label for label, _ in run.previous_story.planning],
             "writer_sees_all": run.previous_story.writer_sees_all,
+            # changed mid-story: when, and to what; and the chapters that saw it in full
+            "changes": [
+                {"at": at.isoformat(), "writer_sees_all": sees_all}
+                for at, sees_all in run.previous_story.changes
+            ],
+            "chapters_saw_all": [
+                r.step.chapter_number
+                for r in steps
+                if r.step.kind == "chapter"
+                and r.versions
+                and chapter_saw_all(run.previous_story, r)
+            ],
         }
         if run.previous_story
+        else None,
+        "lore": {
+            "name": run.lore.name,
+            "path": run.lore.path,
+            "files": [path for path, _ in run.lore.files],
+            "glossary_terms": len(run.lore.glossary),
+        }
+        if run.lore
         else None,
         "story_prompt": run.story_prompt,
         "settings": run.settings.model_dump(),
@@ -273,6 +358,7 @@ def metadata(
                         "version": v.version,
                         "source": v.source,
                         "model": v.model_id,
+                        "provider": v.provider,
                         "feedback": v.feedback,
                         "edits": [asdict(edit) for edit in v.edits],
                         # an editor pass in review: everything it proposed, and the outcome
@@ -301,6 +387,9 @@ def metadata(
                 "model": r.model_id,
                 "reasoning": r.reasoning,
                 "max_tokens": r.max_tokens,
+                "temperature": r.temperature,
+                "min_p": r.min_p,
+                "provider": r.provider,
                 "status": r.status,
                 "request": r.request,
                 "reply": r.reply,
@@ -311,6 +400,8 @@ def metadata(
                 "created_at": r.created_at.isoformat(),
                 "applied_at": r.applied_at.isoformat() if r.applied_at else None,
                 "reopened_from": r.reopened_from,
+                "redo_of": r.redo_of,
+                "targets": r.targets,
                 "edits": [
                     {
                         "number": e.number,

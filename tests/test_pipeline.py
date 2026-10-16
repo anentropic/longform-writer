@@ -2,8 +2,7 @@
 
 import asyncio
 import json
-import sqlite3
-from dataclasses import asdict, replace
+from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
 
@@ -25,11 +24,14 @@ from longform_writer.domain import (
     NewRun,
     PlannedStep,
     PreviousStory,
+    RequestSettings,
     StepEdit,
     StepRecord,
+    StepSettings,
     StepVersion,
     version_lineage,
 )
+from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
     FEEDBACK_ACK,
     FEEDBACK_NOTE,
@@ -37,13 +39,13 @@ from longform_writer.pipeline import (
     build_history,
     changed_since_draft,
     clean_output,
-    decide_edits,
     generate_run,
     parse_finalise,
     plan_completion,
     plan_editor,
     plan_steps,
     promote,
+    requested_settings,
     revise_prompt,
     revision_history,
 )
@@ -73,6 +75,7 @@ if TYPE_CHECKING:
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import VersionSource
+    from longform_writer.llm import ModelFactory
 
 
 class TestPlanSteps:
@@ -154,7 +157,9 @@ class TestPlanSteps:
             "chapters": "run/model",
         }
 
-    def test_planner_model_for_every_step_but_the_chapters(self, title_workspace: Workspace):
+    def test_planner_model_for_every_step_but_the_chapters_and_finalise(
+        self, title_workspace: Workspace
+    ):
         steps = plan_steps(
             title_workspace,
             genre_name="Noir",
@@ -169,7 +174,7 @@ class TestPlanSteps:
             ("Chapter 1", "writer/model"),
             ("Chapter 2", "writer/model"),
             ("Chapter 3", "writer/model"),
-            ("Title", "planner/model"),
+            ("Title", "writer/model"),  # Finalise uses the writer
         ]
 
     def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path):
@@ -350,6 +355,38 @@ class TestGenerateRun:
         quote = note.partition(": “")[2]
         assert quote.startswith("I can't help with that. Sorry. Sorry.")
         assert quote.endswith("Sorry.…”") and len(quote) <= 160 + 2
+
+    async def test_each_request_names_its_session_and_versions_keep_their_provider(
+        self, repo: Repository, workspace: Workspace
+    ):
+        sessions: list[object] = []
+        cut_off = [True]
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            extra_body = cast("dict[str, object]", (info.model_settings or {}).get("extra_body"))
+            sessions.append(extra_body["session_id"])
+            if cut_off:  # the first attempt, rerouted after
+                cut_off.pop()
+                return ModelResponse(
+                    parts=[TextPart("A long brainstorm that stops mid")],
+                    finish_reason="length",
+                    provider_details={"downstream_provider": "Google"},
+                )
+            return ModelResponse(
+                parts=[TextPart(last_prompt(messages))],
+                provider_details={"downstream_provider": "Google AI Studio"},
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        # one session per model the story's conversation is on: the plan is test/other's
+        assert set(sessions) == {f"{run_id}:story:run/model", f"{run_id}:story:test/other"}
+        brainstorm, plan = repo.get_steps(run_id)[:2]
+        # every attempt's provider: the failed one's in its note too
+        assert brainstorm.versions[-1].provider == "Google, Google AI Studio"
+        assert brainstorm.notes[0].endswith("(via Google)")
+        assert plan.versions[-1].provider == "Google AI Studio"
 
     @pytest.mark.parametrize(
         ("workspace_name", "limit"),
@@ -646,7 +683,7 @@ class TestPlanCompletion:
         start, added = self.completion(repo, title_workspace)
         assert start == 6
         assert [(s.index, s.name, s.kind, s.model_id) for s in added] == [
-            (6, "title", "title", "planner/model")  # the run's planner, not its writer
+            (6, "title", "title", "run/model")  # the run's writer, not its planner
         ]
         assert added[0].prompt == "Title it.\n\nGenre guidance (gone noir):\nMake it punchy."
 
@@ -1081,16 +1118,11 @@ class TestInteractive:
         run = repo.get_run(run_id)
         assert run is not None and (run.status, run.steps_done) == ("completed", 5)
 
-    async def test_editor_waits_for_accept_then_its_edits_for_a_decision(
+    async def test_the_editor_leaves_drafts_in_review_alone(
         self, repo: Repository, editor_workspace: Workspace
     ):
-        def two(_message: str) -> Edits:
-            return [
-                {"find": "Revise", "replace": "REVISE", "reason": "Loud."},
-                {"find": "it", "replace": "IT", "reason": "R."},
-            ]
-
-        llm = FakeLLM(edits=two)
+        # in review, it proposes edits in a round instead (see test_revise.py)
+        llm = FakeLLM(edits=shout)
         editor = make_editor(editor_workspace)
         run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
         await generate_run(run_id, repo, llm)
@@ -1102,106 +1134,8 @@ class TestInteractive:
         assert [v.source for v in chapter1.versions] == ["writer"]
         feedback(repo, editor_workspace, run_id, 3, "Longer.")
         await generate_run(run_id, repo, llm)
+        assert repo.get_steps(run_id)[2].status == "review"
         assert not llm.editor_calls
-
-        # Accept asks for an editor pass, on the editor it's given: the pass's own
-        other = replace(editor, model_id="other/ed")
-        repo.request_edits(run_id, 3, other, accepting=True)
-        await generate_run(run_id, repo, llm)
-        run = repo.get_run(run_id)
-        assert run is not None and run.status == "awaiting_review"
-        chapter1 = repo.get_steps(run_id)[2]
-        assert (chapter1.status, chapter1.editor, chapter1.accepting) == ("review", None, True)
-        pending = chapter1.pending_edits
-        assert pending is not None and pending.proposals is not None
-        assert pending.editor == other
-        assert [p.status for p in pending.proposals] == ["proposed", "proposed"]
-        model, messages = llm.editor_calls[0]
-        assert model == "other/ed"
-        assert user_prompts(messages)[-1].endswith("[run/model] Revise it: Longer.")
-
-        decided = decide_edits(repo, run_id, 3, [2])
-        assert [p.status for p in decided] == ["rejected", "applied"]
-        chapter1 = repo.get_steps(run_id)[2]
-        latest = chapter1.versions[-1]
-        assert latest.output == "[run/model] Revise IT: Longer."
-        assert latest.edits == [decided[1].edit] and latest.proposals == decided
-        await accept_current(repo, run_id, llm)  # as Apply ticked does, once accepting
-        assert repo.get_steps(run_id)[2].output == "[run/model] Revise IT: Longer."
-
-    async def test_editor_proposing_nothing_accepts_at_once(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        llm = FakeLLM()
-        editor = make_editor(editor_workspace)
-        run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
-        await generate_run(run_id, repo, llm)
-        for _ in range(2):
-            await accept_current(repo, run_id, llm)
-        repo.request_edits(run_id, 3, editor, accepting=True)
-        await generate_run(run_id, repo, llm)
-
-        steps = repo.get_steps(run_id)
-        assert steps[2].status == "done" and not steps[2].accepting
-        assert steps[2].versions[-1].proposals == []
-        assert steps[3].status == "review"  # on to chapter 2, in the same job
-
-    async def test_editor_asked_for_in_review_leaves_it_in_review(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        llm = FakeLLM(edits=shout)
-        run_id = create_run(repo, editor_workspace, mode="interactive")  # no editor of its own
-        await generate_run(run_id, repo, llm)
-        for _ in range(2):
-            await accept_current(repo, run_id, llm)
-        repo.request_edits(run_id, 3, make_editor(editor_workspace), accepting=False)
-        await generate_run(run_id, repo, llm)
-        decide_edits(repo, run_id, 3, [1])
-
-        chapter1 = repo.get_steps(run_id)[2]
-        assert chapter1.status == "review" and chapter1.pending is None
-        assert chapter1.versions[-1].output == "[run/model] Write CHAPTER 1."
-
-    async def test_editor_pass_asked_for_before_v17_uses_the_chapters_editor(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        llm = FakeLLM(edits=shout)
-        run_id = create_run(repo, editor_workspace, mode="interactive")
-        await generate_run(run_id, repo, llm)
-        for _ in range(2):
-            await accept_current(repo, run_id, llm)
-        editor = replace(make_editor(editor_workspace), model_id="old/ed")
-        repo.request_edits(run_id, 3, editor, accepting=False)
-        # as a version 16 database kept it: on the step, not the version
-        with sqlite3.connect(repo.path) as conn:
-            conn.execute("UPDATE step_versions SET editor_json = NULL WHERE run_id = ?", (run_id,))
-            conn.execute(
-                "UPDATE steps SET editor_json = ? WHERE run_id = ? AND step_index = 3",
-                (json.dumps(asdict(editor)), run_id),
-            )
-        await generate_run(run_id, repo, llm)
-        assert [model for model, _ in llm.editor_calls] == ["old/ed"]
-
-    async def test_failing_editor_in_review_is_retried_on_resuming(
-        self, repo: Repository, editor_workspace: Workspace
-    ):
-        good = FakeLLM()
-        run_id = create_run(repo, editor_workspace, mode="interactive")
-        await generate_run(run_id, repo, good)
-        for _ in range(2):
-            await accept_current(repo, run_id, good)
-        repo.request_edits(run_id, 3, make_editor(editor_workspace), accepting=True)
-        bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
-        await generate_run(run_id, repo, bad)
-        run = repo.get_run(run_id)
-        assert run is not None and run.status == "failed"
-        chapter1 = repo.get_steps(run_id)[2]
-        assert chapter1.pending_edits is not None and chapter1.accepting
-
-        await generate_run(run_id, repo, FakeLLM(edits=shout))
-        chapter1 = repo.get_steps(run_id)[2]
-        pending = chapter1.pending_edits
-        assert pending is not None and pending.proposals is not None
 
     async def test_regenerated_step_is_written_again_on_its_new_model(
         self, repo: Repository, editor_workspace: Workspace
@@ -1394,3 +1328,212 @@ class TestLineage:
         repo.restore_version("run1", 3, 1, model_id="m", settings=steps[2].step.settings)
         steps = repo.get_steps("run1")
         assert changed_since_draft(steps, steps[2]) == ["Brainstorm"]
+
+
+def test_requested_settings_take_the_requests_and_a_new_models_own():
+    settings = StepSettings(
+        temperature=0.7,
+        min_p=0.05,
+        max_tokens=4000,
+        min_response_chars=5,
+        extras={"a": 1},
+        reasoning="high",
+    )
+    models = {"other/model": {"b": 2}}
+    same = requested_settings("m", settings, RequestSettings("m", "high"), models)
+    assert same == settings  # nothing new asked for
+    moved = requested_settings(
+        "m",
+        settings,
+        RequestSettings("other/model", None, 0, temperature=0.2, min_p=0.1),
+        models,
+    )
+    assert moved == replace(
+        settings,
+        extras={"b": 2},
+        reasoning=None,  # the model's own
+        max_tokens=None,  # 0: no limit
+        temperature=0.2,
+        min_p=0.1,
+    )
+
+
+@pytest.mark.anyio
+class TestRefusals:
+    """A provider's safety filter declining a step: recorded as such, and not asked again."""
+
+    @staticmethod
+    def refusing(text: str = "") -> tuple[ModelFactory, list[str]]:
+        """Models that write `text` and are then refused, and the prompts they were sent."""
+        calls: list[str] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(last_prompt(messages))
+            return ModelResponse(
+                parts=[TextPart(text)] if text else [],
+                finish_reason="content_filter",
+                provider_details={"finish_reason": "refusal"},
+            )
+
+        return (lambda model_id: FunctionModel(respond, model_name=model_id)), calls
+
+    async def test_a_refusal_before_any_text_isnt_retried(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = create_run(repo, workspace)
+        factory, calls = self.refusing()
+        await generate_run(run_id, repo, factory)
+
+        assert len(calls) == 1  # not the three content retries
+        brainstorm = repo.get_steps(run_id)[0]
+        assert brainstorm.notes == [
+            "attempt 1: refused by run/model's safety filter (finish reason: refusal)"
+        ]
+        run = repo.get_run(run_id)
+        assert run is not None and run.status == "failed"
+        assert run.error is not None and run.error.startswith(
+            "RefusedError: Step 1 (Brainstorm) refused by run/model's safety filter "
+            "(finish reason: refusal). Not retried"
+        )
+
+    async def test_text_cut_off_by_a_refusal_isnt_taken_for_the_step(
+        self, repo: Repository, workspace: Workspace
+    ):
+        # long enough to pass min_response_chars: it would otherwise pass as the whole step
+        run_id = create_run(repo, workspace)
+        factory, calls = self.refusing("The rain fell on the city as")
+        await generate_run(run_id, repo, factory)
+
+        assert len(calls) == 1
+        brainstorm = repo.get_steps(run_id)[0]
+        assert (brainstorm.status, brainstorm.output, brainstorm.versions) == ("pending", None, [])
+        assert brainstorm.notes == [
+            "attempt 1: refused by run/model's safety filter (finish reason: refusal): "
+            "“The rain fell on the city as”"
+        ]
+
+    async def test_an_error_saying_its_refused_isnt_retried(
+        self, repo: Repository, workspace: Workspace
+    ):
+        calls: list[int] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            calls.append(1)
+            # a status that's otherwise retried
+            raise ModelHTTPError(502, "test/model", body="Request flagged by moderation")
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        assert len(calls) == 1
+        (note,) = repo.get_steps(run_id)[0].notes
+        assert note == (
+            "attempt 1: refused by run/model's safety filter "
+            "(finish reason: HTTP 502: Request flagged by moderation)"
+        )
+
+    async def test_a_failed_attempt_names_the_providers_own_finish_reason(
+        self, repo: Repository, workspace: Workspace
+    ):
+        replies = iter(["Hm.", "A long enough brainstorm."])
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(
+                parts=[TextPart(next(replies, last_prompt(messages)))],
+                provider_details={"finish_reason": "end_turn"},
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        brainstorm = repo.get_steps(run_id)[0]
+        assert brainstorm.notes == [
+            "attempt 1: response too short (3 chars, need at least 5): “Hm.” "
+            "(finish reason: end_turn)"
+        ]
+        assert brainstorm.output == "A long enough brainstorm."
+
+    async def test_a_reply_with_no_text_names_the_providers_own_finish_reason(
+        self, repo: Repository, workspace: Workspace
+    ):
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            return ModelResponse(
+                parts=[ThinkingPart("Hmm...")],
+                finish_reason="length",
+                provider_details={"finish_reason": "max_tokens"},
+            )
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, lambda _: FunctionModel(respond))
+
+        note = repo.get_steps(run_id)[0].notes[0]
+        assert note.startswith("attempt 1: no text: ")
+        assert note.endswith("(finish reason: max_tokens)")
+
+
+@pytest.mark.anyio
+class TestTelemetry:
+    """Every request is saved in `model_requests`, tagged with what it was for."""
+
+    async def test_each_request_is_saved_with_its_step_and_attempt(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        replies = iter(["no", "A proper response."])
+        llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p)
+
+        def factory(model_id: str) -> LoggedModel:
+            return LoggedModel(llm(model_id), record=repo.record_request)
+
+        run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
+        await generate_run(run_id, repo, factory)
+
+        rows = repo.get_requests(run_id)
+        tags = [
+            (r["conversation"], r["step_index"], r["purpose"], r["attempt"], r["model_id"])
+            for r in rows
+        ]
+        assert tags[:3] == [
+            ("story", 1, "attempt", 1, "run/model"),  # too short, retried
+            ("story", 1, "attempt", 2, "run/model"),
+            ("story", 2, "attempt", 1, "test/other"),
+        ]
+        # each chapter, then its editor
+        assert tags[3:5] == [
+            ("story", 3, "attempt", 1, "run/model"),
+            ("editor", 3, "editor attempt", 1, "ed/model"),
+        ]
+        assert len(rows) == 2 + 1 + 3 * 2
+        first = rows[0]
+        assert first["status"] == "ok"
+        assert first["session_id"] == f"{run_id}:story:run/model"
+        assert first["message_count"] == 1 and first["request_chars"] > 0
+        assert json.loads(first["settings_json"])["openrouter_usage"] == {"include": True}
+        assert first["input_tokens"] is not None and first["duration_ms"] >= 0
+        assert "no" in first["response_json"]  # the rejected reply is kept too
+
+    async def test_a_failed_request_is_saved_with_its_error(
+        self, repo: Repository, workspace: Workspace
+    ):
+        errors = [503]
+
+        def flaky(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if errors:
+                raise ModelHTTPError(errors.pop(0), "test/model", body={"error": "busy"})
+            return ModelResponse(parts=[TextPart(last_prompt(messages))])
+
+        def factory(model_id: str) -> LoggedModel:
+            return LoggedModel(FunctionModel(flaky), record=repo.record_request)
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, factory, sleep=no_sleep)
+
+        failed, retried = repo.get_requests(run_id)[:2]
+        assert (failed["status"], failed["http_status"], failed["error_type"]) == (
+            "error",
+            503,
+            "ModelHTTPError",
+        )
+        assert json.loads(failed["error_body_json"]) == {"error": "busy"}
+        assert failed["response_json"] is None
+        # an HTTP retry is the same attempt
+        assert (retried["status"], retried["attempt"]) == ("ok", failed["attempt"])
