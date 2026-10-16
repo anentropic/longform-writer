@@ -200,6 +200,11 @@ class PipelineStep:
         return self.config.type == "chapters"
 
     @property
+    def uses_writer(self) -> bool:
+        """Whether the run's writer model (not the planner's) is the step's default."""
+        return self.config.type in ("chapters", "title")
+
+    @property
     def is_lore(self) -> bool:
         return self.config.type == "lore"
 
