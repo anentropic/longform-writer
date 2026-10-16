@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pydantic import ValidationError
-from pydantic_ai import Agent, ModelMessage, ModelResponse, ModelRetry, TextPart
+from pydantic_ai import Agent, ModelMessage, ModelResponse, ModelRetry, TextPart, ThinkingPart
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -22,6 +22,7 @@ from longform_writer.llm import (
     reasoning_label,
     session_id,
 )
+from longform_writer.telemetry import RequestTag, RequestTelemetry, tagged
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -237,3 +238,136 @@ def test_the_factory_doesnt_force_tool_calls_on_models_that_refuse_it():
     models = OpenRouterModels("not-a-key", unforced_tool_choice=["meta/muse-spark-1.3"])
     assert models("meta/muse-spark-1.3").profile.get("supports_forced_tool_choice") is False
     assert models("x-ai/grok-4.7").profile.get("supports_forced_tool_choice") is True
+
+
+# --- telemetry ---
+
+
+def openrouter_reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+    """A reply carrying what OpenRouter's do (as pydantic-ai maps them)."""
+    return ModelResponse(
+        parts=[ThinkingPart("Hmm."), TextPart("A reply.")],
+        usage=RequestUsage(
+            input_tokens=1200,
+            output_tokens=340,
+            cache_read_tokens=1000,
+            cache_write_tokens=150,
+            details={"reasoning_tokens": 300},
+        ),
+        provider_response_id="gen-123",
+        finish_reason="stop",
+        provider_details={
+            "downstream_provider": "Google",
+            "finish_reason": "STOP",
+            "service_tier": "flex",
+            "cost": 0.0042,
+            "upstream_inference_cost": 0.004,
+            "is_byok": False,
+        },
+    )
+
+
+@pytest.mark.anyio
+async def test_a_request_is_recorded_with_its_tag_usage_and_cost():
+    records: list[RequestTelemetry] = []
+    model = LoggedModel(
+        FunctionModel(openrouter_reply, model_name="test/model"), record=records.append
+    )
+    tag = RequestTag("run1", "story", 3, purpose="attempt", attempt=2)
+    with tagged(tag):
+        await Agent(output_type=str).run(
+            "Hello.", model=model, model_settings={"extra_body": {"session_id": "s1"}}
+        )
+
+    (record,) = records
+    assert (record.tag, record.status, record.model_id) == (tag, "ok", "test/model")
+    row = record.row()
+    assert {k: row[k] for k in ("run_id", "conversation", "step_index", "purpose", "attempt")} == {
+        "run_id": "run1",
+        "conversation": "story",
+        "step_index": 3,
+        "purpose": "attempt",
+        "attempt": 2,
+    }
+    assert row["session_id"] == "s1"
+    assert (row["response_model"], row["provider"], row["generation_id"]) == (
+        "test/model",  # FunctionModel's; OpenRouter's name the model that served it
+        "Google",
+        "gen-123",
+    )
+    assert (row["finish_reason"], row["native_finish_reason"], row["service_tier"]) == (
+        "stop",
+        "STOP",
+        "flex",
+    )
+    assert (
+        row["input_tokens"],
+        row["output_tokens"],
+        row["cache_read_tokens"],
+        row["cache_write_tokens"],
+        row["reasoning_tokens"],
+    ) == (1200, 340, 1000, 150, 300)
+    assert (row["cost"], row["upstream_cost"], row["is_byok"]) == (0.0042, 0.004, False)
+    response_json = row["response_json"]
+    assert isinstance(response_json, str) and "Hmm." in response_json  # reasoning kept
+
+
+@pytest.mark.anyio
+async def test_an_untagged_request_is_recorded_without_one():
+    records: list[RequestTelemetry] = []
+    model = LoggedModel(FunctionModel(reply), record=records.append)
+    await Agent(output_type=str).run("Hello.", model=model)
+
+    (record,) = records
+    assert record.tag is None and record.row()["run_id"] is None
+
+
+@pytest.mark.anyio
+async def test_a_failed_or_cancelled_request_is_recorded_too():
+    records: list[RequestTelemetry] = []
+
+    def busy(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise ModelHTTPError(429, "test/model", body={"error": "rate limited"})
+
+    with pytest.raises(ModelHTTPError):
+        await Agent(output_type=str).run(
+            "Hello.", model=LoggedModel(FunctionModel(busy), record=records.append)
+        )
+
+    async def slow(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        await asyncio.sleep(10)
+        raise AssertionError("not reached")
+
+    task = asyncio.create_task(
+        Agent(output_type=str).run(
+            "Hello.", model=LoggedModel(FunctionModel(slow), record=records.append)
+        )
+    )
+    await asyncio.sleep(0.01)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    failed, cancelled = (r.row() for r in records)
+    assert (failed["status"], failed["http_status"], failed["error_body_json"]) == (
+        "error",
+        429,
+        '{"error": "rate limited"}',
+    )
+    assert (cancelled["status"], cancelled["response_json"]) == ("cancelled", None)
+
+
+@pytest.mark.anyio
+async def test_a_recorder_that_fails_doesnt_fail_the_request(caplog: pytest.LogCaptureFixture):
+    def broken(_: RequestTelemetry) -> None:
+        raise RuntimeError("disk full")
+
+    model = LoggedModel(FunctionModel(reply, model_name="test/model"), record=broken)
+    result = await Agent(output_type=str).run("Hello.", model=model)
+
+    assert result.output == "A reply."
+    assert "Couldn't record a request to test/model" in caplog.text
+
+
+def test_usage_accounting_is_asked_for():
+    assert make_model_settings(settings()).get("openrouter_usage") == {"include": True}

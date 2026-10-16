@@ -75,6 +75,7 @@ def main(argv: list[str] | None = None) -> None:
         unforced_tool_choice=[
             m for m, forced in config.model_forced_tool_choice.items() if not forced
         ],
+        record=repo.record_request,
     )
     jobs = JobManager(repo, models, max_concurrent=config.max_concurrent_runs)
     app = build_app(workspace, repo, jobs)
