@@ -13,6 +13,7 @@ from longform_writer.config import load_workspace
 from longform_writer.domain import RevisionEdit, StepEdit
 from longform_writer.editor import REDO_ONLY
 from longform_writer.export import story_title
+from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
     changed_since_draft,
     generate_run,
@@ -58,6 +59,7 @@ from .conftest import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from longform_writer.config import ReasoningEffort, Workspace
@@ -1152,3 +1154,40 @@ async def test_a_refused_round_says_so(repo: Repository, workspace: Workspace):
         "refused by rev/model's safety filter (finish reason: refusal): ask in other words, "
         "or on another model",
     )
+
+
+class TestTelemetry:
+    """A round's requests are saved in `model_requests`, tagged with the round."""
+
+    async def test_a_chat_rounds_request_is_tagged_with_the_round(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        llm = FakeLLM(revise=lambda _m: TWO_EDITS)
+        number = repo.start_round(run_id, "chat", "rev/model", request="Past tense, please.")
+        await revise_story(repo, workspace, run_id, number, logged(llm, repo))
+
+        (row,) = repo.get_requests(run_id)
+        assert (row["conversation"], row["round"], row["purpose"], row["step_index"]) == (
+            "revise",
+            number,
+            "revise chat",
+            None,
+        )
+        assert row["model_id"] == "rev/model" and row["status"] == "ok"
+
+    async def test_an_editor_pass_tags_each_chapters_request(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model")
+        await editor_pass(repo, workspace, run_id, number, logged(FakeLLM(edits=shout), repo))
+
+        rows = repo.get_requests(run_id)
+        assert sorted((r["step_index"], r["round"], r["conversation"]) for r in rows) == [
+            (index, number, "editor") for index in (3, 4, 5)
+        ]
+
+
+def logged(llm: FakeLLM, repo: Repository) -> Callable[[str], LoggedModel]:
+    return lambda model_id: LoggedModel(llm(model_id), record=repo.record_request)

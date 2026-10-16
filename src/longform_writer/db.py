@@ -41,10 +41,11 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from longform_writer.config import ReasoningEffort
+    from longform_writer.telemetry import RequestTelemetry
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 23
+SCHEMA_VERSION = 24
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -163,7 +164,47 @@ CREATE TABLE IF NOT EXISTS run_lore (
     run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
     lore_json TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS model_requests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT,
+    conversation TEXT,
+    step_index INTEGER,
+    round INTEGER,
+    purpose TEXT,
+    attempt INTEGER,
+    model_id TEXT NOT NULL,
+    session_id TEXT,
+    settings_json TEXT NOT NULL,
+    message_count INTEGER NOT NULL,
+    request_chars INTEGER NOT NULL,
+    started_at TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    duration_ms INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    error_type TEXT,
+    error TEXT,
+    http_status INTEGER,
+    error_body_json TEXT,
+    response_model TEXT,
+    provider TEXT,
+    generation_id TEXT,
+    finish_reason TEXT,
+    native_finish_reason TEXT,
+    service_tier TEXT,
+    input_tokens INTEGER,
+    output_tokens INTEGER,
+    cache_read_tokens INTEGER,
+    cache_write_tokens INTEGER,
+    reasoning_tokens INTEGER,
+    cost REAL,
+    upstream_cost REAL,
+    is_byok INTEGER,
+    usage_json TEXT,
+    provider_details_json TEXT,
+    response_json TEXT
+);
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
+CREATE INDEX IF NOT EXISTS model_requests_run ON model_requests(run_id, step_index);
 """
 
 # Schema version -> statements upgrading the previous version to it. `_SCHEMA` always
@@ -363,6 +404,50 @@ _MIGRATIONS = {
             run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
             lore_json TEXT NOT NULL
         )"""
+    ],
+    # telemetry: a row per model request (`telemetry.RequestTelemetry`). Not a run's data
+    # (not in `_RUN_TABLES`, no foreign key): it outlives a deleted run, and isn't copied
+    24: [
+        """CREATE TABLE IF NOT EXISTS model_requests (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            run_id TEXT,
+            conversation TEXT,
+            step_index INTEGER,
+            round INTEGER,
+            purpose TEXT,
+            attempt INTEGER,
+            model_id TEXT NOT NULL,
+            session_id TEXT,
+            settings_json TEXT NOT NULL,
+            message_count INTEGER NOT NULL,
+            request_chars INTEGER NOT NULL,
+            started_at TEXT NOT NULL,
+            finished_at TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            status TEXT NOT NULL,
+            error_type TEXT,
+            error TEXT,
+            http_status INTEGER,
+            error_body_json TEXT,
+            response_model TEXT,
+            provider TEXT,
+            generation_id TEXT,
+            finish_reason TEXT,
+            native_finish_reason TEXT,
+            service_tier TEXT,
+            input_tokens INTEGER,
+            output_tokens INTEGER,
+            cache_read_tokens INTEGER,
+            cache_write_tokens INTEGER,
+            reasoning_tokens INTEGER,
+            cost REAL,
+            upstream_cost REAL,
+            is_byok INTEGER,
+            usage_json TEXT,
+            provider_details_json TEXT,
+            response_json TEXT
+        )""",
+        "CREATE INDEX IF NOT EXISTS model_requests_run ON model_requests(run_id, step_index)",
     ],
 }
 
@@ -657,6 +742,24 @@ class Repository:
                 (now, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def record_request(self, telemetry: RequestTelemetry) -> None:
+        """Save a model request's telemetry as a `model_requests` row."""
+        row = telemetry.row()
+        columns = ", ".join(row)
+        with self._connect() as conn:
+            conn.execute(
+                f"INSERT INTO model_requests ({columns}) VALUES ({', '.join('?' * len(row))})",
+                tuple(row.values()),
+            )
+
+    def get_requests(self, run_id: str) -> list[dict[str, Any]]:
+        """A run's `model_requests` rows, as sent."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM model_requests WHERE run_id = ? ORDER BY id", (run_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def record_failed_attempt(
         self,

@@ -37,6 +37,14 @@ Private Python application (not a published library). Docs live in README.md onl
   model) in `extra_body`, so routing sticks to the provider holding its cache; the provider
   that served it (`llm.provider_of`) is saved on its version (`step_versions.provider`) or
   round (`revision_rounds.provider`, those of its requests, joined)
+- Telemetry: `llm.LoggedModel` records every request it sends (ok, error or cancelled) as a
+  `telemetry.RequestTelemetry`, through the recorder `OpenRouterModels` is given
+  (`Repository.record_request`, a `model_requests` row: `RequestTelemetry.row` names its
+  columns). What it was for is a `RequestTag` set with `telemetry.tagged` around the call
+  (`pipeline._attempts`; Revise's chat and editor pass): a new kind of model call should tag
+  its requests too. `model_requests` isn't in `_RUN_TABLES` and has no foreign key, so it
+  outlives a deleted run and isn't copied. `make_model_settings` asks for OpenRouter's usage
+  accounting, so replies carry their cost
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
 - Refusals aren't retried: `pipeline._attempts` raises `RefusedError` (a `StepFailedError`) on a
   `content_filter` finish (pydantic-ai's `ContentFilterError` when there's no text; a cut-off

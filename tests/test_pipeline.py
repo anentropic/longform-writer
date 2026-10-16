@@ -1,6 +1,7 @@
 """Tests for step planning, history replay and the generation loop."""
 
 import asyncio
+import json
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, cast
@@ -30,6 +31,7 @@ from longform_writer.domain import (
     StepVersion,
     version_lineage,
 )
+from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
     FEEDBACK_ACK,
     FEEDBACK_NOTE,
@@ -1465,3 +1467,71 @@ class TestRefusals:
         note = repo.get_steps(run_id)[0].notes[0]
         assert note.startswith("attempt 1: no text: ")
         assert note.endswith("(finish reason: max_tokens)")
+
+
+@pytest.mark.anyio
+class TestTelemetry:
+    """Every request is saved in `model_requests`, tagged with what it was for."""
+
+    async def test_each_request_is_saved_with_its_step_and_attempt(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        replies = iter(["no", "A proper response."])
+        llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p)
+
+        def factory(model_id: str) -> LoggedModel:
+            return LoggedModel(llm(model_id), record=repo.record_request)
+
+        run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
+        await generate_run(run_id, repo, factory)
+
+        rows = repo.get_requests(run_id)
+        tags = [
+            (r["conversation"], r["step_index"], r["purpose"], r["attempt"], r["model_id"])
+            for r in rows
+        ]
+        assert tags[:3] == [
+            ("story", 1, "attempt", 1, "run/model"),  # too short, retried
+            ("story", 1, "attempt", 2, "run/model"),
+            ("story", 2, "attempt", 1, "test/other"),
+        ]
+        # each chapter, then its editor
+        assert tags[3:5] == [
+            ("story", 3, "attempt", 1, "run/model"),
+            ("editor", 3, "editor attempt", 1, "ed/model"),
+        ]
+        assert len(rows) == 2 + 1 + 3 * 2
+        first = rows[0]
+        assert first["status"] == "ok"
+        assert first["session_id"] == f"{run_id}:story:run/model"
+        assert first["message_count"] == 1 and first["request_chars"] > 0
+        assert json.loads(first["settings_json"])["openrouter_usage"] == {"include": True}
+        assert first["input_tokens"] is not None and first["duration_ms"] >= 0
+        assert "no" in first["response_json"]  # the rejected reply is kept too
+
+    async def test_a_failed_request_is_saved_with_its_error(
+        self, repo: Repository, workspace: Workspace
+    ):
+        errors = [503]
+
+        def flaky(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            if errors:
+                raise ModelHTTPError(errors.pop(0), "test/model", body={"error": "busy"})
+            return ModelResponse(parts=[TextPart(last_prompt(messages))])
+
+        def factory(model_id: str) -> LoggedModel:
+            return LoggedModel(FunctionModel(flaky), record=repo.record_request)
+
+        run_id = create_run(repo, workspace)
+        await generate_run(run_id, repo, factory, sleep=no_sleep)
+
+        failed, retried = repo.get_requests(run_id)[:2]
+        assert (failed["status"], failed["http_status"], failed["error_type"]) == (
+            "error",
+            503,
+            "ModelHTTPError",
+        )
+        assert json.loads(failed["error_body_json"]) == {"error": "busy"}
+        assert failed["response_json"] is None
+        # an HTTP retry is the same attempt
+        assert (retried["status"], retried["attempt"]) == ("ok", failed["attempt"])
