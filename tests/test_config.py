@@ -229,6 +229,15 @@ def test_a_default_effort_its_model_doesnt_take_is_refused(
         load_workspace(write_workspace(tmp_path, config=addition + config))
 
 
+def test_a_title_steps_effort_is_checked_against_the_writer(tmp_path: Path):
+    config = MINIMAL_CONFIG.replace(
+        "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
+    ).replace("writer:\n  model: test/default\n", "writer:\n  model: test/other\n")
+    config += "  title:\n    type: title\n    reasoning: high\n"
+    with pytest.raises(ConfigError, match=r"pipeline\.title: test/other takes"):
+        load_workspace(write_workspace(tmp_path, config=config))
+
+
 def test_unknown_step_key_is_rejected(tmp_path: Path):
     config = MINIMAL_CONFIG.replace("    temperature: 0.3", "    temprature: 0.3")
     with pytest.raises(ConfigError, match="temprature"):

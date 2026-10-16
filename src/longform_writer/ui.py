@@ -243,14 +243,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 value=config.planner_model,
                                 allow_custom_value=True,
                                 label="Planner model",
-                                info="Every step but the chapters (planning, Finalise)",
+                                info="Every step but the chapters and Finalise",
                             )
                             writer_model = gr.Dropdown(
                                 model_choices,
                                 value=config.writer_model,
                                 allow_custom_value=True,
                                 label="Writer model",
-                                info="The chapters",
+                                info="The chapters and Finalise",
                             )
                         with gr.Row():
                             planner_reasoning = gr.Dropdown(
@@ -2408,7 +2408,7 @@ def _step_row_label(step: PipelineStep) -> str:
 def _default_model_info(step: PipelineStep, planner_model: str, writer_model: str) -> str:
     if step.config.model:
         return f"(default) = {step.config.model} (from config)"
-    if step.is_chapters:
+    if step.uses_writer:
         return f"(default) = {writer_model or 'the writer model'}"
     return f"(default) = {planner_model or 'the planner model'}"
 
@@ -2456,7 +2456,7 @@ def _step_model_overrides(
     values: list[str] = []
     for pipeline_step in pipeline:
         used = [r.step.model_id for r in steps if r.step.name == pipeline_step.name]
-        run_default = run.writer_model if pipeline_step.is_chapters else run.planner_model
+        run_default = run.writer_model if pipeline_step.uses_writer else run.planner_model
         default = pipeline_step.config.model or run_default
         # steps the run didn't have (pipeline changed since) fall back to the default
         values.append(used[0] if used and used[0] != default else DEFAULT_CHOICE)

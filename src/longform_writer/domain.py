@@ -335,8 +335,8 @@ class Lore:
 @dataclass(frozen=True)
 class NewRun:
     id: str
-    # the defaults for steps without a model of their own: every step but the chapters, and
-    # the chapters
+    # the defaults for steps without a model of their own: every step but the chapters and
+    # Finalise, and the chapters and Finalise
     planner_model: str
     writer_model: str
     genre_name: str
@@ -356,8 +356,8 @@ class RunRecord:
     id: str
     created_at: datetime
     updated_at: datetime
-    planner_model: str  # the default for steps other than chapters
-    writer_model: str  # the default for chapters
+    planner_model: str  # the default for steps other than chapters and Finalise
+    writer_model: str  # the default for chapters and Finalise
     genre_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
