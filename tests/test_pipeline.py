@@ -155,7 +155,9 @@ class TestPlanSteps:
             "chapters": "run/model",
         }
 
-    def test_planner_model_for_every_step_but_the_chapters(self, title_workspace: Workspace):
+    def test_planner_model_for_every_step_but_the_chapters_and_finalise(
+        self, title_workspace: Workspace
+    ):
         steps = plan_steps(
             title_workspace,
             genre_name="Noir",
@@ -170,7 +172,7 @@ class TestPlanSteps:
             ("Chapter 1", "writer/model"),
             ("Chapter 2", "writer/model"),
             ("Chapter 3", "writer/model"),
-            ("Title", "planner/model"),
+            ("Title", "writer/model"),  # Finalise uses the writer
         ]
 
     def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path):
@@ -678,7 +680,7 @@ class TestPlanCompletion:
         start, added = self.completion(repo, title_workspace)
         assert start == 6
         assert [(s.index, s.name, s.kind, s.model_id) for s in added] == [
-            (6, "title", "title", "planner/model")  # the run's planner, not its writer
+            (6, "title", "title", "run/model")  # the run's writer, not its planner
         ]
         assert added[0].prompt == "Title it.\n\nGenre guidance (Gone):\nMake it punchy."
 

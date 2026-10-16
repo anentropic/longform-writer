@@ -214,7 +214,7 @@ def plan_steps(
     Expand the configured pipeline into concrete steps with rendered prompts and models.
 
     Model priority per step: run override (keyed by step name) > step config > the run's
-    default: `writer_model` for chapters, `planner_model` for every other step.
+    default: `writer_model` for chapters and Finalise, `planner_model` for every other step.
     Genre guidance (prompt name -> text) defaults to the genre's `steps` in genres.yaml.
     A `type: lore` step (the lore brief) is only for a run with lore.
     """
@@ -234,7 +234,8 @@ def plan_steps(
         chapter_number: int | None = None,
     ) -> None:
         step_config = pipeline_step.config
-        default = writer_model if kind == "chapter" else planner_model
+        writes = kind in ("chapter", "title")
+        default = writer_model if writes else planner_model
         model_id = (overrides.get(pipeline_step.name) or step_config.model or default).strip()
         values = _step_values(common, genre_name, guidance, prompt_name, chapter_number)
         planned.append(
@@ -260,9 +261,7 @@ def plan_steps(
                     extras=dict(config.models.get(model_id, {})),
                     reasoning=_first(
                         step_config.reasoning,
-                        settings.writer_reasoning
-                        if kind == "chapter"
-                        else settings.planner_reasoning,
+                        settings.writer_reasoning if writes else settings.planner_reasoning,
                     ),
                 ),
             )
