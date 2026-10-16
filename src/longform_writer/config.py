@@ -69,9 +69,9 @@ class GenerationSettings(_Strict):
     max_tokens: int | None = Field(default=None, gt=0)
     """Per response, reasoning included; None leaves it to the model's own output limit."""
     planner_reasoning: ReasoningEffort | None = None
-    """Reasoning effort for every step but the chapters; None: each model's own (`models`)."""
+    """Reasoning effort for every step but the chapters and Finalise; None: the model's own."""
     writer_reasoning: ReasoningEffort | None = None
-    """Reasoning effort for the chapters; None: each model's own (`models`)."""
+    """Reasoning effort for the chapters and Finalise; None: the model's own (`models`)."""
     min_response_chars: int = Field(default=500, ge=0)
     content_retries: int = Field(default=5, ge=1)
     http_retries: int = Field(default=3, ge=0)
@@ -131,7 +131,7 @@ class StepConfig(_Strict):
     max_tokens: int | None = Field(default=None, gt=0)
     min_response_chars: int | None = Field(default=None, ge=0)
     reasoning: ReasoningEffort | None = None
-    """Replaces the run's planner (or, for chapters, writer) reasoning for this step."""
+    """Replaces the run's planner (or, for chapters and Finalise, writer) reasoning here."""
     prompts: ChapterPrompts | None = None
 
     @model_validator(mode="after")
@@ -141,6 +141,11 @@ class StepConfig(_Strict):
         if self.type == "chapters" and self.prompt is not None:
             raise ValueError("a `type: chapters` step takes `prompts`, not `prompt`")
         return self
+
+    @property
+    def uses_writer(self) -> bool:
+        """Whether the run's writer (model and reasoning), not the planner, is the default."""
+        return self.type in ("chapters", "title")
 
 
 class EditorConfig(_Strict):
@@ -198,6 +203,11 @@ class PipelineStep:
     @property
     def is_chapters(self) -> bool:
         return self.config.type == "chapters"
+
+    @property
+    def uses_writer(self) -> bool:
+        """Whether the run's writer model (not the planner's) is the step's default."""
+        return self.config.uses_writer
 
     @property
     def is_lore(self) -> bool:
@@ -368,7 +378,7 @@ class AppConfig(_Strict):
         """
 
         def role(step: StepConfig) -> RoleConfig:
-            return self.writer if step.type == "chapters" else self.planner
+            return self.writer if step.uses_writer else self.planner
 
         defaults: list[tuple[str, str, ReasoningEffort | None]] = [
             ("planner", self.planner.model, self.planner.reasoning),
