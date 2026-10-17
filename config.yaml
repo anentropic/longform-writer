@@ -137,11 +137,11 @@ models:
 # own effort from `models`; unset, each model uses its own. A pipeline step's own `model`
 # and `reasoning` (below) take precedence.
 planner:
-  model: meta/muse-spark-1.3
+  model: google/gemini-4-argon
   reasoning: high
 writer:
-  model: google/gemini-3.8-flash
-  reasoning: high
+  model: google/gemini-4-argon
+  reasoning: low
 
 # The optional chapter editor, switched on per run in the UI (New story > Editor). In a
 # one-shot run, after each chapter is written it gets prompts/editor.md as instructions and
@@ -149,8 +149,8 @@ writer:
 # interactive run, its edits wait for you in review. Both versions are kept; the Revisions
 # tab shows the edits.
 editor:
-  model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
-  reasoning: high
+  # model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
+  # reasoning: high
   # max_tokens: 16000   # per reply, reasoning included; unset: no limit but the model's
   # step outputs the editor sees (before chapters); lore_brief only in a run with lore
   context_steps: [final_plan, characters, lore_brief]
