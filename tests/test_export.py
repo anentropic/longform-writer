@@ -13,6 +13,7 @@ from longform_writer.export import (
     file_stem,
     metadata,
     planning_markdown,
+    planning_overview_markdown,
     previous_story_line,
     revisions_markdown,
     story_markdown,
@@ -26,6 +27,7 @@ from longform_writer.revise import apply_decisions
 from .conftest import (
     MINIMAL_CONFIG,
     MINIMAL_PROMPTS,
+    NOIR,
     Edits,
     FakeLLM,
     create_run,
@@ -107,9 +109,20 @@ async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_
         meta = json.loads(bundle.read(f"{stem}/metadata.json"))
     assert meta["status"] == "completed"
     assert meta["genre"] == "Noir"
+    assert meta["genre_id"] == NOIR.id
+    assert meta["genre_context_name"] == "Noir"
     assert [s["model"] for s in meta["steps"]][:2] == ["run/model", "test/other"]
     assert meta["steps"][0]["input_tokens"] > 0
     assert meta["previous_story"] is None
+
+
+def test_planning_names_the_genre_the_model_was_given(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    run = repo.get_run("run1")
+    assert run is not None
+    assert "**Genre:** Noir\n" in planning_overview_markdown(run)
+    other = dataclasses.replace(run, genre_context_name="hardboiled noir")
+    assert "**Genre:** Noir (to the model: hardboiled noir)" in planning_overview_markdown(other)
 
 
 def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Workspace):
@@ -144,7 +157,8 @@ def test_a_sequels_summary_says_which_chapters_saw_the_previous_story(
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
-            genre_guidance=workspace.genres["Noir"].steps,
+            genre_context_name="Noir",
+            genre_guidance=dict(NOIR.guidance),
             story_prompt="What came next.",
             settings=settings,
             previous_story=previous,

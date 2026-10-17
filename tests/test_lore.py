@@ -106,6 +106,7 @@ def lore_run(
             planner_model="planner/model",
             writer_model="writer/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A burner's daughter.",
             settings=settings,

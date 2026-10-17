@@ -172,7 +172,7 @@ def planning_markdown(run: RunRecord, steps: Sequence[StepRecord]) -> str:
 def planning_overview_markdown(run: RunRecord) -> str:
     """What the story was planned from: genre, background, prompt and genre guidance."""
     parts = [
-        f"**Genre:** {run.genre_name}",
+        f"**Genre:** {_genre(run)}",
         *([f"**Background context:**\n\n{_quote(run.background)}"] if run.background else []),
         f"**Story prompt:**\n\n{_quote(run.story_prompt)}",
     ]
@@ -182,6 +182,13 @@ def planning_overview_markdown(run: RunRecord) -> str:
         )
         parts.append(f"## Genre guidance\n\n{guidance}")
     return "\n\n".join(parts)
+
+
+def _genre(run: RunRecord) -> str:
+    """The run's genre, with the name its prompts gave it if that's another."""
+    if run.genre_context_name == run.genre_name:
+        return run.genre_name
+    return f"{run.genre_name} (to the model: {run.genre_context_name})"
 
 
 def planning_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
@@ -285,8 +292,10 @@ def metadata(
         "planner_model": run.planner_model,
         "writer_model": run.writer_model,
         "genre": run.genre_name,
+        "genre_context_name": run.genre_context_name,
         "genre_guidance": run.genre_guidance,
         "background": run.background,
+        "genre_id": run.genre_id,
         "previous_story": {
             "title": run.previous_story.title,
             "run_id": run.previous_story.run_id,

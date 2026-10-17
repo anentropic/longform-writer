@@ -1,5 +1,6 @@
 """Records shared by the pipeline, persistence, export and UI layers."""
 
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -332,6 +333,32 @@ class Lore:
     name: str = ""  # as config.yaml's `lore` list names it
 
 
+def new_genre_id() -> str:
+    return uuid.uuid4().hex
+
+
+@dataclass(frozen=True)
+class Genre:
+    """
+    A genre in the catalogue (the Genres tab): what the New story form pre-fills.
+
+    A run keeps its own copy of what it took from its genre (its id and name, and the
+    background and guidance as edited on the New story form), so changing or deleting a genre
+    leaves the runs written with it alone.
+    """
+
+    name: str
+    """What the app calls it (the Genres tab, the New story form, the Workspace, the Library)."""
+    context_name: str = ""
+    """What the model is told the genre is (the prompts' {genre_name}); the Genres tab fills it."""
+    background: str = ""
+    """Pre-fills the background context, which goes before the story prompt."""
+    guidance: dict[str, str] = field(default_factory=dict[str, str])
+    """Prompt name -> guidance for that prompt's {genre_guidance} slot."""
+    id: str = field(default_factory=new_genre_id)
+    """A new one's is made here; saving a genre with an existing id saves over that one."""
+
+
 @dataclass(frozen=True)
 class NewRun:
     id: str
@@ -339,7 +366,11 @@ class NewRun:
     # Finalise, and the chapters and Finalise
     planner_model: str
     writer_model: str
+    # the genre's name (the app's) and context name (the prompts' {genre_name}), and its
+    # guidance (prompt name -> text) as the run uses it, edited on the form: copies, as is
+    # `genre_id`, not references to the genre
     genre_name: str
+    genre_context_name: str
     genre_guidance: dict[str, str]
     story_prompt: str
     settings: GenerationSettings
@@ -347,6 +378,7 @@ class NewRun:
     mode: RunMode = "one-shot"
     editor: EditorSettings | None = None
     previous_story: PreviousStory | None = None  # a sequel's
+    genre_id: str | None = None  # None: unknown (e.g. reused from a run from before genre ids)
     lore: Lore | None = None
     custom_title: str | None = None  # the user's own title (a sequel's, from the previous one)
 
@@ -358,7 +390,8 @@ class RunRecord:
     updated_at: datetime
     planner_model: str  # the default for steps other than chapters and Finalise
     writer_model: str  # the default for chapters and Finalise
-    genre_name: str
+    genre_name: str  # the app's name for its genre
+    genre_context_name: str  # the prompts' {genre_name} (for runs from before: `genre_name`)
     genre_guidance: dict[str, str]
     story_prompt: str
     settings: GenerationSettings
@@ -374,6 +407,7 @@ class RunRecord:
     previous_story: PreviousStory | None = None  # a sequel's
     lore: Lore | None = None  # the setting's, read in full by the planning steps
     copied_from: str | None = None  # the run this one is a copy of (Revise's Apply to a copy)
+    genre_id: str | None = None  # its genre's (None: from before genres had ids)
     published_at: datetime | None = None  # when it was put in the Library (None: it isn't)
     # when a step last got new text (its latest version's; None: no versions)
     edited_at: datetime | None = None
