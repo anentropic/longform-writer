@@ -2,7 +2,6 @@
 
 database_path: data/longform.db
 exports_dir: data/exports
-genres_file: genres.yaml
 prompts_dir: prompts
 api_key_env: OPENROUTER_API_KEY   # read from the environment / .env
 max_concurrent_runs: 2

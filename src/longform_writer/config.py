@@ -1,4 +1,4 @@
-"""Application config: YAML loading, validation and cross-checks against prompts and genres."""
+"""Application config: YAML loading, validation and cross-checks against the prompts."""
 
 import os
 from dataclasses import dataclass
@@ -8,23 +8,20 @@ from typing import Any, Literal, Self, cast
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from longform_writer.genres import Genre, load_genres
 from longform_writer.prompts import (
     CHAPTER_PLACEHOLDERS,
     COMMON_PLACEHOLDERS,
     EDITOR_PROMPT,
-    GUIDANCE_SLOT,
     REVISE_PLACEHOLDERS,
     REVISE_PROMPT,
     REVISE_STORY_PROMPT,
-    has_guidance_slot,
     load_prompts,
     validate_template,
 )
 
 
 class ConfigError(ValueError):
-    """Raised when config, prompts or genres are invalid or inconsistent."""
+    """Raised when config or prompts are invalid or inconsistent."""
 
 
 class _Strict(BaseModel):
@@ -234,7 +231,6 @@ _APP_MODEL_KEYS = {"efforts": "model_efforts", "forced_tool_choice": "model_forc
 class AppConfig(_Strict):
     database_path: Path = Path("data/longform.db")
     exports_dir: Path = Path("data/exports")
-    genres_file: Path = Path("genres.yaml")
     prompts_dir: Path = Path("prompts")
     api_key_env: str = "OPENROUTER_API_KEY"
     max_concurrent_runs: int = Field(default=2, ge=1)
@@ -292,6 +288,15 @@ class AppConfig(_Strict):
         if moved:
             raise ValueError("settings have moved: " + ", ".join(moved))
         return raw
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_genres_file(cls, data: object) -> object:
+        if isinstance(data, dict) and "genres_file" in data:
+            raise ValueError(
+                "genres are kept in the database now (the Genres tab): remove `genres_file`"
+            )
+        return cast("object", data)
 
     @model_validator(mode="before")
     @classmethod
@@ -437,7 +442,7 @@ class AppConfig(_Strict):
         """Return a copy with relative paths resolved against `base` (the config file's dir)."""
         update: dict[str, Any] = {
             field: base / path
-            for field in ("database_path", "exports_dir", "genres_file", "prompts_dir")
+            for field in ("database_path", "exports_dir", "prompts_dir")
             if not (path := getattr(self, field)).is_absolute()
         }
         update["lore"] = [
@@ -456,7 +461,6 @@ class Workspace:
 
     config: AppConfig
     prompts: dict[str, str]
-    genres: dict[str, Genre]
 
 
 def load_config(path: Path) -> AppConfig:
@@ -476,22 +480,17 @@ def load_workspace(config_path: Path) -> Workspace:
     config = load_config(config_path)
     try:
         prompts = load_prompts(config.prompts_dir)
-        genres = load_genres(config.genres_file)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError) as e:  # ValueError: e.g. a file that isn't UTF-8
         raise ConfigError(str(e)) from e
-    validate_workspace(config, prompts, genres)
-    return Workspace(config=config, prompts=prompts, genres=genres)
+    validate_workspace(config, prompts)
+    return Workspace(config=config, prompts=prompts)
 
 
-def validate_workspace(
-    config: AppConfig, prompts: dict[str, str], genres: dict[str, Genre]
-) -> None:
-    """Cross-check the pipeline, prompt templates and genre guidance; raise on any problem."""
+def validate_workspace(config: AppConfig, prompts: dict[str, str]) -> None:
+    """Cross-check the pipeline and its prompt templates; raise on any problem."""
     errors: list[str] = []
-    used_prompts: set[str] = set()
     for step in config.steps:
         for prompt_name in step.prompt_names:
-            used_prompts.add(prompt_name)
             if prompt_name not in prompts:
                 errors.append(
                     f"step {step.name!r}: prompt file {prompt_name!r}.md not found "
@@ -513,24 +512,9 @@ def validate_workspace(
                 f"prompt file {prompt_name!r}.md ({purpose}) not found in {config.prompts_dir}"
             )
             continue
-        used_prompts.add(prompt_name)
         errors.extend(
             f"prompt {prompt_name!r}: {problem}"
             for problem in validate_template(prompts[prompt_name], allowed)
         )
-    for genre_name, genre in genres.items():
-        for prompt_name in genre.steps:
-            if prompt_name not in used_prompts:
-                errors.append(
-                    f"genre {genre_name!r}: guidance for {prompt_name!r}, which is not a prompt "
-                    "used by the pipeline"
-                )
-            elif not has_guidance_slot(prompts.get(prompt_name, "")):
-                errors.append(
-                    f"genre {genre_name!r}: guidance for {prompt_name!r}, but that prompt has no "
-                    f"{GUIDANCE_SLOT} slot"
-                )
-    if not genres:
-        errors.append("no genres defined")
     if errors:
         raise ConfigError("Invalid configuration:\n" + "\n".join(f"- {e}" for e in errors))

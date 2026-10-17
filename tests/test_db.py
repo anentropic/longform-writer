@@ -3,6 +3,7 @@
 import dataclasses
 import json
 import sqlite3
+import uuid
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -13,13 +14,14 @@ from longform_writer.db import SCHEMA_VERSION, Repository
 from longform_writer.domain import (
     EditorSettings,
     Finalise,
+    Genre,
     NewRun,
     PreviousStory,
     StepEdit,
     Usage,
 )
 
-from .conftest import create_run, finish_run, make_steps
+from .conftest import NOIR, create_run, finish_run, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -33,7 +35,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     run = repo.get_run("run1")
     assert run is not None
     assert (run.status, run.genre_name, run.writer_model) == ("pending", "Noir", "run/model")
-    assert run.genre_guidance == workspace.genres["Noir"].steps
+    assert run.genre_guidance == NOIR.guidance
     assert run.settings == workspace.config.run_defaults
     assert (run.steps_done, run.steps_total) == (0, 5)
 
@@ -186,6 +188,23 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_25(conn: sqlite3.Connection) -> None:
+    """Store genres as a version 24 database did: a run's guidance as JSON, no genre tables."""
+    conn.execute("ALTER TABLE runs ADD COLUMN genre_json TEXT NOT NULL DEFAULT '{}'")
+    conn.execute(
+        """UPDATE runs SET genre_json = (
+            SELECT json_group_object(prompt_name, guidance) FROM (
+                SELECT prompt_name, guidance FROM run_guidance g
+                WHERE g.run_id = runs.id ORDER BY g.rowid
+            )
+        )"""
+    )
+    conn.execute("ALTER TABLE runs DROP COLUMN genre_id")
+    conn.execute("ALTER TABLE runs DROP COLUMN genre_context_name")
+    for table in ("run_guidance", "genre_guidance", "genres"):
+        conn.execute(f"DROP TABLE {table}")
+
+
 def _schema(path: Path) -> dict[str, list[tuple[object, ...]]]:
     """Each table's columns as (name, type, notnull, default, pk), sorted by name."""
     with sqlite3.connect(path) as conn:
@@ -221,8 +240,95 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     assert run is not None
     assert (run.status, run.title, run.teaser) == ("completed", None, None)
     assert (run.background, run.synopsis, run.author_notes) == ("", None, None)
+    assert run.genre_id is None  # from before genres had ids
     step = repo.get_steps("old")[0]
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
+
+
+def test_genres_start_empty(tmp_path: Path):
+    assert Repository(_old_database(tmp_path / "old.db")).list_genres() == []
+    assert Repository(tmp_path / "new.db").list_genres() == []
+
+
+class TestGenres:
+    def test_listed_by_name_in_any_case(self, tmp_path: Path):
+        repo = Repository(tmp_path / "genres.db")
+        for name in ("noir", "Gothic", "Western"):
+            repo.save_genre(Genre(name, context_name=name))
+        assert [g.name for g in repo.list_genres()] == ["Gothic", "noir", "Western"]
+
+    def test_a_new_genre_gets_a_uuid(self):
+        first, second = Genre("Gothic"), Genre("Gothic")
+        assert first.id != second.id
+        assert uuid.UUID(first.id).version == 4
+
+    def test_saved_by_id_so_renaming_keeps_it(self, repo: Repository):
+        gothic = Genre(
+            "Gothic",
+            context_name="gothic horror",
+            background="An abbey.",
+            guidance={"plan": "Dread."},
+        )
+        repo.save_genre(gothic)
+        assert repo.get_genre(gothic.id) == gothic
+        renamed = dataclasses.replace(gothic, name="Grimdark", background="")
+        repo.save_genre(renamed)
+        assert repo.get_genre(gothic.id) == renamed
+        assert [g.name for g in repo.list_genres()] == ["Grimdark", "Noir", "Plain"]
+
+    def test_names_are_unique_in_any_case(self, repo: Repository):
+        with pytest.raises(ValueError, match="already a genre called 'Noir'"):
+            repo.save_genre(Genre("NOIR", context_name="noir"))
+        with pytest.raises(ValueError, match="already a genre called 'Plain'"):
+            repo.save_genre(dataclasses.replace(NOIR, name="plain"))
+        with pytest.raises(ValueError, match="needs a name and a context name"):
+            repo.save_genre(Genre(" ", context_name="x"))
+        with pytest.raises(ValueError, match="needs a name and a context name"):
+            repo.save_genre(Genre("Gothic"))
+        repo.save_genre(dataclasses.replace(NOIR, name="NOIR"))  # its own name, in a new case
+        assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
+
+    def test_delete(self, repo: Repository):
+        repo.delete_genre(NOIR.id)
+        assert [g.name for g in repo.list_genres()] == ["Plain"]
+
+    def test_a_run_keeps_its_own_copy_of_its_genre(self, repo: Repository, workspace: Workspace):
+        create_run(repo, workspace)
+        repo.save_genre(dataclasses.replace(NOIR, name="Neo-noir", guidance={}))
+        repo.copy_run("run1", "copy1")
+        repo.delete_genre(NOIR.id)
+        for run_id in ("run1", "copy1"):
+            run = repo.get_run(run_id)
+            assert run is not None
+            assert (run.genre_id, run.genre_name) == (NOIR.id, "Noir")
+            assert run.genre_guidance == NOIR.guidance
+
+    def test_guidance_keeps_its_order(self, repo: Repository):
+        guidance = {"plan": "P.", "brainstorm": "B.", "chapter_last": "L."}
+        repo.save_genre(Genre("Gothic", context_name="gothic", guidance=guidance))
+        (gothic,) = [g for g in repo.list_genres() if g.name == "Gothic"]
+        assert list(gothic.guidance.items()) == list(guidance.items())
+
+    def test_deleting_a_genre_deletes_its_guidance(self, repo: Repository):
+        repo.delete_genre(NOIR.id)
+        with sqlite3.connect(repo.path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM genre_guidance").fetchone() == (0,)
+
+
+def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace)
+    with sqlite3.connect(repo.path) as conn:
+        _undo_schema_25(conn)
+        conn.execute("PRAGMA user_version = 24")
+        assert conn.execute("SELECT genre_json FROM runs").fetchone() == (
+            '{"brainstorm":"Rain and regret.","chapter_last":"End badly."}',
+        )
+
+    run = Repository(repo.path).get_run("run1")
+    assert run is not None
+    assert list(run.genre_guidance.items()) == list(NOIR.guidance.items())
+    assert (run.genre_id, run.genre_name) == (None, "Noir")
+    assert run.genre_context_name == "Noir"  # the name its prompts were given
 
 
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -350,6 +456,7 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
             settings=workspace.config.run_defaults,
@@ -369,6 +476,7 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
             settings=workspace.config.run_defaults,
@@ -569,6 +677,7 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
             planner_model="run/model",
             writer_model="run/model",
             genre_name="Noir",
+            genre_context_name="Noir",
             genre_guidance={},
             story_prompt="A prompt.",
             settings=workspace.config.run_defaults,
@@ -689,6 +798,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
         conn.execute("ALTER TABLE steps DROP COLUMN review_from")
         conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
         conn.execute("ALTER TABLE steps DROP COLUMN accepting")
+        _undo_schema_25(conn)
         conn.execute("PRAGMA user_version = 6")
 
     migrated = Repository(repo.path)
@@ -765,6 +875,7 @@ class TestPublished:
                     planner_model="run/model",
                     writer_model="run/model",
                     genre_name="Noir",
+                    genre_context_name="Noir",
                     genre_guidance={},
                     story_prompt="A prompt.",
                     settings=workspace.config.run_defaults,
@@ -793,6 +904,7 @@ class TestPublished:
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
             conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
             conn.execute("ALTER TABLE steps DROP COLUMN accepting")
+            _undo_schema_25(conn)
             conn.execute("PRAGMA user_version = 11")
 
         migrated = Repository(repo.path)
@@ -832,6 +944,7 @@ class TestPublished:
             conn.execute("ALTER TABLE steps DROP COLUMN review_from")
             conn.execute("ALTER TABLE steps DROP COLUMN editor_json")
             conn.execute("ALTER TABLE steps DROP COLUMN accepting")
+            _undo_schema_25(conn)
             conn.execute("PRAGMA user_version = 12")
             created = dict(conn.execute("SELECT id, created_at FROM runs").fetchall())
 
@@ -892,6 +1005,7 @@ class TestEditorPassesInReviewBecomeRounds:
                     {"find": "two", "replace": "dos", "reason": "Spanish."},
                 ],
             )
+            _undo_schema_25(conn)
             conn.execute("PRAGMA user_version = 21")
 
         migrated = Repository(repo.path)
@@ -923,6 +1037,7 @@ class TestEditorPassesInReviewBecomeRounds:
         with sqlite3.connect(repo.path) as conn:
             _drop_round_settings(conn)
             _pending_editor_pass(conn, 3, None)
+            _undo_schema_25(conn)
             conn.execute("PRAGMA user_version = 21")
 
         migrated = Repository(repo.path)

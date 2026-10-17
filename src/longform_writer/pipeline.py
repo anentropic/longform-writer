@@ -216,11 +216,12 @@ def plan_steps(
 
     Model priority per step: run override (keyed by step name) > step config > the run's
     default: `writer_model` for chapters and Finalise, `planner_model` for every other step.
-    Genre guidance (prompt name -> text) defaults to the genre's `steps` in genres.yaml.
+    `genre_name` is the name the prompts get (a genre's context name, not the app's), and
+    genre guidance maps prompt names to text for their {genre_guidance} slot.
     A `type: lore` step (the lore brief) is only for a run with lore.
     """
     config = workspace.config
-    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
+    guidance = genre_guidance or {}
     overrides = model_overrides or {}
     common = _common_values(genre_name, story_prompt, settings, background, previous_story, lore)
 
@@ -360,7 +361,7 @@ def reword_prompt(
         assert template is not None
         settings = run.settings.model_copy(update={"words_per_chapter": words})
         common = _common_values(
-            run.genre_name,
+            run.genre_context_name,
             run.story_prompt,
             settings,
             run.background,
@@ -368,7 +369,11 @@ def reword_prompt(
             run.lore,
         )
         values = _step_values(
-            common, run.genre_name, run.genre_guidance, step.prompt_name, step.chapter_number
+            common,
+            run.genre_context_name,
+            run.genre_guidance,
+            step.prompt_name,
+            step.chapter_number,
         )
         return render_prompt(template, **values)
 
@@ -440,7 +445,7 @@ def chapter_editor(
         or plan_editor(
             workspace,
             model_id=config.model or run.writer_model,
-            genre_name=run.genre_name,
+            genre_name=run.genre_context_name,
             story_prompt=run.story_prompt,
             settings=run.settings,
             genre_guidance=run.genre_guidance,
@@ -493,7 +498,7 @@ def render_run_prompt(
     background: str = "",
 ) -> str:
     """Render a prompt that isn't a pipeline step (e.g. instructions) with a run's values."""
-    guidance = workspace.genres[genre_name].steps if genre_guidance is None else genre_guidance
+    guidance = genre_guidance or {}
     return render_prompt(
         workspace.prompts[prompt_name],
         **_common_values(genre_name, story_prompt, settings, background),
@@ -560,7 +565,7 @@ def plan_completion(
         return start, []
     planned = plan_steps(
         workspace,
-        genre_name=run.genre_name,
+        genre_name=run.genre_context_name,
         story_prompt=run.story_prompt,
         planner_model=run.planner_model,
         writer_model=run.writer_model,
