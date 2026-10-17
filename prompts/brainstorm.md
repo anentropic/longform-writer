@@ -10,7 +10,7 @@ Write a short story over several chapters to this prompt:
 
 --
 
-Your task is to create a writing plan for this prompt. The scope will be a short story, written over {n_chapters} chapters. Each chapter will be approximately {words_per_chapter} words so plan accordingly for this scope. Your plan should be comprehensive and in this format:
+Your task is to create a writing plan for this prompt. The scope will be a short story, written over {n_chapters} chapters. Each chapter will be approximately {words_per_chapter} words so plan accordingly for this scope. Throughout this conversation, markdown is fine but not LaTeX: write symbols such as → and ± as they are, not as `$\rightarrow$` or `$\pm$`. Your plan should be comprehensive and in this format:
 
 # Brainstorming
 
