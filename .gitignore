@@ -233,3 +233,5 @@ __marimo__/
 
 # App data (SQLite DB, exports)
 data/
+
+.genres.yaml
