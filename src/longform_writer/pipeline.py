@@ -601,6 +601,20 @@ def plan_completion(
     return start, [replace(step, index=start + i) for i, step in enumerate(added)]
 
 
+def with_attached_lore(added: Sequence[PlannedStep], lore: Lore) -> list[PlannedStep]:
+    """
+    `added`, for a story added to a setting once written: the lore in full in a lore step.
+
+    Its planning steps never saw the lore, so the first lore step's prompt opens with it,
+    and a later one sees it in that step's replay.
+    """
+    steps = list(added)
+    first = next((i for i, step in enumerate(steps) if step.kind in LORE_KINDS), None)
+    if first is not None:
+        steps[first] = replace(steps[first], prompt=f"{lore_block(lore)}\n\n{steps[first].prompt}")
+    return steps
+
+
 def _first[T](override: T | None, default: T) -> T:
     return default if override is None else override
 

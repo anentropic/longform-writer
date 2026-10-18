@@ -1618,6 +1618,21 @@ class Repository:
             )
         return additions
 
+    def runs_with_lore(self) -> set[str]:
+        """The ids of the runs with lore: set in a setting, or written from config.yaml's."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT run_id FROM run_lore").fetchall()
+        return {row[0] for row in rows}
+
+    def attach_to_setting(self, run_id: str, lore: Lore) -> None:
+        """Set a story written without lore in `lore`'s setting, adding to it."""
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO run_lore (run_id, lore_json, setting_id, adds_to_setting)
+                VALUES (?, ?, ?, 1)""",
+                (run_id, json.dumps(asdict(lore), ensure_ascii=False), lore.setting_id),
+            )
+
     def set_adds_to_setting(self, run_id: str, included: bool) -> None:
         """Whether the run's setting lore is read by its setting's new stories."""
         with self._connect() as conn:
@@ -1950,6 +1965,7 @@ def _lore_from_json(value: str | None) -> Lore | None:
         ),
         name=data.get("name", ""),
         setting_id=data.get("setting_id"),
+        attached=bool(data.get("attached", False)),
     )
 
 

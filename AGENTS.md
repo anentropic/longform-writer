@@ -143,7 +143,10 @@ Private Python application (not a published library). Docs live in README.md onl
   old `lore` list (refused, saying so). A setting's additions (`repo.setting_additions`) are
   read live from its runs' done `setting_lore` steps (`type: setting_lore`, after the chapters,
   planned only for a run whose lore has a `setting_id`), so edits to one count; `_copy_run`
-  sets a copy's `adds_to_setting` off. Both lore steps' prompts end with a bold
+  sets a copy's `adds_to_setting` off. The Lore tab's Add story (`attach_story`) sets a
+  finished run without lore in one (`repo.attach_to_setting`, its `Lore.attached` set, so
+  the Summary says only the lore steps read it) and plans and runs its `setting_lore` step
+  through `plan_completion`. Both lore steps' prompts end with a bold
   **Contradictions** section that `lore.contradictions` parses for the Write tab's Fix
   contradictions button (`use_contradictions`): keep them in sync
 - The `type: story_lore` step (after the chapters; kind `story_lore`, `pipeline.story_lore`)
