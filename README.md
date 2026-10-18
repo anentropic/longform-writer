@@ -20,6 +20,7 @@ cp .env.example .env   # then set OPENROUTER_API_KEY
 ```bash
 uv run longform-writer                  # serves http://127.0.0.1:7860
 uv run longform-writer --port 8000 --config path/to/config.yaml
+uv run longform-writer --db path/to/other.db   # a different database than config.yaml's
 ```
 
 Or with [just](https://just.systems): `just serve`, `just open` (also opens the browser), `just runs` (list runs from the DB), `just check` (quality gates). Run `just` to see all recipes.
