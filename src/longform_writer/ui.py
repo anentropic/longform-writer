@@ -788,9 +788,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 # the id of the genre the form is editing (None: a new one)
                 editing_genre = gr.State(None)
+                # the listed genres' ids, by row; a row chosen is edited in the form below
+                genre_ids = gr.State([g.id for g in genres])
+                genre_list = gr.Dataframe(
+                    _genre_table(genres), interactive=False, wrap=True, max_height=320
+                )
                 with gr.Row(equal_height=True):
-                    genre_pick = gr.Dropdown(genre_choices, value=None, label="Edit genre", scale=3)
-                    new_genre_btn = gr.Button("New genre", scale=1)
+                    genre_form_title = gr.Markdown(_genre_form_title(None))
+                    new_genre_btn = gr.Button("New genre", size="sm", scale=0, min_width=120)
+                    copy_genre_btn = gr.Button(
+                        "Copy as new", size="sm", scale=0, min_width=120, visible=False
+                    )
                 with gr.Row():
                     with gr.Column(scale=3):
                         genre_name_box = gr.Textbox(
@@ -835,11 +843,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 # the id of the setting the form is editing (None: a new one)
                 editing_setting = gr.State(None)
+                # the listed settings' ids, by row; a row chosen is edited in the form below
+                setting_ids = gr.State([s.id for s in settings])
+                setting_list = gr.Dataframe(
+                    _setting_table(settings), interactive=False, wrap=True, max_height=320
+                )
                 with gr.Row(equal_height=True):
-                    setting_pick = gr.Dropdown(
-                        _setting_pick_choices(settings), value=None, label="Edit setting", scale=3
+                    setting_form_title = gr.Markdown(_setting_form_title(None))
+                    new_setting_btn = gr.Button("New setting", size="sm", scale=0, min_width=120)
+                    copy_setting_btn = gr.Button(
+                        "Copy as new", size="sm", scale=0, min_width=120, visible=False
                     )
-                    new_setting_btn = gr.Button("New setting", scale=1)
                 with gr.Row():
                     with gr.Column(scale=3):
                         setting_name_box = gr.Textbox(label="Name", max_lines=1)
@@ -2442,22 +2456,33 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 None,  # no story's genre carried over
                 *(prefill := _prefill(first, guidance_slots)),
                 prefill,
-                gr.Dropdown(choices=choices, value=None),
+                *genre_list_values(catalogue),
                 *genre_form(None),
             ]
 
-        def genre_form(chosen: Genre | None) -> list[Any]:
-            """The Genres tab's form showing `chosen` (None: blank, for a new genre)."""
+        def genre_list_values(catalogue: Sequence[Genre]) -> list[Any]:
+            """The Genres tab's list, and its rows' ids."""
+            return [_genre_table(catalogue), [g.id for g in catalogue]]
+
+        def genre_form(chosen: Genre | None, *, copy: bool = False) -> list[Any]:
+            """
+            The Genres tab's form showing `chosen` (None: blank, for a new genre).
+
+            `copy`: as a new genre, named as its copy, to save as one.
+            """
             shown = chosen or Genre("")
+            editing = chosen if chosen is not None and not copy else None
             return [
-                chosen.id if chosen else None,
-                shown.name,
+                editing.id if editing else None,
+                f"{shown.name} (copy)" if copy else shown.name,
                 shown.context_name,
                 shown.background,
                 *[shown.guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
                 _unused_guidance_note(shown, guidance_slots),
-                gr.Button(visible=chosen is not None),
+                gr.Button(visible=editing is not None),
                 gr.Button(visible=False),
+                _genre_form_title(editing, copy_of=shown.name if copy else None),
+                gr.Button(visible=editing is not None),
             ]
 
         def pick_genre(genre_id: str | None) -> list[Any]:
@@ -2466,8 +2491,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Warning("That genre no longer exists")
             return genre_form(chosen)
 
+        def select_genre(ids: list[str], evt: gr.SelectData) -> list[Any]:
+            """Edit the genre whose row was chosen in the list."""
+            index = cast("int | Sequence[int]", evt.index)
+            row = index if isinstance(index, int) else index[0]
+            return pick_genre(ids[row] if 0 <= row < len(ids) else None)
+
         def new_genre() -> list[Any]:
-            return [None, *genre_form(None)]
+            return genre_form(None)
+
+        def copy_genre(editing: str | None) -> list[Any]:
+            """The form showing the genre it's editing as a new one, to save as a copy."""
+            chosen = repo.get_genre(editing) if editing else None
+            if chosen is None:
+                raise gr.Error("Choose a genre in the list to copy")
+            return genre_form(chosen, copy=True)
 
         def save_genre(
             editing: str | None,
@@ -2516,7 +2554,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             catalogue = repo.list_genres()
             # by id, so the New story form's choice survives a rename
             return [
-                gr.Dropdown(choices=_genre_choices(catalogue), value=saved.id),
+                *genre_list_values(catalogue),
                 gr.Dropdown(
                     choices=_new_story_genre_choices(catalogue, carried), value=new_story_genre
                 ),
@@ -2534,7 +2572,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Info(f"Deleted {gone.name}")
             catalogue = repo.list_genres()
             return [
-                gr.Dropdown(choices=_genre_choices(catalogue), value=None),
+                *genre_list_values(catalogue),
                 gr.Dropdown(
                     choices=_new_story_genre_choices(catalogue, carried),
                     value=None if new_story_genre == editing else new_story_genre,
@@ -2544,13 +2582,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         # --- Lore ---
 
-        def setting_form(chosen: Setting | None) -> list[Any]:
-            """The Lore tab's form showing `chosen` (None: blank, for a new setting)."""
+        def setting_form(chosen: Setting | None, *, copy: bool = False) -> list[Any]:
+            """
+            The Lore tab's form showing `chosen` (None: blank, for a new setting).
+
+            `copy`: as a new setting, named as its copy, to save as one. It starts with
+            nothing added by stories: they're the original's.
+            """
             shown = chosen or Setting("")
-            additions = repo.setting_additions(shown.id) if chosen else []
+            editing = chosen if chosen is not None and not copy else None
+            additions = repo.setting_additions(editing.id) if editing else []
             return [
-                chosen.id if chosen else None,
-                shown.name,
+                editing.id if editing else None,
+                f"{shown.name} (copy)" if copy else shown.name,
                 shown.folder,
                 shown.glossary or "",
                 shown.canon,
@@ -2560,17 +2604,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     value=[a.run_id for a in additions if a.included],
                 ),
                 _additions_markdown(additions),
-                gr.Button(visible=chosen is not None),
+                gr.Button(visible=editing is not None),
                 gr.Button(visible=False),
+                _setting_form_title(editing, copy_of=shown.name if copy else None),
+                gr.Button(visible=editing is not None),
             ]
 
         def setting_dropdowns(
-            catalogue: Sequence[Setting], picked: str | None, new_story_setting: str | None
+            catalogue: Sequence[Setting], new_story_setting: str | None
         ) -> list[Any]:
-            """The Lore tab's pick and the New story form's Setting, with `catalogue`."""
+            """The Lore tab's list (and its rows' ids), and the New story form's Setting."""
             ids = {s.id for s in catalogue}
             return [
-                gr.Dropdown(choices=_setting_pick_choices(catalogue), value=picked),
+                _setting_table(catalogue),
+                [s.id for s in catalogue],
                 gr.Dropdown(
                     choices=_setting_choices(catalogue),
                     value=new_story_setting if new_story_setting in ids else NO_SETTING,
@@ -2581,7 +2628,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         def load_settings(new_story_setting: str | None) -> list[Any]:
             """Both tabs' setting choices afresh, e.g. changed in another browser tab."""
             catalogue = repo.list_settings()
-            return [*setting_dropdowns(catalogue, None, new_story_setting), *setting_form(None)]
+            return [*setting_dropdowns(catalogue, new_story_setting), *setting_form(None)]
 
         def pick_setting(setting_id: str | None) -> list[Any]:
             chosen = repo.get_setting(setting_id) if setting_id else None
@@ -2589,8 +2636,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Warning("That setting no longer exists")
             return setting_form(chosen)
 
+        def select_setting(ids: list[str], evt: gr.SelectData) -> list[Any]:
+            """Edit the setting whose row was chosen in the list."""
+            index = cast("int | Sequence[int]", evt.index)
+            row = index if isinstance(index, int) else index[0]
+            return pick_setting(ids[row] if 0 <= row < len(ids) else None)
+
         def new_setting() -> list[Any]:
-            return [None, *setting_form(None)]
+            return setting_form(None)
+
+        def copy_setting(editing: str | None) -> list[Any]:
+            """The form showing the setting it's editing as a new one, to save as a copy."""
+            chosen = repo.get_setting(editing) if editing else None
+            if chosen is None:
+                raise gr.Error("Choose a setting in the list to copy")
+            return setting_form(chosen, copy=True)
 
         def save_setting(
             editing: str | None,
@@ -2619,7 +2679,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error(str(e)) from e
             gr.Info(f"Saved {name}")
             return [
-                *setting_dropdowns(repo.list_settings(), saved.id, new_story_setting),
+                *setting_dropdowns(repo.list_settings(), new_story_setting),
                 *setting_form(saved),
             ]
 
@@ -2631,7 +2691,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 repo.delete_setting(editing)
                 gr.Info(f"Deleted {gone.name}")
             return [
-                *setting_dropdowns(repo.list_settings(), None, new_story_setting),
+                *setting_dropdowns(repo.list_settings(), new_story_setting),
                 *setting_form(None),
             ]
 
@@ -2847,10 +2907,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             genre_note,
             delete_genre_btn,
             confirm_delete_genre_btn,
+            genre_form_title,
+            copy_genre_btn,
         ]
-        # `input` (user picks only): saving or deleting sets the pick along with the form
-        genre_pick.input(pick_genre, inputs=genre_pick, outputs=genre_form_outputs)
-        new_genre_btn.click(new_genre, outputs=[genre_pick, *genre_form_outputs])
+        genre_list.select(select_genre, inputs=genre_ids, outputs=genre_form_outputs)
+        new_genre_btn.click(new_genre, outputs=genre_form_outputs)
+        copy_genre_btn.click(copy_genre, inputs=editing_genre, outputs=genre_form_outputs)
         save_genre_btn.click(
             save_genre,
             inputs=[
@@ -2862,7 +2924,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 genre_background_box,
                 *genre_guidance_boxes,
             ],
-            outputs=[genre_pick, genre, *genre_form_outputs],
+            outputs=[genre_list, genre_ids, genre, *genre_form_outputs],
         )
         delete_genre_btn.click(
             confirm_delete_genre, outputs=[delete_genre_btn, confirm_delete_genre_btn]
@@ -2870,7 +2932,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         confirm_delete_genre_btn.click(
             delete_genre,
             inputs=[editing_genre, genre, story_genre],
-            outputs=[genre_pick, genre, *genre_form_outputs],
+            outputs=[genre_list, genre_ids, genre, *genre_form_outputs],
         )
         setting_form_outputs: list[Any] = [
             editing_setting,
@@ -2883,9 +2945,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             setting_added_text,
             delete_setting_btn,
             confirm_delete_setting_btn,
+            setting_form_title,
+            copy_setting_btn,
         ]
-        setting_pick.input(pick_setting, inputs=setting_pick, outputs=setting_form_outputs)
-        new_setting_btn.click(new_setting, outputs=[setting_pick, *setting_form_outputs])
+        setting_list.select(select_setting, inputs=setting_ids, outputs=setting_form_outputs)
+        new_setting_btn.click(new_setting, outputs=setting_form_outputs)
+        copy_setting_btn.click(copy_setting, inputs=editing_setting, outputs=setting_form_outputs)
         save_setting_btn.click(
             save_setting,
             inputs=[
@@ -2896,7 +2961,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 setting_glossary_box,
                 setting_canon_box,
             ],
-            outputs=[setting_pick, lore_choice, *setting_form_outputs],
+            outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
         )
         delete_setting_btn.click(
             confirm_delete_setting, outputs=[delete_setting_btn, confirm_delete_setting_btn]
@@ -2904,7 +2969,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         confirm_delete_setting_btn.click(
             delete_setting,
             inputs=[editing_setting, lore_choice],
-            outputs=[setting_pick, lore_choice, *setting_form_outputs],
+            outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
         )
         setting_added.input(
             include_additions, inputs=[editing_setting, setting_added], outputs=setting_note
@@ -2912,7 +2977,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         app.load(
             load_settings,
             inputs=lore_choice,
-            outputs=[setting_pick, lore_choice, *setting_form_outputs],
+            outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
         )
         # genres may have changed since the app was built (e.g. in another browser tab)
         app.load(
@@ -2923,7 +2988,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 background,
                 *guidance_boxes,
                 genre_prefill,
-                genre_pick,
+                genre_list,
+                genre_ids,
                 *genre_form_outputs,
             ],
         )
@@ -3917,9 +3983,46 @@ def _lore_contradictions(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
     ]
 
 
-def _setting_pick_choices(settings: Sequence[Setting]) -> list[tuple[str, str]]:
-    """The Lore tab's choices of setting to edit, (name, id)."""
-    return [(s.name, s.id) for s in settings]
+def _setting_table(settings: Sequence[Setting]) -> dict[str, Any]:
+    """The Lore tab's list of settings, a row each, by name."""
+    return {
+        "headers": ["Setting", "Folder", "Glossary", "Canon"],
+        "data": [[s.name, s.folder or "–", s.glossary or "–", _words(s.canon)] for s in settings],
+    }
+
+
+def _setting_form_title(editing: Setting | None, *, copy_of: str | None = None) -> str:
+    if copy_of is not None:
+        return f"### New setting, copied from {copy_of}"
+    return f"### Editing {editing.name}" if editing else "### New setting"
+
+
+def _genre_table(genres: Sequence[Genre]) -> dict[str, Any]:
+    """The Genres tab's list of genres, a row each, by name."""
+    return {
+        "headers": ["Genre", "Context name", "Background", "Guidance for"],
+        "data": [
+            [
+                g.name,
+                g.context_name,
+                _words(g.background),
+                ", ".join(name for name, text in g.guidance.items() if text.strip()) or "–",
+            ]
+            for g in genres
+        ],
+    }
+
+
+def _genre_form_title(editing: Genre | None, *, copy_of: str | None = None) -> str:
+    if copy_of is not None:
+        return f"### New genre, copied from {copy_of}"
+    return f"### Editing {editing.name}" if editing else "### New genre"
+
+
+def _words(text: str) -> str:
+    """How long a text is, for a list: e.g. `120 words`, or `–` if it's empty."""
+    count = len(text.split())
+    return f"{count} {'word' if count == 1 else 'words'}" if count else "–"
 
 
 def _additions_markdown(additions: Sequence[SettingAddition]) -> str:

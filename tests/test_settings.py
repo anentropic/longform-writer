@@ -13,7 +13,7 @@ from longform_writer.pipeline import generate_run, plan_steps
 from longform_writer.ui import CONTRADICTIONS_REQUEST, SUGGEST_EDITS, build_app
 
 from .conftest import NOIR, TITLE_CONFIG, TITLE_PROMPTS, TITLE_REPLY, FakeLLM, write_workspace
-from .test_ui import handler, rendered
+from .test_ui import handler, pick_setting, rendered
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -199,7 +199,7 @@ class TestLoreTab:
         await generate_run(new_run(repo, setting_workspace, "first", lore), repo, setting_llm())
         app = build_app(setting_workspace, repo, jobs)
 
-        form = handler(app, "pick_setting")(setting.id)
+        form = pick_setting(app, repo, setting.id)
         added, text = form[6], form[7]
         assert (added.choices, added.value) == ([("The Last Witness", "first")], ["first"])
         assert text.startswith("#### The Last Witness\n\n**Places**")
