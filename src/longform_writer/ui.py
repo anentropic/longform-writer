@@ -843,6 +843,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 # the id of the setting the form is editing (None: a new one)
                 editing_setting = gr.State(None)
+                # the stories' additions the form shows, by run id: ticking changes only these
+                shown_additions = gr.State([])
                 # the listed settings' ids, by row; a row chosen is edited in the form below
                 setting_ids = gr.State([s.id for s in settings])
                 setting_list = gr.Dataframe(
@@ -1212,7 +1214,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_accept),
                 gr.Button(interactive=free and review is not None),
                 gr.Button(interactive=free),
-                gr.Button(visible=free and review is None and bool(_lore_contradictions(steps))),
+                gr.Button(
+                    visible=free
+                    and review is None
+                    and run.status == "completed"
+                    and bool(_lore_contradictions(steps))
+                ),
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
                 gr.Button(interactive=not active),
@@ -2608,6 +2615,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(visible=False),
                 _setting_form_title(editing, copy_of=shown.name if copy else None),
                 gr.Button(visible=editing is not None),
+                [a.run_id for a in additions],
             ]
 
         def setting_dropdowns(
@@ -2695,15 +2703,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 *setting_form(None),
             ]
 
-        def include_additions(editing: str | None, included: list[str] | None) -> str:
-            """Tick or untick what the setting's stories added; returns the setting's note."""
+        def include_additions(
+            editing: str | None, shown: list[str] | None, included: list[str] | None
+        ) -> str:
+            """
+            Tick or untick what the setting's stories added; returns the setting's note.
+
+            Only the additions `shown` change: one added since the form was shown is kept.
+            """
             setting = repo.get_setting(editing) if editing else None
             if setting is None:
                 return ""
-            chosen = set(included or [])
+            chosen, listed = set(included or []), set(shown or [])
             additions = repo.setting_additions(setting.id)
             for addition in additions:
-                if addition.included != (addition.run_id in chosen):
+                if addition.run_id in listed and addition.included != (addition.run_id in chosen):
                     repo.set_adds_to_setting(addition.run_id, addition.run_id in chosen)
             return _setting_info(setting, workspace.config_dir, repo.setting_additions(setting.id))
 
@@ -2947,6 +2961,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             confirm_delete_setting_btn,
             setting_form_title,
             copy_setting_btn,
+            shown_additions,
         ]
         setting_list.select(select_setting, inputs=setting_ids, outputs=setting_form_outputs)
         new_setting_btn.click(new_setting, outputs=setting_form_outputs)
@@ -2972,7 +2987,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
         )
         setting_added.input(
-            include_additions, inputs=[editing_setting, setting_added], outputs=setting_note
+            include_additions,
+            inputs=[editing_setting, shown_additions, setting_added],
+            outputs=setting_note,
         )
         app.load(
             load_settings,
@@ -3953,7 +3970,12 @@ def _reused_setting(run: RunRecord, settings: Sequence[Setting]) -> str:
     if run.lore is None:
         return NO_SETTING
     found = next((s for s in settings if s.id == run.lore.setting_id), None) or next(
-        (s for s in settings if run.lore.setting_id is None and s.name == run.lore.name), None
+        (
+            s
+            for s in settings
+            if run.lore.setting_id is None and s.name.casefold() == run.lore.name.casefold()
+        ),
+        None,
     )
     if found is None:
         gr.Warning(
@@ -3965,9 +3987,10 @@ def _reused_setting(run: RunRecord, settings: Sequence[Setting]) -> str:
 
 # opens the request `use_contradictions` fills in, before the contradictions found
 CONTRADICTIONS_REQUEST = (
-    "Fix these contradictions between the chapters and the setting's lore, which were found "
-    "after the story was written. Change the chapters to keep to the lore, unless a note "
-    "below says the story's version should stand. Leave alone anything not listed."
+    "Fix these contradictions between the chapters and the story's world (its setting's lore, "
+    "its background, or the stories before it), which were found after the story was written. "
+    "Change the chapters to keep to the world, unless a note below says the story's version "
+    "should stand. Leave alone anything not listed."
 )
 
 

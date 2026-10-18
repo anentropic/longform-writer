@@ -77,6 +77,15 @@ def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAdditi
         else Lore(path="", files=(), name=setting.name)
     )
     files = list(lore.files)
+    for path, _ in files:
+        ours = (path == CANON_FILE and setting.canon.strip()) or (
+            path.startswith(f"{ADDED_FOLDER}/") and any(a.included for a in additions)
+        )
+        if ours:
+            raise LoreError(
+                f"The setting {setting.name}'s folder has its own {path}, which clashes with "
+                "the lore the Lore tab adds: rename it"
+            )
     if setting.canon.strip():
         files.append((CANON_FILE, setting.canon.strip()))
     files.extend(
@@ -93,36 +102,49 @@ def _file_name(title: str) -> str:
     return re.sub(r"[^\w ,.'()-]+", "-", title).strip(" .-") or "story"
 
 
-# a section heading in the story lore and setting lore (keep prompts/story_lore.md and
-# prompts/setting_lore.md in sync): a markdown heading, or a line in bold
-_SECTION = re.compile(r"^\s*(?:#{1,6}\s+(.+?)\s*#*|\*\*(.+?)\*\*:?)\s*$")
+# the Contradictions section the story lore and setting lore end with (keep
+# prompts/story_lore.md and prompts/setting_lore.md in sync): under a markdown heading, or
+# a heading in bold, maybe as a bullet with the section's start after it on the same line
+_MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
+_BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
 CONTRADICTIONS_HEADING = "Contradictions"
-_NOTHING = re.compile(r"^\W*(?:none|nothing|no contradictions)\b", re.IGNORECASE)
+# a section saying there are none, as a whole
+_NOTHING = re.compile(
+    r"^\W*(?:none|nothing|n/?a|there (?:are|were) none|"
+    r"(?:i found |there (?:are|were) )?no contradictions(?: (?:were )?found)?)\W*$",
+    re.IGNORECASE,
+)
+
+
+def _is_contradictions(heading: str) -> bool:
+    return heading.strip("*_: ").casefold().startswith(CONTRADICTIONS_HEADING.casefold())
 
 
 def contradictions(text: str) -> str | None:
     """
     The Contradictions section of a story lore or setting lore, if it lists any.
 
-    It runs from its heading to the next heading (or line in bold) of its own.
+    Under a markdown heading it runs to the next heading as high as its own; in bold, to
+    the end (the prompts ask for it last), since bold lines inside it may be its own.
     """
     lines = text.splitlines()
-    start = None
     for i, line in enumerate(lines):
-        if (match := _SECTION.match(line)) is None:
-            continue
-        heading = (match.group(1) or match.group(2) or "").strip("*_: ")
-        if start is not None:
-            lines = lines[start:i]
+        if (md := _MARKDOWN_HEADING.match(line)) and _is_contradictions(md.group(2)):
+            level, rest = len(md.group(1)), lines[i + 1 :]
+            ends = (
+                j
+                for j, later in enumerate(rest)
+                if (m := _MARKDOWN_HEADING.match(later)) and len(m.group(1)) <= level
+            )
+            section = rest[: next(ends, len(rest))]
             break
-        if heading.casefold().startswith(CONTRADICTIONS_HEADING.casefold()):
-            start = i + 1
+        if (bold := _BOLD_HEADING.match(line)) and _is_contradictions(bold.group(1)):
+            section = [bold.group(2), *lines[i + 1 :]]
+            break
     else:
-        if start is None:
-            return None
-        lines = lines[start:]
-    section = "\n".join(lines).strip()
-    return section if section and not _NOTHING.match(section) else None
+        return None
+    found = "\n".join(section).strip()
+    return found if found and not _NOTHING.match(found) else None
 
 
 def glossary_key(glossary: str | None) -> str | None:
