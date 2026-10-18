@@ -132,8 +132,8 @@ _MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 _BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
 CONTRADICTIONS_HEADING = "Contradictions"
 # a section saying there are none: its first line says so, as in "None found." or "None:
-# the chapters keep to it.", without going on to one ("…, but chapter 3 …"), and it lists
-# nothing; a contradiction missed hides the Fix contradictions button (and is shared as
+# the chapters keep to it.", without going on to one ("…, but chapter 3 …"), and nothing
+# follows it; a contradiction missed hides the Fix contradictions button (and is shared as
 # lore), so when in doubt it's one
 _NOTHING = re.compile(
     r"\W*(?:none|nothing|n/?a|there (?:are|were) none|"
@@ -145,7 +145,6 @@ _GOES_ON = re.compile(
     r"|;|:.*:",
     re.IGNORECASE,
 )
-_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
 
 
 # the heading, maybe worded as "Contradictions found" or "Contradictions with the lore",
@@ -196,7 +195,7 @@ def contradictions(text: str) -> str | None:
     if not found or (
         (nothing := _NOTHING.fullmatch(first))
         and not _GOES_ON.search(nothing.group(1))
-        and not _BULLET.search(rest)
+        and not rest.strip()
     ):
         return None
     return found

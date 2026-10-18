@@ -750,7 +750,9 @@ def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Pat
     assert "It is hidden." in prompt and "The sea is sweet." in prompt
     assert "Lore brief" in [r.step.label for r in repo.get_steps(run_id)]
     # the run's lore isn't listed, but its view has it
-    assert "*Lore: World, 3 files from" in rendered(app, run_id)["summary"]
+    assert (
+        f"*Lore: World, 2 files from `{lore}` and its canon (" in rendered(app, run_id)["summary"]
+    )
     # reusing the run chooses its setting again, read again when the story starts
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
     assert form["lore"] == setting_id

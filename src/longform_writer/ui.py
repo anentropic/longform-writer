@@ -78,6 +78,7 @@ from longform_writer.pipeline import (
     revise_prompt,
     reword_prompt,
     story_lore,
+    with_attached_lore,
 )
 from longform_writer.prompts import (
     EDITOR_PROMPT,
@@ -846,7 +847,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     "markdown, canon written here, or both. A story set in it reads all of it, "
                     "with what the setting's earlier stories added to it (their **Setting "
                     "lore** step's), when it starts. A story keeps the lore it was written "
-                    "with, so changing or deleting a setting here leaves it alone."
+                    "with, so changing or deleting a setting here leaves it alone. A story "
+                    "finished outside a setting can be added to one: its Setting lore step is "
+                    "written then, from the setting's lore."
                 )
                 # the id of the setting the form is editing (None: a new one)
                 editing_setting = gr.State(None)
@@ -904,6 +907,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         )
                         with gr.Accordion("What they added", open=False):
                             setting_added_text = gr.Markdown()
+                        attach_story_box = gr.Dropdown(
+                            [],
+                            value=None,
+                            label="Add a story to it",
+                            info="A story finished without a setting: its Setting lore is "
+                            "written now, from this setting's lore, and listed above once it is",
+                            visible=False,
+                        )
+                        attach_story_btn = gr.Button("Add story", visible=False)
 
             with gr.Tab("Library", id="library") as library_tab:
                 # filled on load and whenever the tab is chosen; reader.js swaps the pages
@@ -2512,9 +2524,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def select_genre(ids: list[str], evt: gr.SelectData) -> list[Any]:
             """Edit the genre whose row was chosen in the list."""
-            index = cast("int | Sequence[int]", evt.index)
-            row = index if isinstance(index, int) else index[0]
-            return pick_genre(ids[row] if 0 <= row < len(ids) else None)
+            return pick_genre(_row_id(ids, evt, {g.name: g.id for g in repo.list_genres()}))
 
         def new_genre() -> list[Any]:
             return genre_form(None)
@@ -2631,6 +2641,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _setting_form_title(editing, copy_of=shown.name if copy else None),
                 gr.Button(visible=editing is not None),
                 [a.run_id for a in additions],
+                gr.Dropdown(
+                    choices=_story_choices(outside_settings()) if editing else [],
+                    value=None,
+                    visible=editing is not None,
+                ),
+                gr.Button(visible=editing is not None),
+            ]
+
+        def outside_settings() -> list[RunRecord]:
+            """The finished stories without lore, newest first: any can be added to a setting."""
+            with_lore = repo.runs_with_lore()
+            return [
+                r for r in repo.list_runs() if r.status == "completed" and r.id not in with_lore
             ]
 
         def setting_dropdowns(
@@ -2661,9 +2684,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def select_setting(ids: list[str], evt: gr.SelectData) -> list[Any]:
             """Edit the setting whose row was chosen in the list."""
-            index = cast("int | Sequence[int]", evt.index)
-            row = index if isinstance(index, int) else index[0]
-            return pick_setting(ids[row] if 0 <= row < len(ids) else None)
+            return pick_setting(_row_id(ids, evt, {s.name: s.id for s in repo.list_settings()}))
 
         def new_setting() -> list[Any]:
             return setting_form(None)
@@ -2743,6 +2764,56 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _setting_info(setting, workspace.config_dir, additions),
                 _additions_markdown([a for a in additions if a.run_id in listed]),
             )
+
+        def attach_story(editing: str | None, run_id: str | None) -> list[Any]:
+            """
+            Add a story finished without lore to the setting the form's editing.
+
+            The story now reads the setting's lore as it is (only in the steps run from now),
+            and its Setting lore step is written from it, adding to the setting.
+            """
+            setting = repo.get_setting(editing) if editing else None
+            if setting is None:
+                raise gr.Error("Choose a setting in the list to add the story to")
+            if not run_id:
+                raise gr.Error("Choose a story to add")
+            with review_lock:
+                run = repo.get_run(run_id)
+                if run is None:
+                    raise gr.Error("That story no longer exists")
+                if run.lore is not None:
+                    # its planning replays the lore it has: two would muddle what's canon
+                    raise gr.Error(
+                        "That story is set in a setting already"
+                        if run.lore.setting_id
+                        else "That story has lore already, from config.yaml's old `lore` list"
+                    )
+                if run.status != "completed" or jobs.is_active(run.id):
+                    raise gr.Error("Only a finished story can be added to a setting")
+                if any(r.status in ("working", "ready") for r in repo.get_rounds(run.id)):
+                    raise gr.Error("Decide on the story's proposed edits first")
+                try:
+                    lore = load_setting(
+                        setting, workspace.config_dir, repo.setting_additions(setting.id)
+                    )
+                except LoreError as e:
+                    raise gr.Error(str(e)) from e
+                lore = replace(lore, attached=True)
+                start, added = plan_completion(
+                    workspace, replace(run, lore=lore), repo.get_steps(run.id)
+                )
+                if not any(step.kind == "setting_lore" for step in added):
+                    raise gr.Error(
+                        "The pipeline in config.yaml has no `type: setting_lore` step after "
+                        "this story's last step, to write what it adds to the setting"
+                    )
+                repo.attach_to_setting(run.id, lore)
+                repo.replace_steps_from(run.id, start, with_attached_lore(added, lore))
+                jobs.submit(run.id)
+            gr.Info(
+                f"Added {story_title(run)} to {setting.name}: its Setting lore is being written"
+            )
+            return setting_form(setting)
 
         # --- Library ---
 
@@ -2987,6 +3058,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             setting_form_title,
             copy_setting_btn,
             shown_additions,
+            attach_story_box,
+            attach_story_btn,
         ]
         setting_list.select(select_setting, inputs=setting_ids, outputs=setting_form_outputs)
         new_setting_btn.click(new_setting, outputs=setting_form_outputs)
@@ -3002,7 +3075,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 setting_canon_box,
             ],
             outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
-        )
+        ).then(show_lore, inputs=lore_choice, outputs=lore_info)
         delete_setting_btn.click(
             confirm_delete_setting, outputs=[delete_setting_btn, confirm_delete_setting_btn]
         )
@@ -3010,12 +3083,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             delete_setting,
             inputs=[editing_setting, lore_choice],
             outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
-        )
+        ).then(show_lore, inputs=lore_choice, outputs=lore_info)
         setting_added.input(
             include_additions,
             inputs=[editing_setting, shown_additions, setting_added],
             outputs=[setting_note, setting_added_text],
-        )
+        ).then(show_lore, inputs=lore_choice, outputs=lore_info)
+        attach_story_btn.click(
+            attach_story,
+            inputs=[editing_setting, attach_story_box],
+            outputs=setting_form_outputs,
+        ).then(show_lore, inputs=lore_choice, outputs=lore_info)
         app.load(
             load_settings,
             inputs=lore_choice,
@@ -4092,6 +4170,33 @@ def _addition_labels(additions: Sequence[SettingAddition]) -> list[str]:
     return [
         f"{a.title} ({a.created_at:%Y-%m-%d}, `{a.run_id[:8]}`)" if titles[a.title] > 1 else a.title
         for a in additions
+    ]
+
+
+def _row_id(ids: Sequence[str], evt: gr.SelectData, by_name: dict[str, str]) -> str | None:
+    """
+    The id of the list's row chosen: by its name, the first column, when the event has it.
+
+    The row's index may be its place in a view sorted by a column header, not in `ids`.
+    """
+    if evt.row_value and (found := by_name.get(str(evt.row_value[0]))) is not None:
+        return found
+    index = cast("int | Sequence[int]", evt.index)
+    row = index if isinstance(index, int) else index[0]
+    return ids[row] if 0 <= row < len(ids) else None
+
+
+def _story_choices(runs: Sequence[RunRecord]) -> list[tuple[str, str]]:
+    """Stories as dropdown choices, (title, run id): with its date (and id) where two share one."""
+    titles = Counter(story_title(r) for r in runs)
+    return [
+        (
+            f"{story_title(r)} ({r.created_at:%Y-%m-%d}, {r.id[:8]})"
+            if titles[story_title(r)] > 1
+            else story_title(r),
+            r.id,
+        )
+        for r in runs
     ]
 
 

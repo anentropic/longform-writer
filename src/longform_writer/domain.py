@@ -326,7 +326,8 @@ class Lore:
 
     The steps before the chapters read it in full (among them the `type: lore` step, which
     writes the story's lore brief from it); the chapters and later steps see a note instead.
-    The glossary's entries go to the chapter editor for the terms each chapter uses.
+    The glossary's entries go to the chapter editor for the terms each chapter uses. A
+    story added to a setting once written reads its lore only in the lore steps run then.
     """
 
     path: str  # the folder it was read from
@@ -334,6 +335,8 @@ class Lore:
     glossary: tuple[GlossaryTerm, ...] = ()
     name: str = ""  # its setting's (older runs: as config.yaml's `lore` list named it)
     setting_id: str | None = None  # the setting it was read from (None: older runs)
+    # added to the setting after the story was written: only the lore steps then read it
+    attached: bool = False
 
 
 def new_setting_id() -> str:

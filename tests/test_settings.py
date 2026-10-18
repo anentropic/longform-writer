@@ -67,7 +67,7 @@ def setting_llm(added: str = ADDED) -> FakeLLM:
     def reply(_model: str, prompt: str) -> str:
         if prompt.startswith("Title it"):
             return TITLE_REPLY
-        return added if prompt.startswith("Add to the setting") else prompt
+        return added if "Add to the setting." in prompt else prompt
 
     return FakeLLM(reply=reply)
 
@@ -237,6 +237,7 @@ class TestContradictions:
             " Kael's eyes are grey in chapter 2.",
             "**Contradictions**\n\nNone \u2014 but chapter 3 has the river run north.",
             "**Contradictions**\n\nNone. Only chapter 3 has the river run north.",
+            "**Contradictions**\n\nNone.\n\nNote that chapter 3 names the river Ash.",
         ],
     )
     def test_a_none_that_goes_on(self, text: str):
@@ -385,6 +386,65 @@ class TestLoreTab:
         repo.set_adds_to_setting("first", True)
         handler(app, "include_additions")(setting.id, [], [])
         assert repo.setting_additions(setting.id)[0].included
+
+    @pytest.mark.anyio
+    async def test_a_finished_story_can_be_added_to_one(
+        self, repo: Repository, setting_workspace: Workspace
+    ):
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        lore = setting_lore(repo, setting_workspace, setting)
+        await generate_run(new_run(repo, setting_workspace, "inside", lore), repo, setting_llm())
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        new_run(repo, setting_workspace, "unfinished", None)
+        llm = setting_llm()
+        manager = JobManager(repo, llm, max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            # only the finished story outside a setting can be added
+            form = pick_setting(app, repo, setting.id)
+            assert form[13].choices == [("The Last Witness", "outside")]
+            with pytest.raises(gr.Error, match="Only a finished story"):
+                handler(app, "attach_story")(setting.id, "unfinished")
+            with pytest.raises(gr.Error, match="set in a setting already"):
+                handler(app, "attach_story")(setting.id, "inside")
+
+            form = handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+        finally:
+            manager.shutdown()
+        run = repo.get_run("outside")
+        assert run is not None and run.status == "completed" and run.lore is not None
+        assert (run.lore.setting_id, run.lore.attached) == (setting.id, True)
+        last = repo.get_steps("outside")[-1]
+        assert (last.step.kind, last.status) == ("setting_lore", "done")
+        # it wrote its Setting lore from the setting's lore, the earlier story's addition too
+        (prompt,) = [
+            user_prompts(m)[-1]
+            for _, m in llm.calls
+            if "Add to the setting." in user_prompts(m)[-1]
+        ]
+        assert "The sea is sweet." in prompt and "bell tower" in prompt
+        assert [(a.run_id, a.included) for a in repo.setting_additions(setting.id)] == [
+            ("inside", True),
+            ("outside", True),
+        ]
+        assert form[13].choices == []
+        assert "added to the setting once written" in rendered(app, "outside")["summary"]
+
+    def test_a_row_is_chosen_by_its_name(
+        self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
+    ):
+        first, second = Setting("A", canon="A."), Setting("B", canon="B.")
+        repo.save_setting(first)
+        repo.save_setting(second)
+        app = build_app(setting_workspace, repo, jobs)
+        # the list sorted by a column header: the first row shown is B
+        evt = gr.SelectData(
+            target=None,
+            data={"index": [0, 0], "value": "B", "row_value": ["B", "–", "–", "1"]},
+        )
+        assert handler(app, "select_setting")([first.id, second.id], evt)[0] == second.id
 
     def test_names_and_glossaries_it_refuses(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager

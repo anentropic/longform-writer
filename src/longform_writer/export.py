@@ -7,7 +7,7 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from longform_writer.lore import lore_size, tokens_label
+from longform_writer.lore import ADDED_FOLDER, CANON_FILE, lore_size, tokens_label
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -111,19 +111,39 @@ def lore_line(lore: Lore, *, editor: bool, lore_steps: bool = False) -> str:
     `editor`: the story's chapters are edited; `lore_steps`: it has Story or Setting lore steps.
     """
     terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    name = f"{lore.name}, " if lore.name else ""
+    size = f"({tokens_label(lore_size(lore))}{terms})"
+    if lore.attached:
+        return (
+            f"*Lore: {name}{_lore_sources(lore)} {size}. The story was added to the setting "
+            "once written: only the lore steps run then read it, in full.*"
+        )
     glossary = (
         " The editor got the glossary entries for the terms each chapter uses."
         if editor and lore.glossary
         else ""
     )
-    name = f"{lore.name}, " if lore.name else ""
-    source = f" from `{lore.path}`" if lore.path else ""
     after = " and the lore steps after the chapters" if lore_steps else ""
     return (
-        f"*Lore: {name}{len(lore.files)} files{source} ({tokens_label(lore_size(lore))}"
-        f"{terms}). The planning steps{after} read it in full; "
-        f"the chapters and Finalise saw the Lore brief written from it instead.{glossary}*"
+        f"*Lore: {name}{_lore_sources(lore)} {size}. The planning steps{after} read it in "
+        f"full; the chapters and Finalise saw the Lore brief written from it instead.{glossary}*"
     )
+
+
+def _lore_sources(lore: Lore) -> str:
+    """Where the lore's files came from: the folder, and a setting's canon and additions."""
+    paths = [path for path, _ in lore.files]
+    canon = lore.setting_id is not None and CANON_FILE in paths
+    added = sum(path.startswith(f"{ADDED_FOLDER}/") for path in paths) if lore.setting_id else 0
+    folder = len(paths) - canon - added
+    parts = [f"{folder} files" + (f" from `{lore.path}`" if lore.path else "")] if folder else []
+    if canon:
+        parts.append("its canon")
+    if added:
+        parts.append("1 story's addition" if added == 1 else f"{added} stories' additions")
+    if len(parts) < 2:
+        return parts[0] if parts else "0 files"
+    return f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
