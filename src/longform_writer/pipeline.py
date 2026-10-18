@@ -657,7 +657,13 @@ def sees_full_previous_story(
 
 
 def sees_full_lore(steps: Sequence[StepRecord], upto: int) -> bool:
-    """Whether step `upto` sees the setting's lore in full (else a note): before the chapters."""
+    """
+    Whether step `upto` sees the setting's lore in full (else a note): before the chapters.
+
+    The lore steps after them see it too, to judge what the story added to it.
+    """
+    if any(r.step.index == upto and r.step.kind in LORE_KINDS for r in steps):
+        return True
     chapters = [r.step.index for r in steps if r.step.kind == "chapter"]
     return not chapters or upto < min(chapters)
 

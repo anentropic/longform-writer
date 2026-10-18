@@ -6,8 +6,6 @@ Go through the chapters as written and gather what they made true about the worl
 
 Give only what is new: what the setting's lore doesn't have, what the story pinned down that the lore left open (only where the lore doesn't mark it as deliberately unresolved), and what it added detail to. Don't repeat what the lore already says. Write each entry as the setting's lore would, in its own terms, with enough concrete detail to write a scene from, and give how settled it is (established by this story's events, or only rumour or belief within it) and the chapters it comes from.
 
-Use a bold heading per topic and a bullet per entry. Then end with:
-
-- **Contradictions**: anything in the chapters that conflicts with the setting's lore, the lore brief or the background, one bullet each, naming the chapter and quoting both sides, so the author can decide which stands; leave them out of the entries above. Write "None." if there are none.
+Use a bold heading per topic and a bullet per entry. Then end with the heading **Contradictions** on a line of its own, and under it anything in the chapters that conflicts with the setting's lore, the lore brief or the background, one bullet each, naming the chapter and quoting both sides, so the author can decide which stands; leave them out of the entries above. Write "None." under it if there are none.
 
 Don't invent anything the chapters don't say.

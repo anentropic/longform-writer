@@ -1,5 +1,6 @@
 """Settings: a world's canon, what its stories add to it, and the contradictions they find."""
 
+import sqlite3
 from typing import TYPE_CHECKING
 
 import gradio as gr
@@ -12,7 +13,15 @@ from longform_writer.lore import LoreError, contradictions, load_setting
 from longform_writer.pipeline import generate_run, plan_steps
 from longform_writer.ui import CONTRADICTIONS_REQUEST, SUGGEST_EDITS, build_app
 
-from .conftest import NOIR, TITLE_CONFIG, TITLE_PROMPTS, TITLE_REPLY, FakeLLM, write_workspace
+from .conftest import (
+    NOIR,
+    TITLE_CONFIG,
+    TITLE_PROMPTS,
+    TITLE_REPLY,
+    FakeLLM,
+    user_prompts,
+    write_workspace,
+)
 from .test_ui import handler, pick_setting, rendered
 
 if TYPE_CHECKING:
@@ -112,24 +121,62 @@ class TestLoadSetting:
         lore = load_setting(Setting("World", canon="Sweet sea."), tmp_path)
         assert (lore.path, lore.files) == ("", (("canon.md", "Sweet sea."),))
 
+    def test_a_folder_canon_clashes_with_the_lore_tabs(self, tmp_path: Path):
+        (tmp_path / "world").mkdir()
+        (tmp_path / "world" / "canon.md").write_text("# Canon")
+        assert load_setting(Setting("World", folder="world"), tmp_path).files == (
+            ("canon.md", "# Canon"),
+        )
+        with pytest.raises(LoreError, match="has its own canon.md"):
+            load_setting(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
+
     def test_needs_some_lore(self, tmp_path: Path):
         with pytest.raises(LoreError, match="has no lore"):
             load_setting(Setting("World"), tmp_path)
 
 
 class TestContradictions:
-    def test_the_section_to_the_next_heading(self):
-        text = f"{ADDED}\n\n**Left open**\n\n- Who rang the bell."
-        assert contradictions(text) == "- Chapter 2 calls the sea salt; the canon says it's sweet."
+    def test_in_bold_to_the_end(self):
+        text = f"{ADDED}\n\n**Chapter 3**\n\n- The bell is iron; the canon says bronze."
+        assert contradictions(text) == (
+            "- Chapter 2 calls the sea salt; the canon says it's sweet.\n\n**Chapter 3**\n\n"
+            "- The bell is iron; the canon says bronze."
+        )
 
-    def test_a_markdown_heading_and_the_end_of_the_text(self):
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "- **Contradictions**: Chapter 2 calls the sea salt.",
+            "**Contradictions**:\n- Chapter 2 calls the sea salt.",
+            "- **Contradictions**:\n  - Chapter 2 calls the sea salt.",
+        ],
+    )
+    def test_as_a_bullet_or_with_text_after_it(self, text: str):
+        assert contradictions(text) is not None
+        assert "Chapter 2 calls the sea salt." in (contradictions(text) or "")
+
+    def test_a_markdown_heading_to_the_next_as_high(self):
+        text = "## Places\n\n- A.\n\n## Contradictions\n\n### Ch 1\n\n- B.\n\n## After\n\n- C."
+        assert contradictions(text) == "### Ch 1\n\n- B."
         assert contradictions("## Places\n\n- A.\n\n## Contradictions\n\n- B.\n") == "- B."
 
     @pytest.mark.parametrize(
-        "text", ["**Places**\n\n- A.", "**Contradictions**\n\nNone.", "**Contradictions**"]
+        "text",
+        [
+            "**Places**\n\n- A.",
+            "**Contradictions**\n\nNone.",
+            "**Contradictions**",
+            "**Contradictions**\n\nThere are none.",
+            "**Contradictions**\n\nI found no contradictions.",
+            "- **Contradictions**: None.",
+        ],
     )
     def test_none_found(self, text: str):
         assert contradictions(text) is None
+
+    def test_a_none_that_goes_on(self):
+        text = "**Contradictions**\n\nNone of the terms are misused, but chapter 4 has a wall."
+        assert contradictions(text) is not None
 
 
 @pytest.mark.anyio
@@ -173,6 +220,32 @@ async def test_a_story_adds_to_its_setting_for_the_next(
         ("canon.md", "The sea is sweet."),
     )
 
+    # a fork from before its setting lore writes its own, which adds to the setting
+    chapter = next(r for r in steps if r.step.kind == "chapter")
+    repo.fork_run(first, "fork", chapter.step.index)
+    repo.fork_run(first, "late fork", record.step.index)  # the same setting lore, in review
+    with sqlite3.connect(repo.path) as conn:
+        flags = dict(conn.execute("SELECT run_id, adds_to_setting FROM run_lore").fetchall())
+    assert (flags["fork"], flags["late fork"]) == (1, 0)
+
+
+@pytest.mark.anyio
+async def test_the_lore_steps_see_the_setting_in_full(
+    repo: Repository, setting_workspace: Workspace
+):
+    setting = Setting("World", canon="The sea is sweet.")
+    repo.save_setting(setting)
+    run_id = new_run(
+        repo, setting_workspace, "first", setting_lore(repo, setting_workspace, setting)
+    )
+    llm = setting_llm()
+    await generate_run(run_id, repo, llm)
+    chapter_call = next(m for _, m in llm.calls if "Write chapter 1." in user_prompts(m)[-1])
+    lore_call = llm.calls[-1][1]
+    assert user_prompts(lore_call)[-1].startswith("Add to the setting")
+    assert "The sea is sweet." in user_prompts(lore_call)[0]
+    assert "The sea is sweet." not in user_prompts(chapter_call)[0]
+
 
 def test_only_a_story_in_a_setting_adds_to_one(setting_workspace: Workspace):
     lore = Lore(path="/w", files=(("a.md", "A."),))  # from before settings
@@ -205,8 +278,16 @@ class TestLoreTab:
         assert text.startswith("#### The Last Witness\n\n**Places**")
         assert form[5] == "*its canon, lore added by 1 story: ~1K tokens.*"
 
-        assert handler(app, "include_additions")(setting.id, []) == "*its canon: ~1K tokens.*"
+        assert form[12] == ["first"]  # the additions shown
+        assert (
+            handler(app, "include_additions")(setting.id, ["first"], [])
+            == "*its canon: ~1K tokens.*"
+        )
         assert not repo.setting_additions(setting.id)[0].included
+        # one added since the form was shown isn't unticked with the rest
+        repo.set_adds_to_setting("first", True)
+        handler(app, "include_additions")(setting.id, [], [])
+        assert repo.setting_additions(setting.id)[0].included
 
 
 class TestFixContradictions:

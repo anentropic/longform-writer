@@ -755,6 +755,13 @@ class Repository:
                 WHERE run_id = ? AND step_index > ?""",
                 (new_id, step_index),
             )
+            # its setting lore, written again, is its own: it adds to the setting
+            conn.execute(
+                """UPDATE run_lore SET adds_to_setting = 1 WHERE run_id = ? AND EXISTS (
+                    SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore'
+                    AND step_index > ?)""",
+                (new_id, new_id, step_index),
+            )
             _keep_baseline(conn, new_id, step_index)
             _review(conn, new_id, step_index, rewrite=False)
             # a Finalise still to be written again takes its title and summary with it
