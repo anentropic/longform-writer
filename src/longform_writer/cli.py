@@ -22,6 +22,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument("--host", help="override server.host from config")
     parser.add_argument("--port", type=int, help="override server.port from config")
+    parser.add_argument("--db", type=Path, help="override database_path from config")
     return parser.parse_args(argv)
 
 
@@ -63,7 +64,7 @@ def main(argv: list[str] | None = None) -> None:
     except ValueError as e:
         raise SystemExit(f"Invalid ui.theme in {args.config}: {e}") from e
 
-    repo = Repository(config.database_path)
+    repo = Repository(args.db or config.database_path)
     if failed := repo.fail_working_rounds():
         logger.info("Marked %d unfinished revision round(s) as failed", failed)
     if interrupted := repo.mark_stale_running_as_interrupted():
