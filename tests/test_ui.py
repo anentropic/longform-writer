@@ -258,7 +258,7 @@ def test_new_story_form_refreshes_genres_on_load(
     repo.save_genre(gothic)
     choices, story_genre, background, *guidance_and_genres_tab = handler(app, "load_genres")()
     assert story_genre is None
-    guidance, (filled, pick, *_genres_form) = (
+    guidance, (filled, genre_list, ids, *_genres_form) = (
         guidance_and_genres_tab[:5],
         guidance_and_genres_tab[5:],
     )
@@ -267,7 +267,8 @@ def test_new_story_form_refreshes_genres_on_load(
     assert [name for name, _ in choices.choices] == ["Gothic", "Noir", "Plain"]
     assert choices.value == gothic.id
     assert (background, guidance) == ("A crumbling abbey.", ["", "Dread.", "", "", ""])
-    assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
+    assert [row[0] for row in genre_list["data"]] == ["Gothic", "Noir", "Plain"]
+    assert ids == [gothic.id, NOIR.id, PLAIN.id]
 
 
 def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
@@ -322,14 +323,20 @@ def test_changing_genre_swaps_what_a_since_deleted_genre_filled_in(
     assert shown == ["", *NO_GUIDANCE]
 
 
+def pick_genre(app: gr.Blocks, repo: Repository, genre_id: str) -> list[Any]:
+    """Choose a genre's row in the Genres tab's list."""
+    ids = [g.id for g in repo.list_genres()]
+    return handler(app, "select_genre")(ids, select(ids.index(genre_id), 1))
+
+
 class TestGenresTab:
-    """The Genres tab's form: Edit genre, Name, Background context, the guidance boxes."""
+    """The Genres tab: its list, and the form for the genre chosen in it (or a new one)."""
 
     @staticmethod
     def form(values: list[Any]) -> dict[str, Any]:
         """genre_form's values, by name."""
         editing, name, context_name, background, *rest = values
-        guidance, (note, delete, confirm) = rest[:5], rest[5:]
+        guidance, (note, delete, confirm, title, copy) = rest[:5], rest[5:]
         return {
             "editing": editing,
             "name": name,
@@ -339,12 +346,14 @@ class TestGenresTab:
             "note": note,
             "delete": delete.visible,
             "confirm": confirm.visible,
+            "title": title,
+            "copy": copy.visible,
         }
 
     def test_picking_a_genre_shows_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
-        form = self.form(handler(build_app(workspace, repo, jobs), "pick_genre")(NOIR.id))
+        form = self.form(pick_genre(build_app(workspace, repo, jobs), repo, NOIR.id))
         assert form == {
             "editing": NOIR.id,
             "name": "Noir",
@@ -354,40 +363,72 @@ class TestGenresTab:
             "note": "",
             "delete": True,
             "confirm": False,
+            "title": "### Editing Noir",
+            "copy": True,
         }
+
+    def test_a_row_out_of_the_list_clears_the_form(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        form = self.form(
+            handler(build_app(workspace, repo, jobs), "select_genre")([], select(0, 0))
+        )
+        assert (form["editing"], form["title"]) == (None, "### New genre")
 
     def test_new_genre_clears_the_form(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
-        pick, *values = handler(build_app(workspace, repo, jobs), "new_genre")()
-        form = self.form(values)
-        assert pick is None
+        form = self.form(handler(build_app(workspace, repo, jobs), "new_genre")())
         assert (form["editing"], form["name"], form["background"]) == (None, "", "")
         assert form["guidance"] == NO_GUIDANCE
-        assert not form["delete"]
+        assert (form["title"], form["delete"], form["copy"]) == ("### New genre", False, False)
+
+    def test_copy_as_new(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+        app = build_app(workspace, repo, jobs)
+        form = self.form(handler(app, "copy_genre")(NOIR.id))
+        assert (form["editing"], form["name"], form["context_name"]) == (
+            None,
+            "Noir (copy)",
+            "Noir",
+        )
+        assert (form["background"], form["guidance"]) == (NOIR_BACKGROUND, NOIR_GUIDANCE)
+        assert form["title"] == "### New genre, copied from Noir"
+        assert not (form["delete"] or form["copy"])
+        # saving it saves a new genre, leaving Noir as it was
+        _list, ids, _new_story, *values = handler(app, "save_genre")(
+            None, NOIR.id, None, "Noir (copy)", "Noir", NOIR_BACKGROUND, *NOIR_GUIDANCE
+        )
+        copied = self.form(values)["editing"]
+        assert copied not in (None, NOIR.id) and copied in ids
+        assert [g.name for g in repo.list_genres()] == ["Noir", "Noir (copy)", "Plain"]
+        assert repo.get_genre(NOIR.id) == NOIR
+        with pytest.raises(gr.Error, match="Choose a genre in the list to copy"):
+            handler(app, "copy_genre")(None)
 
     def test_saving_a_new_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
-        pick, new_story, *values = save_genre(
+        genre_list, ids, new_story, *values = save_genre(
             None, NOIR.id, None, "  Gothic ", "", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
         )
-        assert repo.get_genre(pick.value) == Genre(
+        saved = self.form(values)["editing"]  # saving again saves over it
+        assert repo.get_genre(saved) == Genre(
             "Gothic",
             context_name="Gothic",  # left empty: the name
             background="A crumbling abbey.",
             guidance={"brainstorm": "Dread."},
-            id=pick.value,
+            id=saved,
         )
-        assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
+        assert [row[0] for row in genre_list["data"]] == ["Gothic", "Noir", "Plain"]
+        assert ids[0] == saved
         assert new_story.value == NOIR.id  # the New story form keeps its choice
-        assert self.form(values)["editing"] == pick.value  # saving again saves over it
+        assert self.form(values)["title"] == "### Editing Gothic"
 
     def test_saving_over_a_genre_can_rename_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         # the form still has its context name
-        pick, new_story, *_ = save_genre(
+        _list, _ids, new_story, editing, *_ = save_genre(
             NOIR.id, NOIR.id, None, "Neo-noir", "Noir", "", *NOIR_GUIDANCE
         )
         assert repo.get_genre(NOIR.id) == Genre(
@@ -395,7 +436,7 @@ class TestGenresTab:
         )
         assert [g.name for g in repo.list_genres()] == ["Neo-noir", "Plain"]
         # the New story form's choice is the same genre, by id, now with its new name
-        assert (pick.value, new_story.value) == (NOIR.id, NOIR.id)
+        assert (editing, new_story.value) == (NOIR.id, NOIR.id)
         assert ("Neo-noir", NOIR.id) in new_story.choices
 
     def test_saving_needs_a_new_name(
@@ -421,7 +462,7 @@ class TestGenresTab:
         )
         repo.save_genre(old)
         app = build_app(workspace, repo, jobs)
-        form = self.form(handler(app, "pick_genre")(old.id))
+        form = self.form(pick_genre(app, repo, old.id))
         assert form["guidance"] == ["", "Be bleak.", "", "", ""]
         assert "guidance for `epilogue`, which no prompt in the pipeline takes now" in form["note"]
 
@@ -436,9 +477,9 @@ class TestGenresTab:
         delete, confirm = handler(app, "confirm_delete_genre")()
         assert (delete.visible, confirm.visible) == (False, True)
 
-        pick, new_story, *values = handler(app, "delete_genre")(NOIR.id, NOIR.id, None)
+        genre_list, ids, new_story, *values = handler(app, "delete_genre")(NOIR.id, NOIR.id, None)
         assert [g.name for g in repo.list_genres()] == ["Plain"]
-        assert ([name for name, _ in pick.choices], pick.value) == (["Plain"], None)
+        assert (genre_list["data"][0][0], ids) == ("Plain", [PLAIN.id])
         assert new_story.value is None
         assert self.form(values)["editing"] is None
         # its runs keep what they were written with
@@ -639,11 +680,17 @@ def save_setting(
     app: gr.Blocks, name: str, folder: str = "", glossary: str = "", canon: str = ""
 ) -> str:
     """Save a new setting in the Lore tab; returns its id."""
-    pick, _new_story, editing, *_ = handler(app, "save_setting")(
+    _list, ids, _new_story, editing, *_ = handler(app, "save_setting")(
         None, NO_SETTING, name, folder, glossary, canon
     )
-    assert pick.value == editing
+    assert editing in ids
     return editing
+
+
+def pick_setting(app: gr.Blocks, repo: Repository, setting_id: str) -> list[Any]:
+    """Choose a setting's row in the Lore tab's list."""
+    ids = [s.id for s in repo.list_settings()]
+    return handler(app, "select_setting")(ids, select(ids.index(setting_id), 0))
 
 
 def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Path):
@@ -728,7 +775,9 @@ def test_the_setting_dropdown_is_only_shown_with_a_setting(
     assert isinstance(dropdown, gr.Dropdown)
     assert (dropdown.visible, dropdown.value) == (False, NO_SETTING)
     # saving one in the Lore tab shows it, with the setting, keeping the form's choice
-    _pick, new_story, *_ = handler(app, "save_setting")(None, NO_SETTING, "World", "", "", "C.")
+    _list, _ids, new_story, *_ = handler(app, "save_setting")(
+        None, NO_SETTING, "World", "", "", "C."
+    )
     assert (new_story.visible, new_story.value) == (True, NO_SETTING)
     assert [name for name, _ in new_story.choices] == ["None", "World"]
 
@@ -757,13 +806,24 @@ class TestLoreTab:
     ):
         app = build_app(workspace, repo, jobs)
         setting_id = save_setting(app, "World", canon="C.")
-        form = handler(app, "pick_setting")(setting_id)
+        form = pick_setting(app, repo, setting_id)
         assert form[:5] == [setting_id, "World", "", "", "C."]
+        assert (form[10], form[11].visible) == ("### Editing World", True)
+
+        # Copy as new: a new setting's form, as the copy
+        copy = handler(app, "copy_setting")(setting_id)
+        assert copy[:5] == [None, "World (copy)", "", "", "C."]
+        assert (copy[8].visible, copy[10]) == (False, "### New setting, copied from World")
+        assert handler(app, "new_setting")()[10] == "### New setting"
+
         handler(app, "save_setting")(setting_id, setting_id, "Earth", "", "", "D.")
         assert [(s.id, s.name, s.canon) for s in repo.list_settings()] == [
             (setting_id, "Earth", "D.")
         ]
-        _pick, new_story, editing, *_ = handler(app, "delete_setting")(setting_id, setting_id)
+        setting_list, _ids, new_story, editing, *_ = handler(app, "delete_setting")(
+            setting_id, setting_id
+        )
+        assert setting_list["data"] == []
         assert (editing, new_story.value, new_story.visible) == (None, NO_SETTING, False)
         assert repo.list_settings() == []
 

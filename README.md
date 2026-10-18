@@ -69,7 +69,7 @@ An older story gets it from **Continue (+ Story lore)**. If edits change the cha
 
 ### Lore
 
-A **setting** is a world your stories share, with more worldbuilding than fits in a page of background. Settings live in the database, and the **Lore** tab is where you add, edit and delete them: choose one under **Edit setting**, or click **New setting**, then **Save setting**. A setting has:
+A **setting** is a world your stories share, with more worldbuilding than fits in a page of background. Settings live in the database, and the **Lore** tab is where you add, edit and delete them: they're listed at the top; click one to edit it below, click **New setting** for a blank form, or **Copy as new** to start a new setting from the one you're editing, then **Save setting**. A setting has:
 
 - a **Name**, unique whatever its case;
 - its canon: a **Folder** of markdown (every `.md` under it, but hidden ones; a relative path is from `config.yaml`'s folder), and its **Glossary** within the folder (below), or **Canon** written in the tab, or both;
@@ -304,7 +304,7 @@ Unknown placeholders and missing prompt files are reported at startup.
 
 ### Genres
 
-Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. Choose a genre under **Edit genre** to change it, or click **New genre**, then **Save genre**. A genre has:
+Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. They're listed at the top; click one to edit it below, click **New genre** for a blank form, or **Copy as new** to start a new genre from the one you're editing (named "… (copy)" until you rename it), then **Save genre**. A genre has:
 
 - a **Name**, what the app calls it: in the dropdowns, the Workspace, the Library and the downloads. Two genres can't share a name (whatever its case), to keep the dropdowns clear.
 - a **Context name**, what the model is told the genre is: it fills the prompts' `{genre_name}` and heads each guidance (`Genre guidance (<context name>):`). Left empty, it's saved as the name; after that, the two are separate, so renaming a genre doesn't change what the model is told. The planning download shows it beside the name when they differ.
