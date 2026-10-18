@@ -89,7 +89,10 @@ def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAdditi
     if setting.canon.strip():
         files.append((CANON_FILE, setting.canon.strip()))
     files.extend(
-        (f"{ADDED_FOLDER}/{n:02d} {_file_name(a.title)}.md", f"# {a.title}\n\n{a.text.strip()}")
+        (
+            f"{ADDED_FOLDER}/{n:02d} {_file_name(a.title)}.md",
+            f"# {a.title}\n\n{without_contradictions(a.text)}",
+        )
         for n, a in enumerate((a for a in additions if a.included), 1)
     )
     if not files:
@@ -108,43 +111,65 @@ def _file_name(title: str) -> str:
 _MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 _BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
 CONTRADICTIONS_HEADING = "Contradictions"
-# a section saying there are none, as a whole
+# a section saying there are none: its first sentence says so, and it lists nothing
 _NOTHING = re.compile(
-    r"^\W*(?:none|nothing|n/?a|there (?:are|were) none|"
-    r"(?:i found |there (?:are|were) )?no contradictions(?: (?:were )?found)?)\W*$",
+    r"^\W*(?:none(?: (?:found|identified|noted))?|nothing(?: to note)?|n/?a|"
+    r"there (?:are|were) none|(?:i found |there (?:are|were) )?no contradictions\b[^.!\n]*)"
+    r"\s*(?:[.!\n]|$)",
     re.IGNORECASE,
 )
+_BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
 
 
 def _is_contradictions(heading: str) -> bool:
     return heading.strip("*_: ").casefold().startswith(CONTRADICTIONS_HEADING.casefold())
 
 
-def contradictions(text: str) -> str | None:
+def _contradictions_section(lines: Sequence[str]) -> tuple[int, list[str], int] | None:
     """
-    The Contradictions section of a story lore or setting lore, if it lists any.
+    The Contradictions section's heading line, its text's lines, and the line after it.
 
     Under a markdown heading it runs to the next heading as high as its own; in bold, to
     the end (the prompts ask for it last), since bold lines inside it may be its own.
     """
-    lines = text.splitlines()
     for i, line in enumerate(lines):
         if (md := _MARKDOWN_HEADING.match(line)) and _is_contradictions(md.group(2)):
-            level, rest = len(md.group(1)), lines[i + 1 :]
-            ends = (
-                j
-                for j, later in enumerate(rest)
-                if (m := _MARKDOWN_HEADING.match(later)) and len(m.group(1)) <= level
+            level = len(md.group(1))
+            end = next(
+                (
+                    j
+                    for j in range(i + 1, len(lines))
+                    if (m := _MARKDOWN_HEADING.match(lines[j])) and len(m.group(1)) <= level
+                ),
+                len(lines),
             )
-            section = rest[: next(ends, len(rest))]
-            break
+            return i, list(lines[i + 1 : end]), end
         if (bold := _BOLD_HEADING.match(line)) and _is_contradictions(bold.group(1)):
-            section = [bold.group(2), *lines[i + 1 :]]
-            break
-    else:
+            return i, [bold.group(2), *lines[i + 1 :]], len(lines)
+    return None
+
+
+def contradictions(text: str) -> str | None:
+    """The Contradictions section of a story lore or setting lore, if it lists any."""
+    if (section := _contradictions_section(text.splitlines())) is None:
         return None
-    found = "\n".join(section).strip()
-    return found if found and not _NOTHING.match(found) else None
+    found = "\n".join(section[1]).strip()
+    if not found or (_NOTHING.match(found) and not _BULLET.search(found)):
+        return None
+    return found
+
+
+def without_contradictions(text: str) -> str:
+    """
+    A story lore or setting lore without its Contradictions section, to share as lore.
+
+    They're open questions for the author, not the world's: neither side is canon yet.
+    """
+    lines = text.splitlines()
+    if (section := _contradictions_section(lines)) is None:
+        return text.strip()
+    start, _, end = section
+    return "\n".join([*lines[:start], *lines[end:]]).strip()
 
 
 def glossary_key(glossary: str | None) -> str | None:

@@ -7,10 +7,11 @@ import gradio as gr
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Lore, NewRun, Setting
+from longform_writer.domain import Lore, NewRun, Setting, StepEdit
 from longform_writer.jobs import JobManager
-from longform_writer.lore import LoreError, contradictions, load_setting
+from longform_writer.lore import LoreError, contradictions, load_setting, without_contradictions
 from longform_writer.pipeline import generate_run, plan_steps
+from longform_writer.revise import apply_decisions
 from longform_writer.ui import CONTRADICTIONS_REQUEST, SUGGEST_EDITS, build_app
 
 from .conftest import (
@@ -130,6 +131,14 @@ class TestLoadSetting:
         with pytest.raises(LoreError, match="has its own canon.md"):
             load_setting(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
 
+    def test_without_contradictions(self):
+        assert without_contradictions(f"{ADDED}\n") == (
+            "**Places**\n\n- The bell tower at the harbour's mouth (chapter 1)."
+        )
+        text = "## Places\n\n- A.\n\n## Contradictions\n\n- B.\n\n## After\n\n- C."
+        assert without_contradictions(text) == "## Places\n\n- A.\n\n## After\n\n- C."
+        assert without_contradictions(" **Places**\n\n- A. ") == "**Places**\n\n- A."
+
     def test_needs_some_lore(self, tmp_path: Path):
         with pytest.raises(LoreError, match="has no lore"):
             load_setting(Setting("World"), tmp_path)
@@ -169,6 +178,9 @@ class TestContradictions:
             "**Contradictions**\n\nThere are none.",
             "**Contradictions**\n\nI found no contradictions.",
             "- **Contradictions**: None.",
+            "**Contradictions**\n\nNone found.",
+            "**Contradictions**\n\nNone. The chapters keep to the lore.",
+            "**Contradictions**\n\nThere are no contradictions with the lore.",
         ],
     )
     def test_none_found(self, text: str):
@@ -205,7 +217,10 @@ async def test_a_story_adds_to_its_setting_for_the_next(
         "canon.md",
         "added-by-stories/01 The Last Witness.md",
     ]
-    assert lore.files[1][1] == f"# The Last Witness\n\n{ADDED}"
+    # without its contradictions: they're for the author to settle, not canon
+    assert lore.files[1][1] == (
+        "# The Last Witness\n\n**Places**\n\n- The bell tower at the harbour's mouth (chapter 1)."
+    )
 
     # a story's edit to it counts; a copy of the story doesn't add it again until ticked
     record = repo.get_steps(first)[-1]
@@ -220,13 +235,18 @@ async def test_a_story_adds_to_its_setting_for_the_next(
         ("canon.md", "The sea is sweet."),
     )
 
-    # a fork from before its setting lore writes its own, which adds to the setting
+    # a fork from before its setting lore writes its own, which adds as the original's does
     chapter = next(r for r in steps if r.step.kind == "chapter")
+    repo.fork_run(first, "unticked fork", chapter.step.index)
+    repo.set_adds_to_setting("first", True)
     repo.fork_run(first, "fork", chapter.step.index)
     repo.fork_run(first, "late fork", record.step.index)  # the same setting lore, in review
+    # so does a copy of a story not finished yet
+    repo.copy_run("fork", "copy of fork")
     with sqlite3.connect(repo.path) as conn:
         flags = dict(conn.execute("SELECT run_id, adds_to_setting FROM run_lore").fetchall())
-    assert (flags["fork"], flags["late fork"]) == (1, 0)
+    assert (flags["fork"], flags["unticked fork"], flags["late fork"]) == (1, 0, 0)
+    assert flags["copy of fork"] == 1
 
 
 @pytest.mark.anyio
@@ -279,15 +299,23 @@ class TestLoreTab:
         assert form[5] == "*its canon, lore added by 1 story: ~1K tokens.*"
 
         assert form[12] == ["first"]  # the additions shown
-        assert (
-            handler(app, "include_additions")(setting.id, ["first"], [])
-            == "*its canon: ~1K tokens.*"
-        )
+        note, text = handler(app, "include_additions")(setting.id, ["first"], [])
+        assert note == "*its canon: ~1K tokens.*"
+        assert text.startswith("#### The Last Witness *(not read)*")
         assert not repo.setting_additions(setting.id)[0].included
         # one added since the form was shown isn't unticked with the rest
         repo.set_adds_to_setting("first", True)
         handler(app, "include_additions")(setting.id, [], [])
         assert repo.setting_additions(setting.id)[0].included
+
+    def test_names_and_glossaries_it_refuses(
+        self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
+    ):
+        save = handler(build_app(setting_workspace, repo, jobs), "save_setting")
+        with pytest.raises(gr.Error, match="can't be called None"):
+            save(None, None, " none ", "", "", "C.")
+        with pytest.raises(gr.Error, match="give it a folder"):
+            save(None, None, "World", "", "glossary.md", "C.")
 
 
 class TestFixContradictions:
@@ -310,6 +338,20 @@ class TestFixContradictions:
             f"{CONTRADICTIONS_REQUEST}\n\nFrom Setting lore:\n\n"
             "- Chapter 2 calls the sea salt; the canon says it's sweet."
         )
+
+        # once the chapters change, it may be fixed: hidden until Setting lore is written again
+        number = repo.start_round("first", "chat", "rev/model", request="Fix it.")
+        repo.add_round_edits("first", number, [(chapters[0], StepEdit("Write", "Wrote", "T."))])
+        repo.finish_round("first", number, status="ready")
+        apply_decisions(repo, "first", number, {1})
+        view = rendered(app, "first")
+        assert not view["contradictions"].visible
+        assert (
+            "Chapters have changed since Setting lore: choose it and **Regenerate**"
+            in (view["work_header"])
+        )
+        with pytest.raises(gr.Error, match="found no contradictions"):
+            handler(app, "use_contradictions")("first")
 
     @pytest.mark.anyio
     async def test_hidden_with_none_found(
