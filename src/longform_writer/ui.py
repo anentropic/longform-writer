@@ -54,6 +54,8 @@ from longform_writer.lore import (
     has_glossary,
     load_setting,
     lore_paths,
+    lore_tab_clash,
+    read_additions,
     setting_folder,
     tokens_label,
     without_contradictions,
@@ -4109,12 +4111,15 @@ def _setting_info(setting: Setting, base: Path, additions: Sequence[SettingAddit
     """
     folder = setting_folder(setting, base)
     size = len(setting.canon.encode())
-    included = [a for a in additions if a.included]
+    included = read_additions(additions)
     parts: list[str] = []
     paths: list[Path] = []
     if folder is not None:
         try:
             paths = lore_paths(folder)
+            relative = [p.relative_to(folder).as_posix() for p in paths]
+            if (clash := lore_tab_clash(setting, relative, included)) is not None:
+                return f"*{clash}*"
             size += sum(p.stat().st_size for p in paths)
             parts.append(f"{len(paths)} files")
         except EmptyLoreFolder as e:
@@ -4164,6 +4169,11 @@ def _sequel_background(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     sequel's own story lore step carries forward (keep `prompts/story_lore.md` in sync).
     """
     lore = without_contradictions(found) if (found := story_lore(steps)) else None
+    if lore and any(r.step.kind == "story_lore" for r in stale_after_chapters(steps)):
+        gr.Warning(
+            "Chapters have changed since this story's Story lore: regenerate it before the "
+            "sequel, or edit the background, so the sequel carries the world as it is now"
+        )
     parts = [
         f'This story is a sequel to "{story_title(run)}". '
         + (

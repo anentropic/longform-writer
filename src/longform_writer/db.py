@@ -1695,8 +1695,9 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
     # adds as the original's
     conn.execute(
         """UPDATE run_lore SET adds_to_setting = 0 WHERE run_id = ? AND EXISTS (
-            SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore'
-                AND output IS NOT NULL)""",
+            SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore' AND (
+                output IS NOT NULL OR EXISTS (SELECT 1 FROM step_versions v
+                    WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index)))""",
         (new_id, new_id),
     )
 

@@ -83,15 +83,9 @@ def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAdditi
             if not (setting.canon.strip() or any(a.included for a in additions)):
                 raise
     files = list(lore.files)
-    for path, _ in files:
-        ours = (path == CANON_FILE and setting.canon.strip()) or (
-            path.startswith(f"{ADDED_FOLDER}/") and any(a.included for a in additions)
-        )
-        if ours:
-            raise LoreError(
-                f"The setting {setting.name}'s folder has its own {path}, which clashes with "
-                "the lore the Lore tab adds: rename it"
-            )
+    read = read_additions(additions)
+    if (clash := lore_tab_clash(setting, [path for path, _ in files], read)) is not None:
+        raise LoreError(clash)
     if setting.canon.strip():
         files.append((CANON_FILE, setting.canon.strip()))
     files.extend(
@@ -99,11 +93,31 @@ def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAdditi
             f"{ADDED_FOLDER}/{n:02d} {_file_name(a.title)}.md",
             f"# {a.title}\n\n{without_contradictions(a.text)}",
         )
-        for n, a in enumerate((a for a in additions if a.included), 1)
+        for n, a in enumerate(read, 1)
     )
     if not files:
         raise LoreError(f"The setting {setting.name} has no lore: give it a folder or canon")
     return replace(lore, files=tuple(files), setting_id=setting.id)
+
+
+def read_additions(additions: Sequence[SettingAddition]) -> list[SettingAddition]:
+    """The included additions with lore left once their contradictions are taken out."""
+    return [a for a in additions if a.included and without_contradictions(a.text)]
+
+
+def lore_tab_clash(
+    setting: Setting, paths: Sequence[str], read: Sequence[SettingAddition]
+) -> str | None:
+    """Why the setting's folder files (`paths`, relative) clash with the Lore tab's, if so."""
+    for path in paths:
+        if (path == CANON_FILE and setting.canon.strip()) or (
+            path.startswith(f"{ADDED_FOLDER}/") and read
+        ):
+            return (
+                f"The setting {setting.name}'s folder has its own {path}, which clashes with "
+                "the lore the Lore tab adds: rename it"
+            )
+    return None
 
 
 def _file_name(title: str) -> str:
@@ -117,11 +131,12 @@ def _file_name(title: str) -> str:
 _MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 _BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
 CONTRADICTIONS_HEADING = "Contradictions"
-# a section saying there are none: its first sentence says so, and it lists nothing
+# a section saying there are none: its first line says so (then whatever after a stop or a
+# dash, as in "None: the chapters keep to it."), and it lists nothing
 _NOTHING = re.compile(
-    r"^\W*(?:none(?: (?:found|identified|noted))?|nothing(?: to note)?|n/?a|"
-    r"there (?:are|were) none|(?:i found |there (?:are|were) )?no contradictions\b[^.!\n]*)"
-    r"\s*(?:[.!\n]|$)",
+    r"\W*(?:none|nothing|n/?a|there (?:are|were) none|"
+    r"(?:i found |there (?:are|were) )?no contradictions\b.*?)"
+    r"(?:\s+(?:found|identified|noted|to note)\b.*)?\s*\**\s*(?:[.!:;\u2014\u2013-].*)?",
     re.IGNORECASE,
 )
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
@@ -162,7 +177,7 @@ def contradictions(text: str) -> str | None:
     if (section := _contradictions_section(text.splitlines())) is None:
         return None
     found = "\n".join(section[1]).strip()
-    if not found or (_NOTHING.match(found) and not _BULLET.search(found)):
+    if not found or (_NOTHING.fullmatch(found.splitlines()[0]) and not _BULLET.search(found)):
         return None
     return found
 
