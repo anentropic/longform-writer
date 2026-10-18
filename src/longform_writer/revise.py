@@ -899,13 +899,24 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
 
 def finalise_is_stale(steps: Sequence[StepRecord]) -> bool:
     """Whether a chapter has changed since the run's title step was last done."""
-    title = next((r for r in steps if r.step.kind == "title" and r.status == "done"), None)
-    if title is None or title.finished_at is None:
-        return False
-    finished = title.finished_at
-    return any(
-        v.created_at > finished for r in steps if r.step.kind == "chapter" for v in r.versions
-    )
+    return any(r.step.kind == "title" for r in stale_after_chapters(steps))
+
+
+def stale_after_chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
+    """The done steps written from the chapters (Finalise, story lore) changed since."""
+    return [
+        record
+        for record in steps
+        if record.step.kind in ("title", "story_lore")
+        and record.status == "done"
+        and record.finished_at is not None
+        and any(
+            v.created_at > record.finished_at
+            for r in steps
+            if r.step.kind == "chapter"
+            for v in r.versions
+        )
+    ]
 
 
 def _run_prompt(workspace: Workspace, run: RunRecord, prompt_name: str) -> str:

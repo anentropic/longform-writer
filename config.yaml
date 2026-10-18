@@ -203,6 +203,9 @@ retries:
 # and author's notes (the last two feed a sequel's background context).
 # An optional `type: lore` step (before the chapters) is only run for a story with lore: the
 # last step to read the lore in full, it writes the brief the chapters work from.
+# An optional `type: story_lore` step (after the chapters) gathers what the chapters
+# established about the world. ➕ Sequel puts it in the sequel's background, and the sequel's
+# own story lore carries it forward, so it grows to cover the whole series.
 pipeline:
   brainstorm:
   plan:
@@ -218,6 +221,9 @@ pipeline:
   title:      # title, teaser, synopsis and author's notes for the finished story
     type: title   # reply must give `Title:`, `Teaser:` (<= 280 chars), `Synopsis:`, `Author's notes:`
     label: Finalise
+  story_lore:   # what the chapters established about the world, carried to a sequel
+    type: story_lore
+    label: Story lore
   # To add a step, create prompts/<name>.md and list it here, e.g.:
   # titles:
   #   label: Chapter titles

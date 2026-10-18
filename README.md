@@ -58,6 +58,14 @@ Background context goes into the brainstorm prompt, and every step replays the c
 
 A sequel of a sequel gets only its immediate predecessor in full: earlier stories carry over through the author's notes, which Finalise writes with the whole series in mind. The Summary tab says what the steps saw, and **↩ Reuse** on a sequel keeps its previous story.
 
+#### Story lore
+
+The last step, **Story lore** (`prompts/story_lore.md`, after Finalise), gathers what the chapters established about the story's world: places, peoples, customs, institutions, history, names and coined terms, and what the plot changed, each with the chapters it comes from. It also lists anything that contradicts the setting's lore or the earlier stories, and the questions about the world the story left open. The characters' arcs stay in the author's notes. It's written by the planner, and reads the whole story, so it costs about the story's size in input tokens (mostly cached).
+
+**➕ Sequel** adds it to the sequel's background, under *Story lore*, so every step of the sequel sees it, the chapters included. The sequel's own Story lore step then carries it forward: it keeps every entry, updates the ones the sequel changed, and adds the sequel's own, each marked with the story it came from. So the record is cumulative: the third story in a series gets what the first established, though it reads only the second in full. You can edit it in the background like the rest, and download it with the planning `.md`, for instance to add it to a lore folder.
+
+An older story gets it from **Continue (+ Story lore)**. If edits change the chapters of a finished story, the Write tab suggests regenerating it, as it does Finalise.
+
 ### Lore
 
 For a setting with more worldbuilding than fits in a page of background, list its folder of markdown files (every `.md` under it, but hidden ones) under `lore` in `config.yaml`, by name:
@@ -101,6 +109,7 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 | Lore brief | `lore_brief.md` | What the story needs from the setting's lore (only for a story with a [lore folder](#lore)) |
 | Chapters | `chapter_first.md`, `chapter.md`, `chapter_last.md` | One turn per chapter |
 | Finalise | `title.md` | A title, a tweet-length teaser, a synopsis, and author's notes summarising the inputs and planning decisions |
+| Story lore | `story_lore.md` | What the chapters established about the world, carried forward to a sequel (see [Story lore](#story-lore)) |
 
 When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs, except for the steps that **Continue** adds.
 

@@ -197,6 +197,10 @@ def _strip_decoration(value: str) -> str:
     return value.strip().strip("*_").strip().strip("\"'“”‘’").strip()
 
 
+# a pipeline step's type -> its steps' kind, for the types other than `prompt`'s
+_STEP_KINDS: Mapping[str, StepKind] = {"title": "title", "story_lore": "story_lore"}
+
+
 def plan_steps(
     workspace: Workspace,
     *,
@@ -274,7 +278,7 @@ def plan_steps(
             continue
         if not pipeline_step.is_chapters:
             (prompt_name,) = pipeline_step.prompt_names
-            kind: StepKind = "title" if pipeline_step.config.type == "title" else "prompt"
+            kind = _STEP_KINDS.get(pipeline_step.config.type, "prompt")
             add(pipeline_step, prompt_name, kind=kind, label=pipeline_step.label)
             continue
         first, middle, last = pipeline_step.prompt_names
@@ -293,6 +297,11 @@ def plan_steps(
                 chapter_number=number,
             )
     return planned
+
+
+def story_lore(steps: Sequence[StepRecord]) -> str | None:
+    """A story's story lore (its `type: story_lore` step's output), once written."""
+    return next((r.output for r in steps if r.step.kind == "story_lore" and r.output), None)
 
 
 def _max_tokens(max_tokens: int | None, words_per_chapter: int | None) -> int | None:
