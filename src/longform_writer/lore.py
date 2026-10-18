@@ -131,12 +131,14 @@ def _file_name(title: str) -> str:
 _MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 _BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
 CONTRADICTIONS_HEADING = "Contradictions"
-# a section saying there are none: its first line says so (then whatever after a stop or a
-# dash, as in "None: the chapters keep to it."), and it lists nothing
+# a section saying there are none: its first line says so (then whatever after a stop, a
+# dash or a comma, as in "None: the chapters keep to it.", unless it goes on "but …"), and
+# it lists nothing
 _NOTHING = re.compile(
     r"\W*(?:none|nothing|n/?a|there (?:are|were) none|"
-    r"(?:i found |there (?:are|were) )?no contradictions\b.*?)"
-    r"(?:\s+(?:found|identified|noted|to note)\b.*)?\s*\**\s*(?:[.!:;\u2014\u2013-].*)?",
+    r"(?:i found |there (?:are|were) )?no contradictions\b[^.!:;,\u2014\u2013]*?)"
+    r"(?:\s+(?:found|identified|noted|to note)\b[^.!:;,\u2014\u2013]*?)?\s*\**\s*"
+    r"(?:[.!:;\u2014\u2013-].*|,(?!\s*(?:but|except|however|though|although|apart|save)\b).*)?",
     re.IGNORECASE,
 )
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
@@ -177,7 +179,9 @@ def contradictions(text: str) -> str | None:
     if (section := _contradictions_section(text.splitlines())) is None:
         return None
     found = "\n".join(section[1]).strip()
-    if not found or (_NOTHING.fullmatch(found.splitlines()[0]) and not _BULLET.search(found)):
+    first, _, rest = found.partition("\n")
+    # the first line may be the bullet saying there are none
+    if not found or (_NOTHING.fullmatch(first) and not _BULLET.search(rest)):
         return None
     return found
 

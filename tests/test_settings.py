@@ -217,13 +217,25 @@ class TestContradictions:
             "**Contradictions**\n\nNone found in the chapters.",
             "**Contradictions**\n\nNone \u2014 the chapters keep to the lore.",
             "**Contradictions**\n\n**None**",
+            "**Contradictions**\n\n- None.",
+            "**Contradictions**\n\n- No contradictions found.",
+            "**Contradictions**\n\nNo contradictions, the chapters keep to the lore.",
         ],
     )
     def test_none_found(self, text: str):
         assert contradictions(text) is None
 
-    def test_a_none_that_goes_on(self):
-        text = "**Contradictions**\n\nNone of the terms are misused, but chapter 4 has a wall."
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "**Contradictions**\n\nNone of the terms are misused, but chapter 4 has a wall.",
+            "**Contradictions**\n\nNo contradictions with the lore, but chapter 3 has the river"
+            " flow north.",
+            "**Contradictions**\n\nNone found, except that chapter 2 calls the sea salt.",
+            "**Contradictions**\n\n- None.\n- Chapter 2 calls the sea salt.",
+        ],
+    )
+    def test_a_none_that_goes_on(self, text: str):
         assert contradictions(text) is not None
 
 

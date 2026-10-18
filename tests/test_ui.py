@@ -762,6 +762,10 @@ def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Pat
     assert form["lore"] == NO_SETTING
     with pytest.raises(gr.Error, match="That setting no longer exists"):
         start_with_lore(app, workspace, setting_id)
+    # one made again with its name is found by it
+    again = save_setting(app, "world", canon="Canon.")
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["lore"] == again
 
 
 def test_reusing_an_older_story_finds_its_setting_by_name(
