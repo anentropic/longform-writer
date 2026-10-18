@@ -233,10 +233,23 @@ class TestContradictions:
             " flow north.",
             "**Contradictions**\n\nNone found, except that chapter 2 calls the sea salt.",
             "**Contradictions**\n\n- None.\n- Chapter 2 calls the sea salt.",
+            "**Contradictions**\n\nNo contradictions with the canon; one with the background:"
+            " Kael's eyes are grey in chapter 2.",
+            "**Contradictions**\n\nNone \u2014 but chapter 3 has the river run north.",
+            "**Contradictions**\n\nNone. Only chapter 3 has the river run north.",
         ],
     )
     def test_a_none_that_goes_on(self, text: str):
         assert contradictions(text) is not None
+
+    @pytest.mark.parametrize(
+        "heading",
+        ["**Contradictions with the lore**", "## Contradictions found", "**Contradictions (2)**"],
+    )
+    def test_a_heading_worded_a_little_differently(self, heading: str):
+        text = f"**Places**\n\n- A.\n\n{heading}\n\n- Chapter 2 calls the sea salt."
+        assert contradictions(text) == "- Chapter 2 calls the sea salt."
+        assert without_contradictions(text) == "**Places**\n\n- A."
 
 
 @pytest.mark.anyio
