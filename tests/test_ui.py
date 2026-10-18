@@ -24,6 +24,7 @@ from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
     EDITOR,
+    NO_SETTING,
     REGENERATE,
     REVIEWING,
     REWRITE,
@@ -257,7 +258,7 @@ def test_new_story_form_refreshes_genres_on_load(
     repo.save_genre(gothic)
     choices, story_genre, background, *guidance_and_genres_tab = handler(app, "load_genres")()
     assert story_genre is None
-    guidance, (filled, pick, *_genres_form) = (
+    guidance, (filled, genre_list, ids, *_genres_form) = (
         guidance_and_genres_tab[:5],
         guidance_and_genres_tab[5:],
     )
@@ -266,7 +267,8 @@ def test_new_story_form_refreshes_genres_on_load(
     assert [name for name, _ in choices.choices] == ["Gothic", "Noir", "Plain"]
     assert choices.value == gothic.id
     assert (background, guidance) == ("A crumbling abbey.", ["", "Dread.", "", "", ""])
-    assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
+    assert [row[0] for row in genre_list["data"]] == ["Gothic", "Noir", "Plain"]
+    assert ids == [gothic.id, NOIR.id, PLAIN.id]
 
 
 def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
@@ -279,8 +281,8 @@ def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
         with pytest.raises(gr.Error, match="Choose a genre"):
             handler(app, "start_run")(
                 "run/model", "run/model", None, None, "", "A prompt.", 3, gen.words_per_chapter,
-                gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False, "None",
-                *["(default)"] * 3, None, *["(default)"] * 3, *NO_GUIDANCE,
+                gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False,
+                NO_SETTING, *["(default)"] * 3, None, *["(default)"] * 3, *NO_GUIDANCE,
             )  # fmt: skip
     finally:
         jobs.shutdown()
@@ -321,14 +323,20 @@ def test_changing_genre_swaps_what_a_since_deleted_genre_filled_in(
     assert shown == ["", *NO_GUIDANCE]
 
 
+def pick_genre(app: gr.Blocks, repo: Repository, genre_id: str) -> list[Any]:
+    """Choose a genre's row in the Genres tab's list."""
+    ids = [g.id for g in repo.list_genres()]
+    return handler(app, "select_genre")(ids, select(ids.index(genre_id), 1))
+
+
 class TestGenresTab:
-    """The Genres tab's form: Edit genre, Name, Background context, the guidance boxes."""
+    """The Genres tab: its list, and the form for the genre chosen in it (or a new one)."""
 
     @staticmethod
     def form(values: list[Any]) -> dict[str, Any]:
         """genre_form's values, by name."""
         editing, name, context_name, background, *rest = values
-        guidance, (note, delete, confirm) = rest[:5], rest[5:]
+        guidance, (note, delete, confirm, title, copy, _copied) = rest[:5], rest[5:]
         return {
             "editing": editing,
             "name": name,
@@ -338,12 +346,14 @@ class TestGenresTab:
             "note": note,
             "delete": delete.visible,
             "confirm": confirm.visible,
+            "title": title,
+            "copy": copy.visible,
         }
 
     def test_picking_a_genre_shows_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
-        form = self.form(handler(build_app(workspace, repo, jobs), "pick_genre")(NOIR.id))
+        form = self.form(pick_genre(build_app(workspace, repo, jobs), repo, NOIR.id))
         assert form == {
             "editing": NOIR.id,
             "name": "Noir",
@@ -353,48 +363,91 @@ class TestGenresTab:
             "note": "",
             "delete": True,
             "confirm": False,
+            "title": "### Editing Noir",
+            "copy": True,
         }
+
+    def test_a_row_out_of_the_list_clears_the_form(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        form = self.form(
+            handler(build_app(workspace, repo, jobs), "select_genre")([], select(0, 0))
+        )
+        assert (form["editing"], form["title"]) == (None, "### New genre")
 
     def test_new_genre_clears_the_form(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
-        pick, *values = handler(build_app(workspace, repo, jobs), "new_genre")()
-        form = self.form(values)
-        assert pick is None
+        form = self.form(handler(build_app(workspace, repo, jobs), "new_genre")())
         assert (form["editing"], form["name"], form["background"]) == (None, "", "")
         assert form["guidance"] == NO_GUIDANCE
-        assert not form["delete"]
+        assert (form["title"], form["delete"], form["copy"]) == ("### New genre", False, False)
+
+    def test_copy_as_new(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+        app = build_app(workspace, repo, jobs)
+        form = self.form(handler(app, "copy_genre")(NOIR.id))
+        assert (form["editing"], form["name"], form["context_name"]) == (
+            None,
+            "Noir (copy)",
+            "Noir",
+        )
+        assert (form["background"], form["guidance"]) == (NOIR_BACKGROUND, NOIR_GUIDANCE)
+        assert form["title"] == "### New genre, copied from Noir"
+        assert not (form["delete"] or form["copy"])
+        # saving it saves a new genre, leaving Noir as it was
+        _list, ids, _new_story, *values = handler(app, "save_genre")(
+            None, NOIR.id, None, None, "Noir (copy)", "Noir", NOIR_BACKGROUND, *NOIR_GUIDANCE
+        )
+        copied = self.form(values)["editing"]
+        assert copied not in (None, NOIR.id) and copied in ids
+        assert [g.name for g in repo.list_genres()] == ["Noir", "Noir (copy)", "Plain"]
+        assert repo.get_genre(NOIR.id) == NOIR
+        with pytest.raises(gr.Error, match="Choose a genre in the list to copy"):
+            handler(app, "copy_genre")(None)
 
     def test_saving_a_new_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
-        pick, new_story, *values = save_genre(
-            None, NOIR.id, None, "  Gothic ", "", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
+        genre_list, ids, new_story, *values = save_genre(
+            None,
+            NOIR.id,
+            None,
+            None,
+            "  Gothic ",
+            "",
+            " A crumbling abbey.\n",
+            "Dread.",
+            " ",
+            "",
+            "",
+            "",
         )
-        assert repo.get_genre(pick.value) == Genre(
+        saved = self.form(values)["editing"]  # saving again saves over it
+        assert repo.get_genre(saved) == Genre(
             "Gothic",
             context_name="Gothic",  # left empty: the name
             background="A crumbling abbey.",
             guidance={"brainstorm": "Dread."},
-            id=pick.value,
+            id=saved,
         )
-        assert [name for name, _ in pick.choices] == ["Gothic", "Noir", "Plain"]
+        assert [row[0] for row in genre_list["data"]] == ["Gothic", "Noir", "Plain"]
+        assert ids[0] == saved
         assert new_story.value == NOIR.id  # the New story form keeps its choice
-        assert self.form(values)["editing"] == pick.value  # saving again saves over it
+        assert self.form(values)["title"] == "### Editing Gothic"
 
     def test_saving_over_a_genre_can_rename_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         # the form still has its context name
-        pick, new_story, *_ = save_genre(
-            NOIR.id, NOIR.id, None, "Neo-noir", "Noir", "", *NOIR_GUIDANCE
+        _list, _ids, new_story, editing, *_ = save_genre(
+            NOIR.id, NOIR.id, None, None, "Neo-noir", "Noir", "", *NOIR_GUIDANCE
         )
         assert repo.get_genre(NOIR.id) == Genre(
             "Neo-noir", context_name="Noir", guidance=NOIR.guidance, id=NOIR.id
         )
         assert [g.name for g in repo.list_genres()] == ["Neo-noir", "Plain"]
         # the New story form's choice is the same genre, by id, now with its new name
-        assert (pick.value, new_story.value) == (NOIR.id, NOIR.id)
+        assert (editing, new_story.value) == (NOIR.id, NOIR.id)
         assert ("Neo-noir", NOIR.id) in new_story.choices
 
     def test_saving_needs_a_new_name(
@@ -402,15 +455,29 @@ class TestGenresTab:
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         with pytest.raises(gr.Error, match="Give the genre a name"):
-            save_genre(None, NOIR.id, None, "  ", "", "", *NO_GUIDANCE)
+            save_genre(None, NOIR.id, None, None, "  ", "", "", *NO_GUIDANCE)
         with pytest.raises(gr.Error, match="already a genre called 'Noir'"):
-            save_genre(None, NOIR.id, None, "noir", "", "", *NO_GUIDANCE)
+            save_genre(None, NOIR.id, None, None, "noir", "", "", *NO_GUIDANCE)
         with pytest.raises(gr.Error, match="already a genre called 'Plain'"):
-            save_genre(NOIR.id, NOIR.id, None, "Plain", "", "", *NO_GUIDANCE)
+            save_genre(NOIR.id, NOIR.id, None, None, "Plain", "", "", *NO_GUIDANCE)
         save_genre(
-            NOIR.id, NOIR.id, None, "NOIR", "", "", *NO_GUIDANCE
+            NOIR.id, NOIR.id, None, None, "NOIR", "", "", *NO_GUIDANCE
         )  # its own name, in another case
         assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
+
+    def test_copy_as_new_keeps_guidance_for_prompts_without_a_box(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        old = Genre("Old", context_name="Old", guidance={"epilogue": "Tie it up."})
+        repo.save_genre(old)
+        app = build_app(workspace, repo, jobs)
+        *_form, copied = handler(app, "copy_genre")(old.id)
+        assert copied == old.id
+        _list, _ids, _new_story, saved, *_ = handler(app, "save_genre")(
+            None, None, None, copied, "Old (copy)", "", "", *NO_GUIDANCE
+        )
+        genre = repo.get_genre(saved)
+        assert genre is not None and genre.guidance == {"epilogue": "Tie it up."}
 
     def test_guidance_for_prompts_without_a_box_is_kept(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -420,11 +487,11 @@ class TestGenresTab:
         )
         repo.save_genre(old)
         app = build_app(workspace, repo, jobs)
-        form = self.form(handler(app, "pick_genre")(old.id))
+        form = self.form(pick_genre(app, repo, old.id))
         assert form["guidance"] == ["", "Be bleak.", "", "", ""]
         assert "guidance for `epilogue`, which no prompt in the pipeline takes now" in form["note"]
 
-        handler(app, "save_genre")(old.id, None, None, "Old", "", "", *NO_GUIDANCE)
+        handler(app, "save_genre")(old.id, None, None, None, "Old", "", "", *NO_GUIDANCE)
         assert repo.get_genre(old.id) == Genre(
             "Old", context_name="Old", guidance={"epilogue": "Tie it up."}, id=old.id
         )
@@ -435,9 +502,9 @@ class TestGenresTab:
         delete, confirm = handler(app, "confirm_delete_genre")()
         assert (delete.visible, confirm.visible) == (False, True)
 
-        pick, new_story, *values = handler(app, "delete_genre")(NOIR.id, NOIR.id, None)
+        genre_list, ids, new_story, *values = handler(app, "delete_genre")(NOIR.id, NOIR.id, None)
         assert [g.name for g in repo.list_genres()] == ["Plain"]
-        assert ([name for name, _ in pick.choices], pick.value) == (["Plain"], None)
+        assert (genre_list["data"][0][0], ids) == ("Plain", [PLAIN.id])
         assert new_story.value is None
         assert self.form(values)["editing"] is None
         # its runs keep what they were written with
@@ -467,7 +534,7 @@ def test_the_model_gets_the_genres_context_name(
     gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", thriller.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
-        gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False, "None",
+        gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False, NO_SETTING,
         *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
@@ -607,7 +674,7 @@ def test_separate_planner_and_writer_models(
     assert (form["planner"], form["writer"]) == ("planner/model", "writer/model")
     assert form["step_models"] == ["(default)"] * 3
 
-    assert form["lore"] == "None"  # no lore
+    assert form["lore"] == NO_SETTING  # no setting
 
     infos = handler(app, "update_default_infos")("p/model", "w/model")
     assert [info["info"] for info in infos] == [
@@ -620,90 +687,176 @@ def test_separate_planner_and_writer_models(
 LORE_STEP_CONFIG = MINIMAL_CONFIG.replace(
     "  chapters:\n", "  lore_brief:\n    type: lore\n  chapters:\n"
 )
-LORE_LIST = "lore:\n  - name: World\n    path: ../lore\n    glossary: ./glossary.md\n"
 
 
-def start_with_lore(app: gr.Blocks, workspace: Workspace, lore: str) -> str:
+def start_with_lore(app: gr.Blocks, workspace: Workspace, setting_id: str) -> str:
     gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, lore, *["(default)"] * 3, None,
+        None, False, setting_id, *["(default)"] * 3, None,
         *["(default)"] * len(workspace.config.steps),  # each step's model
         *NOIR_GUIDANCE,
     )  # fmt: skip
     return run_id
 
 
-def test_generate_with_a_lore(repo: Repository, jobs: JobManager, tmp_path: Path):
+def save_setting(
+    app: gr.Blocks, name: str, folder: str = "", glossary: str = "", canon: str = ""
+) -> str:
+    """Save a new setting in the Lore tab; returns its id."""
+    _list, ids, _new_story, editing, *_ = handler(app, "save_setting")(
+        None, NO_SETTING, name, folder, glossary, canon
+    )
+    assert editing in ids
+    return editing
+
+
+def pick_setting(app: gr.Blocks, repo: Repository, setting_id: str) -> list[Any]:
+    """Choose a setting's row in the Lore tab's list."""
+    ids = [s.id for s in repo.list_settings()]
+    return handler(app, "select_setting")(ids, select(ids.index(setting_id), 0))
+
+
+def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Path):
     lore = tmp_path / "lore"
     lore.mkdir()
     (lore / "index.md").write_text("# The World\n\nIt is hidden.")
     prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
-    config = write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG + LORE_LIST, prompts=prompts)
-    workspace = load_workspace(config)
+    workspace = load_workspace(
+        write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG, prompts=prompts)
+    )
     app = build_app(workspace, repo, jobs)
+    # relative to config.yaml's folder
+    setting_id = save_setting(app, "World", "../lore", "./glossary.md", "The sea is sweet.")
 
-    # from the files' sizes; the glossary the config names isn't there
-    assert handler(app, "show_lore")("World") == (
-        "*1 files, ~1K tokens.* *No glossary at `./glossary.md`: the editor won't get "
-        "glossary entries.*"
+    # from the files' sizes; the glossary it names isn't there
+    assert handler(app, "show_lore")(setting_id) == (
+        "*1 files, its canon: ~1K tokens.* *No glossary at `./glossary.md`: the editor won't "
+        "get glossary entries.*"
     )
     (lore / "glossary.md").write_text("### Veil\n\nWhat hides the world.")
-    assert handler(app, "show_lore")("World") == "*2 files, ~1K tokens.*"
-    assert handler(app, "show_lore")("None") == ""
-    run_id = start_with_lore(app, workspace, "World")
+    assert handler(app, "show_lore")(setting_id) == "*2 files, its canon: ~1K tokens.*"
+    assert handler(app, "show_lore")(NO_SETTING) == ""
+    run_id = start_with_lore(app, workspace, setting_id)
     jobs.wait(run_id, timeout=10)
     run = repo.get_run(run_id)
     assert run is not None and run.lore is not None
     assert (run.lore.name, run.lore.path) == ("World", str(lore))  # without the `..`
-    assert [path for path, _ in run.lore.files] == ["glossary.md", "index.md"]
+    assert run.lore.setting_id == setting_id
+    assert [path for path, _ in run.lore.files] == ["glossary.md", "index.md", "canon.md"]
     assert [term.name for term in run.lore.glossary] == ["Veil"]
-    assert "It is hidden." in repo.get_steps(run_id)[0].step.prompt
+    prompt = repo.get_steps(run_id)[0].step.prompt
+    assert "It is hidden." in prompt and "The sea is sweet." in prompt
     assert "Lore brief" in [r.step.label for r in repo.get_steps(run_id)]
     # the run's lore isn't listed, but its view has it
-    assert "*Lore: World, 2 files from" in rendered(app, run_id)["summary"]
-    # reusing the run chooses its lore again, read again when the story starts
+    assert (
+        f"*Lore: World, 2 files from `{lore}` and its canon (" in rendered(app, run_id)["summary"]
+    )
+    # reusing the run chooses its setting again, read again when the story starts
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
-    assert form["lore"] == "World"
+    assert form["lore"] == setting_id
 
-    # once config.yaml no longer lists it, Reuse chooses none, and says so
-    config.write_text(LORE_STEP_CONFIG)
-    app = build_app(load_workspace(config), repo, jobs)
-    with pytest.warns(UserWarning, match="This story's lore, World, isn't in config.yaml now"):
+    # once the setting's deleted, Reuse chooses none, and says so
+    repo.delete_setting(setting_id)
+    with pytest.warns(UserWarning, match="This story's setting, World, isn't in the Lore tab"):
         form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
-    assert form["lore"] == "None"
-    with pytest.raises(gr.Error, match="`lore` list has no World"):
-        start_with_lore(app, load_workspace(config), "World")
+    assert form["lore"] == NO_SETTING
+    with pytest.raises(gr.Error, match="That setting no longer exists"):
+        start_with_lore(app, workspace, setting_id)
+    # one made again with its name is found by it
+    again = save_setting(app, "world", canon="Canon.")
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["lore"] == again
 
 
-def test_a_lore_folder_that_isnt_there(repo: Repository, jobs: JobManager, tmp_path: Path):
-    prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
-    config = write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG + LORE_LIST, prompts=prompts)
-    workspace = load_workspace(config)
-    app = build_app(workspace, repo, jobs)
-    missing = tmp_path / "lore"
-    assert handler(app, "show_lore")("World") == f"*Lore folder not found: {missing}*"
-    with pytest.raises(gr.Error, match="Lore folder not found"):
-        start_with_lore(app, workspace, "World")
-
-
-def test_the_lore_dropdown_is_only_shown_with_a_lore_listed(
+def test_reusing_an_older_story_finds_its_setting_by_name(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
-    assert workspace.config.lore == []
+    run_id = create_run(repo, workspace)
     app = build_app(workspace, repo, jobs)
-    (dropdown,) = [b for b in app.blocks.values() if getattr(b, "label", None) == "Lore"]
+    setting_id = save_setting(app, "World", canon="Canon.")
+    with sqlite3.connect(repo.path) as conn:  # as config.yaml's `lore` list wrote it
+        conn.execute(
+            "INSERT INTO run_lore (run_id, lore_json) VALUES (?, ?)",
+            (run_id, '{"path": "/w", "files": [], "glossary": [], "name": "World"}'),
+        )
+    form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
+    assert form["lore"] == setting_id
+
+
+def test_a_setting_folder_that_isnt_there(repo: Repository, jobs: JobManager, tmp_path: Path):
+    prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
+    workspace = load_workspace(
+        write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG, prompts=prompts)
+    )
+    app = build_app(workspace, repo, jobs)
+    setting_id = save_setting(app, "World", "../lore")
+    missing = tmp_path / "lore"
+    assert handler(app, "show_lore")(setting_id) == f"*Lore folder not found: {missing}*"
+    with pytest.raises(gr.Error, match="Lore folder not found"):
+        start_with_lore(app, workspace, setting_id)
+
+
+def test_the_setting_dropdown_is_only_shown_with_a_setting(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    app = build_app(workspace, repo, jobs)
+    (dropdown,) = [b for b in app.blocks.values() if getattr(b, "label", None) == "Setting"]
     assert isinstance(dropdown, gr.Dropdown)
-    assert (dropdown.visible, dropdown.value) == (False, "None")
+    assert (dropdown.visible, dropdown.value) == (False, NO_SETTING)
+    # saving one in the Lore tab shows it, with the setting, keeping the form's choice
+    _list, _ids, new_story, *_ = handler(app, "save_setting")(
+        None, NO_SETTING, "World", "", "", "C."
+    )
+    assert (new_story.visible, new_story.value) == (True, NO_SETTING)
+    assert [name for name, _ in new_story.choices] == ["None", "World"]
 
 
-def test_a_lore_needs_a_lore_step(repo: Repository, jobs: JobManager, tmp_path: Path):
-    (tmp_path / "lore").mkdir()
-    (tmp_path / "lore" / "index.md").write_text("# The World")
-    workspace = load_workspace(write_workspace(tmp_path / "ws", config=MINIMAL_CONFIG + LORE_LIST))
+def test_a_setting_needs_a_lore_step(repo: Repository, jobs: JobManager, tmp_path: Path):
+    workspace = load_workspace(write_workspace(tmp_path / "ws"))
+    app = build_app(workspace, repo, jobs)
+    setting_id = save_setting(app, "World", canon="# The World")
     with pytest.raises(gr.Error, match="no `type: lore` step"):
-        start_with_lore(build_app(workspace, repo, jobs), workspace, "World")
+        start_with_lore(app, workspace, setting_id)
+
+
+class TestLoreTab:
+    def test_names_are_unique_and_needed(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        app = build_app(workspace, repo, jobs)
+        save_setting(app, "World", canon="C.")
+        with pytest.raises(gr.Error, match="already a setting called 'World'"):
+            save_setting(app, "world", canon="C.")
+        with pytest.raises(gr.Error, match="Give the setting a name"):
+            save_setting(app, " ", canon="C.")
+
+    def test_editing_renames_and_deleting_clears(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        app = build_app(workspace, repo, jobs)
+        setting_id = save_setting(app, "World", canon="C.")
+        form = pick_setting(app, repo, setting_id)
+        assert form[:5] == [setting_id, "World", "", "", "C."]
+        assert (form[10], form[11].visible) == ("### Editing World", True)
+
+        # Copy as new: a new setting's form, as the copy
+        copy = handler(app, "copy_setting")(setting_id)
+        assert copy[:5] == [None, "World (copy)", "", "", "C."]
+        assert (copy[8].visible, copy[10]) == (False, "### New setting, copied from World")
+        assert handler(app, "new_setting")()[10] == "### New setting"
+
+        handler(app, "save_setting")(setting_id, setting_id, "Earth", "", "", "D.")
+        assert [(s.id, s.name, s.canon) for s in repo.list_settings()] == [
+            (setting_id, "Earth", "D.")
+        ]
+        setting_list, _ids, new_story, editing, *_ = handler(app, "delete_setting")(
+            setting_id, setting_id
+        )
+        assert setting_list["data"] == []
+        assert (editing, new_story.value, new_story.visible) == (None, NO_SETTING, False)
+        assert repo.list_settings() == []
 
 
 def unpack_form(values: list[Any]) -> dict[str, Any]:
@@ -720,7 +873,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
         "editor_model": editor_model,
         "previous_story": previous,
         "writer_sees_all": sees_all,
-        "lore": lore,
+        "lore": lore.value,  # its choices read afresh, e.g. added in another browser tab
         "selected": selected,
         "tabs": tabs,
         "planner": planner,
@@ -772,6 +925,7 @@ def test_reuse_carries_the_storys_genre_over_not_the_genres_tabs(
     gen = workspace.config.run_defaults
     new_story = [*values[2:]]  # the form's fields
     new_story[2] = form["genre"].value
+    new_story[16] = form["lore"]
     _tabs, run_id, _ = handler(app, "start_run")(*new_story)
     jobs.wait(run_id, timeout=10)
     run = repo.get_run(run_id)
@@ -931,6 +1085,7 @@ def test_generating_a_sequel_keeps_its_previous_story(
     write_chapters(repo, 4)
     values = handler(app, "select_in_table")(["run1"], select(0, 1))[2:]
     values[2] = values[2].value  # the genre: the story's
+    values[16] = values[16].value  # the setting
     values[5] = "What came next."  # the story prompt
     values[15] = True  # writer sees all
     _tabs, run_id, _ = handler(app, "start_run")(*values)
@@ -1224,6 +1379,7 @@ VIEW = [
     "accept_finish",
     "cancel",
     "send",
+    "contradictions",
     "settings_panel",
     "settings_steps",
     "settings_btn",

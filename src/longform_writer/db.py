@@ -27,6 +27,8 @@ from longform_writer.domain import (
     RunMode,
     RunRecord,
     RunStatus,
+    Setting,
+    SettingAddition,
     StepEdit,
     StepKind,
     StepRecord,
@@ -36,6 +38,7 @@ from longform_writer.domain import (
     Usage,
     VersionSource,
 )
+from longform_writer.export import title_of
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
@@ -46,7 +49,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 25
+SCHEMA_VERSION = 26
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -184,7 +187,18 @@ CREATE TABLE IF NOT EXISTS genre_guidance (
 );
 CREATE TABLE IF NOT EXISTS run_lore (
     run_id TEXT PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
-    lore_json TEXT NOT NULL
+    lore_json TEXT NOT NULL,
+    setting_id TEXT,
+    adds_to_setting INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS lore_settings (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    folder TEXT NOT NULL DEFAULT '',
+    glossary TEXT,
+    canon TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS model_requests (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -504,6 +518,22 @@ _MIGRATIONS = {
             PRIMARY KEY (genre_id, prompt_name)
         )""",
     ],
+    # settings (the Lore tab) in place of config.yaml's `lore` list. A run's lore records
+    # the setting it was read from (none for older runs), and whether its setting lore is
+    # read by the setting's new stories
+    26: [
+        "ALTER TABLE run_lore ADD COLUMN setting_id TEXT",
+        "ALTER TABLE run_lore ADD COLUMN adds_to_setting INTEGER NOT NULL DEFAULT 1",
+        """CREATE TABLE IF NOT EXISTS lore_settings (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            folder TEXT NOT NULL DEFAULT '',
+            glossary TEXT,
+            canon TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )""",
+    ],
 }
 
 _RUN_SELECT = """
@@ -670,8 +700,12 @@ class Repository:
             )
             if run.lore is not None:
                 conn.execute(
-                    "INSERT INTO run_lore (run_id, lore_json) VALUES (?, ?)",
-                    (run.id, json.dumps(asdict(run.lore), ensure_ascii=False)),
+                    "INSERT INTO run_lore (run_id, lore_json, setting_id) VALUES (?, ?, ?)",
+                    (
+                        run.id,
+                        json.dumps(asdict(run.lore), ensure_ascii=False),
+                        run.lore.setting_id,
+                    ),
                 )
             _insert_steps(conn, run.id, steps)
         record = self.get_run(run.id)
@@ -721,6 +755,16 @@ class Repository:
                     editor_json = NULL, accepting = 0
                 WHERE run_id = ? AND step_index > ?""",
                 (new_id, step_index),
+            )
+            # its setting lore, written again, is its own: it adds to the setting as the
+            # original's does (or doesn't)
+            conn.execute(
+                """UPDATE run_lore SET adds_to_setting = (
+                    SELECT adds_to_setting FROM run_lore WHERE run_id = ?)
+                WHERE run_id = ? AND EXISTS (
+                    SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore'
+                    AND step_index > ?)""",
+                (run_id, new_id, new_id, step_index),
             )
             _keep_baseline(conn, new_id, step_index)
             _review(conn, new_id, step_index, rewrite=False)
@@ -1487,6 +1531,115 @@ class Repository:
         with self._connect() as conn:
             conn.execute("DELETE FROM genres WHERE id = ?", (genre_id,))
 
+    def list_settings(self) -> list[Setting]:
+        """The settings (the Lore tab's), by name."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM lore_settings ORDER BY name").fetchall()
+        return [_setting_from_row(row) for row in rows]
+
+    def get_setting(self, setting_id: str) -> Setting | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM lore_settings WHERE id = ?", (setting_id,)).fetchone()
+        return _setting_from_row(row) if row else None
+
+    def save_setting(self, setting: Setting) -> None:
+        """
+        Add `setting`, or save it over the one with its id.
+
+        Raises ValueError if another setting has its name (in any case).
+        """
+        if not setting.name.strip():
+            raise ValueError("A setting needs a name")
+        now = _ts(_now())
+        with self._connect() as conn:
+            clash = conn.execute(
+                "SELECT name FROM lore_settings WHERE name = ? AND id != ?",
+                (setting.name, setting.id),
+            ).fetchone()
+            if clash:
+                raise ValueError(f"There's already a setting called {clash['name']!r}")
+            conn.execute(
+                """INSERT INTO lore_settings
+                    (id, name, folder, glossary, canon, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET
+                    name = excluded.name, folder = excluded.folder,
+                    glossary = excluded.glossary, canon = excluded.canon,
+                    updated_at = excluded.updated_at""",
+                (
+                    setting.id,
+                    setting.name,
+                    setting.folder,
+                    setting.glossary,
+                    setting.canon,
+                    now,
+                    now,
+                ),
+            )
+
+    def delete_setting(self, setting_id: str) -> None:
+        """Delete the setting. Its stories keep the lore they were written with."""
+        with self._connect() as conn:
+            conn.execute("DELETE FROM lore_settings WHERE id = ?", (setting_id,))
+
+    def setting_additions(self, setting_id: str) -> list[SettingAddition]:
+        """
+        What the setting's stories added to it, oldest story first.
+
+        A story's addition is its `setting_lore` step's output, once written: read afresh,
+        so a story's edits and rewrites of it count.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT runs.id, runs.created_at, runs.custom_title, runs.title,
+                    runs.story_prompt, runs.genre_name, run_lore.adds_to_setting, steps.output
+                FROM run_lore
+                JOIN runs ON runs.id = run_lore.run_id
+                JOIN steps ON steps.run_id = runs.id AND steps.kind = 'setting_lore'
+                WHERE run_lore.setting_id = ? AND steps.status IN ('done', 'review')
+                    AND steps.output IS NOT NULL
+                ORDER BY runs.created_at""",
+                (setting_id,),
+            ).fetchall()
+        additions: list[SettingAddition] = []
+        for row in rows:
+            created_at = _parse_ts(row["created_at"])
+            assert created_at is not None
+            additions.append(
+                SettingAddition(
+                    run_id=row["id"],
+                    title=title_of(
+                        row["custom_title"], row["title"], row["story_prompt"], row["genre_name"]
+                    ),
+                    text=row["output"],
+                    included=bool(row["adds_to_setting"]),
+                    created_at=created_at,
+                )
+            )
+        return additions
+
+    def runs_with_lore(self) -> set[str]:
+        """The ids of the runs with lore: set in a setting, or written from config.yaml's."""
+        with self._connect() as conn:
+            rows = conn.execute("SELECT run_id FROM run_lore").fetchall()
+        return {row[0] for row in rows}
+
+    def attach_to_setting(self, run_id: str, lore: Lore) -> None:
+        """Set a story written without lore in `lore`'s setting, adding to it."""
+        with self._connect() as conn:
+            conn.execute(
+                """INSERT INTO run_lore (run_id, lore_json, setting_id, adds_to_setting)
+                VALUES (?, ?, ?, 1)""",
+                (run_id, json.dumps(asdict(lore), ensure_ascii=False), lore.setting_id),
+            )
+
+    def set_adds_to_setting(self, run_id: str, included: bool) -> None:
+        """Whether the run's setting lore is read by its setting's new stories."""
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE run_lore SET adds_to_setting = ? WHERE run_id = ?", (included, run_id)
+            )
+
     def mark_stale_running_as_interrupted(self) -> int:
         """Mark runs left active by a previous process as interrupted; call once at startup."""
         now = _ts(_now())
@@ -1551,6 +1704,16 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
             updated_at = ?, copied_from = ?, published_at = NULL
         WHERE id = ?""",
         (now, now, run_id, new_id),
+    )
+    # the same story's lore again: it adds to its setting once the user says so (Lore tab);
+    # until its setting lore's written (in review counts), the copy will write its own, which
+    # adds as the original's
+    conn.execute(
+        """UPDATE run_lore SET adds_to_setting = 0 WHERE run_id = ? AND EXISTS (
+            SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore' AND (
+                output IS NOT NULL OR EXISTS (SELECT 1 FROM step_versions v
+                    WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index)))""",
+        (new_id, new_id),
     )
 
 
@@ -1675,6 +1838,16 @@ def _genre_from_row(row: sqlite3.Row) -> Genre:
     )
 
 
+def _setting_from_row(row: sqlite3.Row) -> Setting:
+    return Setting(
+        id=row["id"],
+        name=row["name"],
+        folder=row["folder"],
+        glossary=row["glossary"],
+        canon=row["canon"],
+    )
+
+
 def _run_from_row(row: sqlite3.Row) -> RunRecord:
     created_at = _parse_ts(row["created_at"])
     updated_at = _parse_ts(row["updated_at"])
@@ -1791,6 +1964,8 @@ def _lore_from_json(value: str | None) -> Lore | None:
             for term in data["glossary"]
         ),
         name=data.get("name", ""),
+        setting_id=data.get("setting_id"),
+        attached=bool(data.get("attached", False)),
     )
 
 

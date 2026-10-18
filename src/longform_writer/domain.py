@@ -14,7 +14,9 @@ type RunStatus = Literal[
     "pending", "running", "awaiting_review", "completed", "failed", "cancelled", "interrupted"
 ]
 type RunMode = Literal["one-shot", "interactive"]
-type StepKind = Literal["prompt", "chapter", "title"]
+# story_lore: the world as the chapters established it, for a series (a `type: story_lore`
+# step); setting_lore: what the story adds to its setting's canon (`type: setting_lore`)
+type StepKind = Literal["prompt", "chapter", "title", "story_lore", "setting_lore"]
 # review: generated, waiting for the user to give feedback or accept it (interactive runs)
 type StepStatus = Literal["pending", "review", "done"]
 # revision: edits applied from the Revise chat; restore: the text from before a revision
@@ -324,13 +326,51 @@ class Lore:
 
     The steps before the chapters read it in full (among them the `type: lore` step, which
     writes the story's lore brief from it); the chapters and later steps see a note instead.
-    The glossary's entries go to the chapter editor for the terms each chapter uses.
+    The glossary's entries go to the chapter editor for the terms each chapter uses. A
+    story added to a setting once written reads its lore only in the lore steps run then.
     """
 
     path: str  # the folder it was read from
     files: tuple[tuple[str, str], ...]  # (path within the folder, text), in path order
     glossary: tuple[GlossaryTerm, ...] = ()
-    name: str = ""  # as config.yaml's `lore` list names it
+    name: str = ""  # its setting's (older runs: as config.yaml's `lore` list named it)
+    setting_id: str | None = None  # the setting it was read from (None: older runs)
+    # added to the setting after the story was written: only the lore steps then read it
+    attached: bool = False
+
+
+def new_setting_id() -> str:
+    return uuid.uuid4().hex
+
+
+@dataclass(frozen=True)
+class Setting:
+    """
+    A world stories are set in (the Lore tab): its canon, and what its stories add to it.
+
+    A story in it reads, when it starts, the canon (the folder's markdown and `canon`) and
+    the setting lore of the setting's other stories (`SettingAddition`), as its `Lore`.
+    """
+
+    name: str
+    folder: str = ""
+    """A folder of markdown (relative: to config.yaml's folder); empty: none."""
+    glossary: str | None = None
+    """The glossary's path within the folder (see `lore.parse_glossary`)."""
+    canon: str = ""
+    """Canon written in the Lore tab, read with the folder's (or on its own)."""
+    id: str = field(default_factory=new_setting_id)
+
+
+@dataclass(frozen=True)
+class SettingAddition:
+    """What a story in a setting added to it: its `type: setting_lore` step's output."""
+
+    run_id: str
+    title: str
+    text: str
+    included: bool  # read by the setting's new stories (a copy's starts excluded)
+    created_at: datetime
 
 
 def new_genre_id() -> str:

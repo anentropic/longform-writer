@@ -197,6 +197,14 @@ def _strip_decoration(value: str) -> str:
     return value.strip().strip("*_").strip().strip("\"'“”‘’").strip()
 
 
+# a pipeline step's type -> its steps' kind, for the types other than `prompt`'s
+_STEP_KINDS: Mapping[str, StepKind] = {
+    "title": "title",
+    "story_lore": "story_lore",
+    "setting_lore": "setting_lore",
+}
+
+
 def plan_steps(
     workspace: Workspace,
     *,
@@ -218,7 +226,8 @@ def plan_steps(
     default: `writer_model` for chapters and Finalise, `planner_model` for every other step.
     `genre_name` is the name the prompts get (a genre's context name, not the app's), and
     genre guidance maps prompt names to text for their {genre_guidance} slot.
-    A `type: lore` step (the lore brief) is only for a run with lore.
+    A `type: lore` step (the lore brief) is only for a run with lore, and a `type:
+    setting_lore` step only for one whose lore is a setting's.
     """
     config = workspace.config
     guidance = genre_guidance or {}
@@ -257,8 +266,10 @@ def plan_steps(
                         _first(step_config.max_tokens, settings.max_tokens),
                         settings.words_per_chapter if kind == "chapter" else None,
                     ),
+                    # a lore step's reply is as long as what the story established
                     min_response_chars=_first(
-                        step_config.min_response_chars, settings.min_response_chars
+                        step_config.min_response_chars,
+                        1 if kind in LORE_KINDS else settings.min_response_chars,
                     ),
                     extras=dict(config.models.get(model_id, {})),
                     reasoning=_first(
@@ -272,9 +283,11 @@ def plan_steps(
     for pipeline_step in config.steps:
         if pipeline_step.config.type == "lore" and lore is None:
             continue
+        if pipeline_step.config.type == "setting_lore" and (lore is None or not lore.setting_id):
+            continue
         if not pipeline_step.is_chapters:
             (prompt_name,) = pipeline_step.prompt_names
-            kind: StepKind = "title" if pipeline_step.config.type == "title" else "prompt"
+            kind = _STEP_KINDS.get(pipeline_step.config.type, "prompt")
             add(pipeline_step, prompt_name, kind=kind, label=pipeline_step.label)
             continue
         first, middle, last = pipeline_step.prompt_names
@@ -293,6 +306,15 @@ def plan_steps(
                 chapter_number=number,
             )
     return planned
+
+
+def story_lore(steps: Sequence[StepRecord]) -> str | None:
+    """A story's story lore (its `type: story_lore` step's output), once written."""
+    return next((r.output for r in steps if r.step.kind == "story_lore" and r.output), None)
+
+
+# the steps that gather lore from the written chapters
+LORE_KINDS: tuple[StepKind, ...] = ("story_lore", "setting_lore")
 
 
 def _max_tokens(max_tokens: int | None, words_per_chapter: int | None) -> int | None:
@@ -579,6 +601,20 @@ def plan_completion(
     return start, [replace(step, index=start + i) for i, step in enumerate(added)]
 
 
+def with_attached_lore(added: Sequence[PlannedStep], lore: Lore) -> list[PlannedStep]:
+    """
+    `added`, for a story added to a setting once written: the lore in full in a lore step.
+
+    Its planning steps never saw the lore, so the first lore step's prompt opens with it,
+    and a later one sees it in that step's replay.
+    """
+    steps = list(added)
+    first = next((i for i, step in enumerate(steps) if step.kind in LORE_KINDS), None)
+    if first is not None:
+        steps[first] = replace(steps[first], prompt=f"{lore_block(lore)}\n\n{steps[first].prompt}")
+    return steps
+
+
 def _first[T](override: T | None, default: T) -> T:
     return default if override is None else override
 
@@ -637,7 +673,13 @@ def sees_full_previous_story(
 
 
 def sees_full_lore(steps: Sequence[StepRecord], upto: int) -> bool:
-    """Whether step `upto` sees the setting's lore in full (else a note): before the chapters."""
+    """
+    Whether step `upto` sees the setting's lore in full (else a note): before the chapters.
+
+    The lore steps after them see it too, to judge what the story added to it.
+    """
+    if any(r.step.index == upto and r.step.kind in LORE_KINDS for r in steps):
+        return True
     chapters = [r.step.index for r in steps if r.step.kind == "chapter"]
     return not chapters or upto < min(chapters)
 
