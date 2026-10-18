@@ -1,15 +1,18 @@
 """A setting's lore: a folder of markdown files, with an optional glossary among them."""
 
+import os
 import re
+from dataclasses import replace
 from functools import lru_cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from longform_writer.domain import GlossaryTerm, Lore
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
+
+    from longform_writer.domain import Setting, SettingAddition
 
 
 class LoreError(ValueError):
@@ -46,6 +49,80 @@ def load_lore(folder: Path, glossary: str | None = None, name: str = "") -> Lore
     key = glossary_key(glossary)
     terms = parse_glossary(texts[key]) if key in texts else ()
     return Lore(path=str(folder), files=files, glossary=terms, name=name)
+
+
+# the files a setting's lore has besides its folder's: its canon written in the Lore tab,
+# and what each of its stories added
+CANON_FILE = "canon.md"
+ADDED_FOLDER = "added-by-stories"
+
+
+def setting_folder(setting: Setting, base: Path) -> Path | None:
+    """The setting's folder, `~` expanded: a relative one is from `base` (config.yaml's)."""
+    if not setting.folder.strip():
+        return None
+    return Path(os.path.normpath(base / Path(setting.folder.strip()).expanduser()))
+
+
+def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAddition] = ()) -> Lore:
+    """
+    A setting's lore as a story in it reads it: its folder's, its canon, and its additions.
+
+    Only the additions `included` are read, each as a file of its own after the canon.
+    """
+    folder = setting_folder(setting, base)
+    lore = (
+        load_lore(folder, setting.glossary, setting.name)
+        if folder is not None
+        else Lore(path="", files=(), name=setting.name)
+    )
+    files = list(lore.files)
+    if setting.canon.strip():
+        files.append((CANON_FILE, setting.canon.strip()))
+    files.extend(
+        (f"{ADDED_FOLDER}/{n:02d} {_file_name(a.title)}.md", f"# {a.title}\n\n{a.text.strip()}")
+        for n, a in enumerate((a for a in additions if a.included), 1)
+    )
+    if not files:
+        raise LoreError(f"The setting {setting.name} has no lore: give it a folder or canon")
+    return replace(lore, files=tuple(files), setting_id=setting.id)
+
+
+def _file_name(title: str) -> str:
+    """A story's title as a file name: no path separators or other awkward characters."""
+    return re.sub(r"[^\w ,.'()-]+", "-", title).strip(" .-") or "story"
+
+
+# a section heading in the story lore and setting lore (keep prompts/story_lore.md and
+# prompts/setting_lore.md in sync): a markdown heading, or a line in bold
+_SECTION = re.compile(r"^\s*(?:#{1,6}\s+(.+?)\s*#*|\*\*(.+?)\*\*:?)\s*$")
+CONTRADICTIONS_HEADING = "Contradictions"
+_NOTHING = re.compile(r"^\W*(?:none|nothing|no contradictions)\b", re.IGNORECASE)
+
+
+def contradictions(text: str) -> str | None:
+    """
+    The Contradictions section of a story lore or setting lore, if it lists any.
+
+    It runs from its heading to the next heading (or line in bold) of its own.
+    """
+    lines = text.splitlines()
+    start = None
+    for i, line in enumerate(lines):
+        if (match := _SECTION.match(line)) is None:
+            continue
+        heading = (match.group(1) or match.group(2) or "").strip("*_: ")
+        if start is not None:
+            lines = lines[start:i]
+            break
+        if heading.casefold().startswith(CONTRADICTIONS_HEADING.casefold()):
+            start = i + 1
+    else:
+        if start is None:
+            return None
+        lines = lines[start:]
+    section = "\n".join(lines).strip()
+    return section if section and not _NOTHING.match(section) else None
 
 
 def glossary_key(glossary: str | None) -> str | None:

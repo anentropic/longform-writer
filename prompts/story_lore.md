@@ -6,11 +6,11 @@ Go through the chapters as written and gather everything they made true about th
 
 For each thing, give it as the chapters have it, with enough concrete detail to write a scene from, and the chapters that established it. Where it comes from the setting's lore or the lore brief, give it only if the story added to it, pinned it down, or departed from it, and say which.
 
-Then cover:
+Then end with these three topics, under these bold headings:
 
-- Names and terms: the names and words the story coined, with what each means, and any conventions it followed in coining them.
-- Contradictions: anything in the chapters that conflicts with the setting's lore, the lore brief, the background, or the story lore of earlier stories, quoting both sides, so the author can decide which stands.
-- Left open: questions about the world the story raised or deliberately left unanswered, which a follow-up mustn't settle by accident.
+- **Names and terms**: the names and words the story coined, with what each means, and any conventions it followed in coining them.
+- **Left open**: questions about the world the story raised or deliberately left unanswered, which a follow-up mustn't settle by accident.
+- **Contradictions**: anything in the chapters that conflicts with the setting's lore, the lore brief, the background, or the story lore of earlier stories, one bullet each, naming the chapter and quoting both sides, so the author can decide which stands. Write "None." if there are none.
 
 If the background context has the story lore of the stories before this one (a "Story lore" section), this record replaces it, so it must cover the whole series: carry every entry forward, update the ones this story changed (saying how, and keeping what was true before where that still matters), and add this story's own. Mark each entry with the title of the story that established it.
 

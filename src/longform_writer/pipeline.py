@@ -198,7 +198,11 @@ def _strip_decoration(value: str) -> str:
 
 
 # a pipeline step's type -> its steps' kind, for the types other than `prompt`'s
-_STEP_KINDS: Mapping[str, StepKind] = {"title": "title", "story_lore": "story_lore"}
+_STEP_KINDS: Mapping[str, StepKind] = {
+    "title": "title",
+    "story_lore": "story_lore",
+    "setting_lore": "setting_lore",
+}
 
 
 def plan_steps(
@@ -222,7 +226,8 @@ def plan_steps(
     default: `writer_model` for chapters and Finalise, `planner_model` for every other step.
     `genre_name` is the name the prompts get (a genre's context name, not the app's), and
     genre guidance maps prompt names to text for their {genre_guidance} slot.
-    A `type: lore` step (the lore brief) is only for a run with lore.
+    A `type: lore` step (the lore brief) is only for a run with lore, and a `type:
+    setting_lore` step only for one whose lore is a setting's.
     """
     config = workspace.config
     guidance = genre_guidance or {}
@@ -276,6 +281,8 @@ def plan_steps(
     for pipeline_step in config.steps:
         if pipeline_step.config.type == "lore" and lore is None:
             continue
+        if pipeline_step.config.type == "setting_lore" and (lore is None or not lore.setting_id):
+            continue
         if not pipeline_step.is_chapters:
             (prompt_name,) = pipeline_step.prompt_names
             kind = _STEP_KINDS.get(pipeline_step.config.type, "prompt")
@@ -302,6 +309,10 @@ def plan_steps(
 def story_lore(steps: Sequence[StepRecord]) -> str | None:
     """A story's story lore (its `type: story_lore` step's output), once written."""
     return next((r.output for r in steps if r.step.kind == "story_lore" and r.output), None)
+
+
+# the steps that gather lore from the written chapters
+LORE_KINDS: tuple[StepKind, ...] = ("story_lore", "setting_lore")
 
 
 def _max_tokens(max_tokens: int | None, words_per_chapter: int | None) -> int | None:

@@ -106,8 +106,9 @@ def lore_line(lore: Lore, *, editor: bool) -> str:
         else ""
     )
     name = f"{lore.name}, " if lore.name else ""
+    source = f" from `{lore.path}`" if lore.path else ""
     return (
-        f"*Lore: {name}{len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
+        f"*Lore: {name}{len(lore.files)} files{source} ({tokens_label(lore_size(lore))}"
         f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
         f"Lore brief written from it instead.{glossary}*"
     )
