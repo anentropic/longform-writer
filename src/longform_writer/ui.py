@@ -61,11 +61,13 @@ from longform_writer.pipeline import (
     requested_settings,
     revise_prompt,
     reword_prompt,
+    story_lore,
 )
 from longform_writer.prompts import (
     EDITOR_PROMPT,
     GUIDANCE_SLOT,
     REVISE_STORY_PROMPT,
+    STORY_LORE_HEADING,
     has_guidance_slot,
 )
 from longform_writer.reader import location_of, page_html
@@ -78,12 +80,12 @@ from longform_writer.revise import (
     default_targets,
     edit_fit,
     editor_pass,
-    finalise_is_stale,
     parts_label,
     reopen_round,
     restore_before_round,
     revise_max_tokens,
     revise_story,
+    stale_after_chapters,
     start_redo,
     target_choices,
     text_as_of,
@@ -1323,7 +1325,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     value=STORY_GENRE,
                 ),
                 carried,
-                _sequel_background(run) if sequel else run.background,
+                _sequel_background(run, steps) if sequel else run.background,
                 "" if sequel else run.story_prompt,
                 s.n_chapters,
                 s.words_per_chapter,
@@ -2815,10 +2817,18 @@ def _work_header(
             "or tick **Ask again** (with a comment, if you like) to have one proposed again, "
             f"then **Apply ticked**{then}."
         )
-    if idle and review is None and run.status == "completed" and finalise_is_stale(steps):
+    stale = stale_after_chapters(steps) if idle and review is None else []
+    if run.status == "completed" and any(r.step.kind == "title" for r in stale):
         lines.append(
             "Chapters have changed since Finalise: choose Finalise and **Regenerate** to "
             "write the title, teaser, synopsis and author's notes again, for your review."
+        )
+    if run.status == "completed" and (
+        lore_steps := [r for r in stale if r.step.kind == "story_lore"]
+    ):
+        lines.append(
+            f"Chapters have changed since {lore_steps[0].step.label}: choose it and **Regenerate** "
+            "to gather what the story establishes about its world again, for your review."
         )
     return "\n\n".join(lines)
 
@@ -3645,16 +3655,28 @@ def _sequel_note(previous: PreviousStory) -> str:
     )
 
 
-def _sequel_background(run: RunRecord) -> str:
-    """Background context for a sequel: the run's author's notes and synopsis."""
+def _sequel_background(run: RunRecord, steps: Sequence[StepRecord]) -> str:
+    """
+    Background context for a sequel: the run's author's notes, synopsis and story lore.
+
+    The story lore (its `type: story_lore` step's) is the whole series' so far, which the
+    sequel's own story lore step carries forward (keep `prompts/story_lore.md` in sync).
+    """
+    lore = story_lore(steps)
     parts = [
         f'This story is a sequel to "{story_title(run)}". '
-        "The previous story's author's notes and synopsis follow."
+        + (
+            "The previous story's author's notes, synopsis and story lore follow."
+            if lore
+            else "The previous story's author's notes and synopsis follow."
+        )
     ]
     if run.author_notes:
         parts.append(f"## Author's notes\n\n{run.author_notes}")
     if run.synopsis:
         parts.append(f"## Synopsis\n\n{run.synopsis}")
+    if lore:
+        parts.append(f"## {STORY_LORE_HEADING}\n\n{lore}")
     return "\n\n".join(parts)
 
 

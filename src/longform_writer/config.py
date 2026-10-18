@@ -115,10 +115,11 @@ class ChapterPrompts(_Strict):
 class StepConfig(_Strict):
     """One entry of the `pipeline` map; an empty YAML value means all defaults."""
 
-    type: Literal["prompt", "chapters", "title", "lore"] = "prompt"
+    type: Literal["prompt", "chapters", "title", "lore", "story_lore"] = "prompt"
     """
     `title`: the reply gives title, teaser, synopsis and author's notes, stored on the run.
     `lore`: the lore brief, only for a run with lore (the last step to read it in full).
+    `story_lore`: the world as the chapters established it, carried to a sequel's background.
     """
     prompt: str | None = None
     label: str | None = None
@@ -355,6 +356,13 @@ class AppConfig(_Strict):
             raise ValueError(f"pipeline can have at most one `type: lore` step, found {lore_steps}")
         if lore_steps and lore_steps[0] not in before_chapters:
             raise ValueError("the `type: lore` step must come before the chapters step")
+        story_lore = [name for name, step in self.pipeline.items() if step.type == "story_lore"]
+        if len(story_lore) > 1:
+            raise ValueError(
+                f"pipeline can have at most one `type: story_lore` step, found {story_lore}"
+            )
+        if story_lore and names.index(story_lore[0]) < names.index(chapter_steps[0]):
+            raise ValueError("the `type: story_lore` step must come after the chapters step")
         for key, steps in (
             ("editor", self.editor.context_steps),
             ("sequel", self.sequel.context_steps),

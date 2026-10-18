@@ -33,6 +33,7 @@ def test_shipped_workspace_loads():
         "lore_brief",
         "chapters",
         "title",
+        "story_lore",
     ]
     assert workspace.config.planner_model in workspace.config.models
     assert workspace.config.writer_model in workspace.config.models

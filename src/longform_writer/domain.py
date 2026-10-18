@@ -14,7 +14,8 @@ type RunStatus = Literal[
     "pending", "running", "awaiting_review", "completed", "failed", "cancelled", "interrupted"
 ]
 type RunMode = Literal["one-shot", "interactive"]
-type StepKind = Literal["prompt", "chapter", "title"]
+# story_lore: the world as the chapters established it (a `type: story_lore` step)
+type StepKind = Literal["prompt", "chapter", "title", "story_lore"]
 # review: generated, waiting for the user to give feedback or accept it (interactive runs)
 type StepStatus = Literal["pending", "review", "done"]
 # revision: edits applied from the Revise chat; restore: the text from before a revision

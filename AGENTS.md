@@ -137,6 +137,11 @@ Private Python application (not a published library). Docs live in README.md onl
   `type: lore` step (the lore brief) is planned only for a run with lore. `editor_message` puts
   the glossary entries for the terms a chapter uses (`lore.terms_in`, matching as aporopia's
   glossary hook does) before the chapter; keep `prompts/editor.md`'s mention of them in sync
+- The `type: story_lore` step (after the chapters; kind `story_lore`, `pipeline.story_lore`)
+  records what the chapters established about the world. `ui._sequel_background` puts it in a
+  sequel's background under `prompts.STORY_LORE_HEADING`, and `prompts/story_lore.md` has the
+  sequel's own carry it forward (keep the two in sync), so it's cumulative across a series.
+  `revise.stale_after_chapters` flags it, like Finalise, when chapters change after it
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits, and
   its mention of the author's note (`NOTE_HEADING`, an editor round's `request`), in sync with it

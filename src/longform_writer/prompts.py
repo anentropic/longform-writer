@@ -144,6 +144,9 @@ def lore_note(lore: Lore) -> str:
     )
 
 
+# heads a story's story lore in its sequel's background (keep prompts/story_lore.md in sync)
+STORY_LORE_HEADING = "Story lore"
+
 # heads the glossary entries the chapter editor gets (keep prompts/editor.md in sync)
 GLOSSARY_HEADING = "The setting's glossary"
 
