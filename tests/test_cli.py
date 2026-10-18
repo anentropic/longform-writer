@@ -16,7 +16,7 @@ if TYPE_CHECKING:
 
 def test_parse_args_defaults():
     args = parse_args([])
-    assert (str(args.config), args.host, args.port) == ("config.yaml", None, None)
+    assert (str(args.config), args.host, args.port, args.db) == ("config.yaml", None, None, None)
 
 
 def test_missing_api_key_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -50,6 +50,20 @@ def test_launches_app_with_api_key_from_dotenv(tmp_path: Path, monkeypatch: pyte
     assert "#story-view" in launched["css"]
     assert launched["theme"] is None  # no ui.theme in the test config
     assert (tmp_path / "data" / "longform.db").exists()
+
+
+def test_db_option_overrides_database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
+    config = write_workspace(tmp_path)
+
+    def fake_launch(self: gr.Blocks, **kwargs: Any) -> None:
+        pass
+
+    monkeypatch.setattr(gr.Blocks, "launch", fake_launch)
+    db = tmp_path / "elsewhere" / "other.db"
+    main(["--config", str(config), "--db", str(db)])
+    assert db.exists()
+    assert not (tmp_path / "data" / "longform.db").exists()
 
 
 def test_launches_with_configured_theme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
