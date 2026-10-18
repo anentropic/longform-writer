@@ -175,6 +175,22 @@ async def test_it_goes_stale_when_a_chapter_changes(repo: Repository, lore_works
 
 
 @pytest.mark.anyio
+async def test_a_sequel_warns_of_a_stale_one(
+    repo: Repository, lore_workspace: Workspace, jobs: JobManager
+):
+    run_id = new_run(repo, lore_workspace)
+    await generate_run(run_id, repo, lore_llm())
+    number = repo.start_round(run_id, "chat", "rev/model", request="Fix it.")
+    repo.add_round_edits(run_id, number, [(3, StepEdit("Write", "Wrote", "Tense."))])
+    repo.finish_round(run_id, number, status="ready")
+    apply_decisions(repo, run_id, number, {1})
+    app = build_app(lore_workspace, repo, jobs)
+    with pytest.warns(UserWarning, match="Chapters have changed since this story's Story lore"):
+        form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 1)))
+    assert form["background"].endswith("The harbour bell rings for the drowned.")
+
+
+@pytest.mark.anyio
 async def test_continue_adds_it_to_an_older_story(
     repo: Repository, lore_workspace: Workspace, title_workspace: Workspace
 ):

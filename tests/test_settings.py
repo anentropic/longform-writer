@@ -122,6 +122,16 @@ class TestLoadSetting:
         lore = load_setting(Setting("World", canon="Sweet sea."), tmp_path)
         assert (lore.path, lore.files) == ("", (("canon.md", "Sweet sea."),))
 
+    def test_an_addition_with_only_contradictions_isnt_read(self, tmp_path: Path):
+        from datetime import UTC, datetime
+
+        from longform_writer.domain import SettingAddition
+
+        when = datetime(2026, 10, 18, tzinfo=UTC)
+        only = SettingAddition("r1", "Bell", "**Contradictions**\n\n- Ch 2.", True, when)
+        lore = load_setting(Setting("World", canon="C."), tmp_path, [only])
+        assert lore.files == (("canon.md", "C."),)
+
     def test_a_folder_canon_clashes_with_the_lore_tabs(self, tmp_path: Path):
         (tmp_path / "world").mkdir()
         (tmp_path / "world" / "canon.md").write_text("# Canon")
@@ -130,6 +140,11 @@ class TestLoadSetting:
         )
         with pytest.raises(LoreError, match="has its own canon.md"):
             load_setting(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
+        # the Lore tab's note says so too, before a story starts
+        from longform_writer.ui import _setting_info  # pyright: ignore[reportPrivateUsage]
+
+        note = _setting_info(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
+        assert "has its own canon.md" in note
 
     def test_without_contradictions(self):
         assert without_contradictions(f"{ADDED}\n") == (
@@ -199,6 +214,9 @@ class TestContradictions:
             "**Contradictions**\n\nNone found.",
             "**Contradictions**\n\nNone. The chapters keep to the lore.",
             "**Contradictions**\n\nThere are no contradictions with the lore.",
+            "**Contradictions**\n\nNone found in the chapters.",
+            "**Contradictions**\n\nNone \u2014 the chapters keep to the lore.",
+            "**Contradictions**\n\n**None**",
         ],
     )
     def test_none_found(self, text: str):
@@ -266,6 +284,18 @@ async def test_a_story_adds_to_its_setting_for_the_next(
         flags = dict(conn.execute("SELECT run_id, adds_to_setting FROM run_lore").fetchall())
     assert (flags["fork"], flags["unticked fork"], flags["late fork"]) == (1, 0, 0)
     assert (flags["copy of fork"], flags["copy of late fork"]) == (1, 0)
+    # one whose Setting lore is in its first review has only a draft, which it'd accept too
+    with sqlite3.connect(repo.path) as conn:
+        conn.execute(
+            "UPDATE steps SET output = NULL, status = 'review' WHERE run_id = 'first' "
+            "AND kind = 'setting_lore'"
+        )
+    repo.copy_run(first, "copy in review")
+    with sqlite3.connect(repo.path) as conn:
+        (flag,) = conn.execute(
+            "SELECT adds_to_setting FROM run_lore WHERE run_id = 'copy in review'"
+        ).fetchone()
+    assert flag == 0
     # a Setting lore back in review still adds what it said
     assert [
         a.run_id for a in repo.setting_additions(setting.id) if a.run_id.startswith("late")
