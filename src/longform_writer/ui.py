@@ -54,6 +54,7 @@ from longform_writer.lore import (
     lore_paths,
     setting_folder,
     tokens_label,
+    without_contradictions,
 )
 from longform_writer.pipeline import (
     LORE_KINDS,
@@ -2672,6 +2673,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             name = (name or "").strip()
             if not name:
                 raise gr.Error("Give the setting a name")
+            if name.casefold() == NO_SETTING.casefold():
+                raise gr.Error("A setting can't be called None: the New story form's no setting")
+            if (glossary or "").strip() and not (folder or "").strip():
+                raise gr.Error("The glossary is a file in the setting's folder: give it a folder")
             if editing and repo.get_setting(editing) is None:
                 raise gr.Error("The setting you were editing no longer exists")
             saved = Setting(
@@ -2705,21 +2710,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def include_additions(
             editing: str | None, shown: list[str] | None, included: list[str] | None
-        ) -> str:
+        ) -> tuple[str, Any]:
             """
-            Tick or untick what the setting's stories added; returns the setting's note.
+            Tick or untick what the setting's stories added: the setting's note, and the list.
 
             Only the additions `shown` change: one added since the form was shown is kept.
             """
             setting = repo.get_setting(editing) if editing else None
             if setting is None:
-                return ""
+                return "", gr.update()
             chosen, listed = set(included or []), set(shown or [])
             additions = repo.setting_additions(setting.id)
             for addition in additions:
                 if addition.run_id in listed and addition.included != (addition.run_id in chosen):
                     repo.set_adds_to_setting(addition.run_id, addition.run_id in chosen)
-            return _setting_info(setting, workspace.config_dir, repo.setting_additions(setting.id))
+            additions = repo.setting_additions(setting.id)
+            return (
+                _setting_info(setting, workspace.config_dir, additions),
+                _additions_markdown([a for a in additions if a.run_id in listed]),
+            )
 
         # --- Library ---
 
@@ -2989,7 +2998,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         setting_added.input(
             include_additions,
             inputs=[editing_setting, shown_additions, setting_added],
-            outputs=setting_note,
+            outputs=[setting_note, setting_added_text],
         )
         app.load(
             load_settings,
@@ -3995,11 +4004,17 @@ CONTRADICTIONS_REQUEST = (
 
 
 def _lore_contradictions(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
-    """The contradictions the story's lore steps found, as (step label, section)."""
+    """
+    The contradictions the story's lore steps found, as (step label, section).
+
+    Not a step's the chapters changed since: they may be fixed, until it's written again.
+    """
+    stale = {r.step.index for r in stale_after_chapters(steps)}
     return [
         (r.step.label, found)
         for r in steps
         if r.step.kind in LORE_KINDS
+        and r.step.index not in stale
         and r.status == "done"
         and r.output
         and (found := contradictions(r.output))
@@ -4121,7 +4136,7 @@ def _sequel_background(run: RunRecord, steps: Sequence[StepRecord]) -> str:
     The story lore (its `type: story_lore` step's) is the whole series' so far, which the
     sequel's own story lore step carries forward (keep `prompts/story_lore.md` in sync).
     """
-    lore = story_lore(steps)
+    lore = without_contradictions(found) if (found := story_lore(steps)) else None
     parts = [
         f'This story is a sequel to "{story_title(run)}". '
         + (
