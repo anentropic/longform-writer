@@ -139,6 +139,14 @@ class TestLoadSetting:
         assert without_contradictions(text) == "## Places\n\n- A.\n\n## After\n\n- C."
         assert without_contradictions(" **Places**\n\n- A. ") == "**Places**\n\n- A."
 
+    def test_a_folder_without_markdown_will_do_with_canon(self, tmp_path: Path):
+        (tmp_path / "world").mkdir()
+        (tmp_path / "world" / "notes.txt").write_text("Not lore.")
+        with pytest.raises(LoreError, match="No markdown files"):
+            load_setting(Setting("World", folder="world"), tmp_path)
+        lore = load_setting(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
+        assert (lore.path, lore.files) == (str(tmp_path / "world"), (("canon.md", "Sweet sea."),))
+
     def test_needs_some_lore(self, tmp_path: Path):
         with pytest.raises(LoreError, match="has no lore"):
             load_setting(Setting("World"), tmp_path)
@@ -381,3 +389,22 @@ class TestFixContradictions:
         assert not rendered(app, "first")["contradictions"].visible
         with pytest.raises(gr.Error, match="found no contradictions"):
             handler(app, "use_contradictions")("first")
+
+
+def test_additions_with_the_same_title_are_told_apart():
+    from datetime import UTC, datetime
+
+    from longform_writer.domain import SettingAddition
+    from longform_writer.ui import _addition_labels  # pyright: ignore[reportPrivateUsage]
+
+    when = datetime(2026, 10, 18, tzinfo=UTC)
+    additions = [
+        SettingAddition("aaaaaaaa1", "Bell", "A.", True, when),
+        SettingAddition("bbbbbbbb2", "Bell", "B.", True, when),
+        SettingAddition("cccccccc3", "Tower", "C.", True, when),
+    ]
+    assert _addition_labels(additions) == [
+        "Bell (2026-10-18, `aaaaaaaa`)",
+        "Bell (2026-10-18, `bbbbbbbb`)",
+        "Tower",
+    ]

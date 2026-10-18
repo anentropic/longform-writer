@@ -19,6 +19,10 @@ class LoreError(ValueError):
     pass
 
 
+class EmptyLoreFolder(LoreError):
+    """A lore folder with no markdown files: a setting's canon can still be its lore."""
+
+
 # a glossary entry is a `### Term` heading, optionally followed by `*Also: alias; alias.*`
 _TERM_HEADING = re.compile(r"^###\s+(.+?)(?:\s+#+)?\s*$")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
@@ -71,11 +75,13 @@ def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAdditi
     Only the additions `included` are read, each as a file of its own after the canon.
     """
     folder = setting_folder(setting, base)
-    lore = (
-        load_lore(folder, setting.glossary, setting.name)
-        if folder is not None
-        else Lore(path="", files=(), name=setting.name)
-    )
+    lore = Lore(path=str(folder or ""), files=(), name=setting.name)
+    if folder is not None:
+        try:
+            lore = load_lore(folder, setting.glossary, setting.name)
+        except EmptyLoreFolder:
+            if not (setting.canon.strip() or any(a.included for a in additions)):
+                raise
     files = list(lore.files)
     for path, _ in files:
         ours = (path == CANON_FILE and setting.canon.strip()) or (
@@ -210,7 +216,7 @@ def lore_paths(folder: Path) -> list[Path]:
         raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
     paths.sort()
     if not paths:
-        raise LoreError(f"No markdown files in the lore folder {folder}")
+        raise EmptyLoreFolder(f"No markdown files in the lore folder {folder}")
     return paths
 
 

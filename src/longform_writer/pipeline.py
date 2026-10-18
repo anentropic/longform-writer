@@ -266,8 +266,10 @@ def plan_steps(
                         _first(step_config.max_tokens, settings.max_tokens),
                         settings.words_per_chapter if kind == "chapter" else None,
                     ),
+                    # a lore step's reply is as long as what the story established
                     min_response_chars=_first(
-                        step_config.min_response_chars, settings.min_response_chars
+                        step_config.min_response_chars,
+                        1 if kind in LORE_KINDS else settings.min_response_chars,
                     ),
                     extras=dict(config.models.get(model_id, {})),
                     reasoning=_first(
@@ -1050,9 +1052,7 @@ def _text_problem(step: PlannedStep, result: AgentRunResult[str]) -> str | None:
         # judged on its format rather than its length
         parsed = parse_finalise(output)
         return parsed if isinstance(parsed, str) else None
-    # a lore step's reply is as long as what the story established: a little is fine
-    least = 1 if step.kind in LORE_KINDS else step.settings.min_response_chars
-    if len(output) < least:
+    if len(output) < step.settings.min_response_chars:
         return (
             f"response too short ({len(output)} chars, "
             f"need at least {step.settings.min_response_chars})" + _quote(output)

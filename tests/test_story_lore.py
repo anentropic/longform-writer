@@ -188,10 +188,28 @@ async def test_continue_adds_it_to_an_older_story(
     assert [(s.kind, s.label) for s in added] == [("story_lore", "Story lore")]
 
 
+def test_its_own_min_response_chars(tmp_path: Path):
+    config = STORY_LORE_CONFIG.replace(
+        "    type: story_lore\n", "    type: story_lore\n    min_response_chars: 200\n"
+    )
+    workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=STORY_LORE_PROMPTS))
+    steps = plan_steps(
+        workspace,
+        genre_name="Noir",
+        story_prompt="P.",
+        planner_model="m",
+        writer_model="m",
+        settings=workspace.config.run_defaults,
+    )
+    assert steps[-1].settings.min_response_chars == 200
+
+
 @pytest.mark.anyio
 async def test_a_short_one_is_fine(repo: Repository, lore_workspace: Workspace):
     run_id = new_run(repo, lore_workspace)
     await generate_run(run_id, repo, lore_llm("- A tower (ch. 2)."))
     run = repo.get_run(run_id)
     assert run is not None and run.status == "completed"
-    assert story_lore(repo.get_steps(run_id)) == "- A tower (ch. 2)."
+    steps = repo.get_steps(run_id)
+    assert story_lore(steps) == "- A tower (ch. 2)."
+    assert steps[-1].step.settings.min_response_chars == 1  # not the story's 500

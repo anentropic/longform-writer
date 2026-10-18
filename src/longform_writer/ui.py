@@ -6,6 +6,7 @@ import html
 import re
 import threading
 import uuid
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -47,6 +48,7 @@ from longform_writer.export import (
 )
 from longform_writer.llm import reasoning_label
 from longform_writer.lore import (
+    EmptyLoreFolder,
     LoreError,
     contradictions,
     has_glossary,
@@ -2616,7 +2618,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 shown.canon,
                 _setting_info(shown, workspace.config_dir, additions) if chosen else "",
                 gr.CheckboxGroup(
-                    choices=[(a.title, a.run_id) for a in additions],
+                    choices=list(
+                        zip(_addition_labels(additions), (a.run_id for a in additions), strict=True)
+                    ),
                     value=[a.run_id for a in additions if a.included],
                 ),
                 _additions_markdown(additions),
@@ -4078,9 +4082,18 @@ def _additions_markdown(additions: Sequence[SettingAddition]) -> str:
     if not additions:
         return "*Nothing yet: a story set here adds to it once its Setting lore is written.*"
     return "\n\n".join(
-        f"#### {a.title}" + ("" if a.included else " *(not read)*") + f"\n\n{a.text.strip()}"
-        for a in additions
+        f"#### {label}" + ("" if a.included else " *(not read)*") + f"\n\n{a.text.strip()}"
+        for label, a in zip(_addition_labels(additions), additions, strict=True)
     )
+
+
+def _addition_labels(additions: Sequence[SettingAddition]) -> list[str]:
+    """Each addition's story title, with its date (and id) where two stories share one."""
+    titles = Counter(a.title for a in additions)
+    return [
+        f"{a.title} ({a.created_at:%Y-%m-%d}, `{a.run_id[:8]}`)" if titles[a.title] > 1 else a.title
+        for a in additions
+    ]
 
 
 def _setting_choices(settings: Sequence[Setting]) -> list[tuple[str, str]]:
@@ -4096,20 +4109,24 @@ def _setting_info(setting: Setting, base: Path, additions: Sequence[SettingAddit
     """
     folder = setting_folder(setting, base)
     size = len(setting.canon.encode())
+    included = [a for a in additions if a.included]
     parts: list[str] = []
     paths: list[Path] = []
     if folder is not None:
         try:
             paths = lore_paths(folder)
             size += sum(p.stat().st_size for p in paths)
+            parts.append(f"{len(paths)} files")
+        except EmptyLoreFolder as e:
+            if not (setting.canon.strip() or included):
+                return f"*{e}*"
+            parts.append("no files in its folder")
         except LoreError as e:
             return f"*{e}*"
         except OSError as e:  # e.g. a file removed since it was listed
             return f"*Cannot read the lore folder {folder}: {e}*"
-        parts.append(f"{len(paths)} files")
     if setting.canon.strip():
         parts.append("its canon")
-    included = [a for a in additions if a.included]
     if included:
         size += sum(len(a.text.encode()) for a in included)
         parts.append(f"lore added by {len(included)} {_plural(len(included), 'story')}")
