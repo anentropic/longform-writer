@@ -14,7 +14,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
-from longform_writer.config import NO_LORE, REASONING_EFFORTS, GenerationSettings
+from longform_writer.config import REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import (
     ACTIVE_STATUSES,
     Finalise,
@@ -23,7 +23,9 @@ from longform_writer.domain import (
     PreviousStory,
     RequestSettings,
     RunMode,
+    Setting,
     new_genre_id,
+    new_setting_id,
     version_lineage,
 )
 from longform_writer.export import (
@@ -44,8 +46,17 @@ from longform_writer.export import (
     write_exports,
 )
 from longform_writer.llm import reasoning_label
-from longform_writer.lore import LoreError, has_glossary, load_lore, lore_paths, tokens_label
+from longform_writer.lore import (
+    LoreError,
+    contradictions,
+    has_glossary,
+    load_setting,
+    lore_paths,
+    setting_folder,
+    tokens_label,
+)
 from longform_writer.pipeline import (
+    LORE_KINDS,
     TEASER_MAX_CHARS,
     TOKENS_PER_WORD,
     StepFailedError,
@@ -95,7 +106,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Sequence
     from datetime import datetime
 
-    from longform_writer.config import LoreConfig, PipelineStep, ReasoningEffort, Workspace
+    from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditorSettings,
@@ -104,6 +115,7 @@ if TYPE_CHECKING:
         RevisionEdit,
         RevisionRound,
         RunRecord,
+        SettingAddition,
         StepEdit,
         StepRecord,
         StepSettings,
@@ -223,6 +235,9 @@ def resolve_theme(name: str | None) -> gr_themes.Base | str | None:
     )
 
 
+# the New story form's Setting choice of none
+NO_SETTING = "none"
+
 _STATUS_ICONS = {
     "pending": "⏳",
     "running": "✍️",
@@ -244,6 +259,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
     genre_choices = _genre_choices(genres)
     # the New story form starts with the first genre's text (refreshed on load: see load_genres)
     first_genre = genres[0] if genres else Genre("")
+    settings = repo.list_settings()  # refreshed on load too: see load_settings
     gen = config.run_defaults
     # export files are served by URL, so writing and deleting them must not interleave
     exports_lock = threading.Lock()
@@ -342,13 +358,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         )
                         not_sequel_btn = gr.Button("Not a sequel", size="sm")
                     lore_choice = gr.Dropdown(
-                        [NO_LORE, *(lore.name for lore in config.lore)],
-                        value=NO_LORE,
-                        label="Lore",
-                        info="A folder of markdown on the setting, from config.yaml's `lore` "
-                        "list: the planning steps read all of it, and write a lore brief from "
-                        "it that the chapters work from",
-                        visible=bool(config.lore),
+                        _setting_choices(settings),
+                        value=NO_SETTING,
+                        label="Setting",
+                        info="Its lore (from the Lore tab), with what its other stories added: "
+                        "the planning steps read all of it, and write a lore brief from it that "
+                        "the chapters work from",
+                        visible=bool(settings),
                     )
                     lore_info = gr.Markdown()
                     story_prompt = gr.Textbox(lines=6, label="Story prompt")
@@ -509,6 +525,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # the request chosen (one of WORK_ACTIONS), from the kind and
                             # its switch below
                             work_action = gr.State(SUGGEST_EDITS)
+                            # fills the request below from the contradictions the story's
+                            # lore steps found, for the chapters
+                            contradictions_btn = gr.Button(
+                                "Fix contradictions with the lore", size="sm", visible=False
+                            )
                             # what it works on, then the message, then what to do with it
                             with gr.Group():
                                 work_steps = gr.Dropdown(
@@ -758,16 +779,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 save_edit_btn = gr.Button("Save", variant="primary")
                                 discard_edit_btn = gr.Button("Discard changes")
 
-            with gr.Tab("Library", id="library") as library_tab:
-                # filled on load and whenever the tab is chosen; reader.js swaps the pages
-                reader = gr.HTML(
-                    "",
-                    js_on_load=_READER_JS,
-                    apply_default_css=False,
-                    server_functions=[reader_page],
-                    elem_id="reader",
-                )
-
             with gr.Tab("Genres", id="genres"):
                 gr.Markdown(
                     "The genres on the New story form. Choosing one there pre-fills its "
@@ -814,6 +825,73 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             gr.Textbox(lines=2, max_lines=12, label=label)
                             for _, label in guidance_slots
                         ]
+            with gr.Tab("Lore", id="lore"):
+                gr.Markdown(
+                    "The settings on the New story form. A setting's canon is a folder of "
+                    "markdown, canon written here, or both. A story set in it reads all of it, "
+                    "with what the setting's earlier stories added to it (their **Setting "
+                    "lore** step's), when it starts. A story keeps the lore it was written "
+                    "with, so changing or deleting a setting here leaves it alone."
+                )
+                # the id of the setting the form is editing (None: a new one)
+                editing_setting = gr.State(None)
+                with gr.Row(equal_height=True):
+                    setting_pick = gr.Dropdown(
+                        _setting_pick_choices(settings), value=None, label="Edit setting", scale=3
+                    )
+                    new_setting_btn = gr.Button("New setting", scale=1)
+                with gr.Row():
+                    with gr.Column(scale=3):
+                        setting_name_box = gr.Textbox(label="Name", max_lines=1)
+                        setting_folder_box = gr.Textbox(
+                            label="Folder",
+                            max_lines=1,
+                            info="Its canon: every markdown file under it, but hidden ones. A "
+                            "relative path is from config.yaml's folder. Empty: none",
+                        )
+                        setting_glossary_box = gr.Textbox(
+                            label="Glossary",
+                            max_lines=1,
+                            info="Its path within the folder: `### Term` entries, each "
+                            "optionally followed by an `*Also: alias; alias.*` line. The editor "
+                            "gets the entries for the terms a chapter uses. Empty: none",
+                        )
+                        setting_canon_box = gr.Textbox(
+                            lines=6,
+                            max_lines=30,
+                            label="Canon",
+                            info="Canon written here, read after the folder's (or on its own)",
+                        )
+                        setting_note = gr.Markdown()
+                        with gr.Row():
+                            save_setting_btn = gr.Button("Save setting", variant="primary")
+                            delete_setting_btn = gr.Button("Delete setting", visible=False)
+                            confirm_delete_setting_btn = gr.Button(
+                                "Confirm delete", variant="stop", visible=False
+                            )
+                    with gr.Column(scale=2):
+                        gr.Markdown(
+                            "### Added by its stories\n\nWhat each finished story set here "
+                            "added to the setting's canon. Untick one to keep it from the "
+                            "setting's new stories: a copy of a story starts unticked, since "
+                            "the original adds the same."
+                        )
+                        setting_added = gr.CheckboxGroup(
+                            [], value=[], label="Read by the setting's new stories"
+                        )
+                        with gr.Accordion("What they added", open=False):
+                            setting_added_text = gr.Markdown()
+
+            with gr.Tab("Library", id="library") as library_tab:
+                # filled on load and whenever the tab is chosen; reader.js swaps the pages
+                reader = gr.HTML(
+                    "",
+                    js_on_load=_READER_JS,
+                    apply_default_css=False,
+                    server_functions=[reader_page],
+                    elem_id="reader",
+                )
+
         timer = gr.Timer(REFRESH_SECONDS)
 
         # --- New story ---
@@ -904,7 +982,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editor_choice: str | None,
             previous: PreviousStory | None,
             writer_sees_all_value: bool,
-            lore_name: str | None,
+            setting_id: str | None,
             planner_effort: str | None,
             writer_effort: str | None,
             editor_effort: str | None,
@@ -955,18 +1033,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 replace(previous, writer_sees_all=bool(writer_sees_all_value)) if previous else None
             )
             lore = None
-            if lore_name and lore_name != NO_LORE:
-                entry = config.find_lore(lore_name)
-                if entry is None:
-                    raise gr.Error(f"config.yaml's `lore` list has no {lore_name}")
+            if setting_id and setting_id != NO_SETTING:
+                setting = repo.get_setting(setting_id)
+                if setting is None:
+                    raise gr.Error("That setting no longer exists (the Lore tab)")
                 if not any(step.is_lore for step in pipeline):
                     # the chapters would get neither the lore nor a brief written from it
                     raise gr.Error(
                         "The pipeline in config.yaml has no `type: lore` step to write the "
-                        f"lore brief: add one before the chapters, or choose {NO_LORE} for Lore"
+                        "lore brief: add one before the chapters, or choose None for Setting"
                     )
                 try:
-                    lore = load_lore(entry.path, entry.glossary, entry.name)
+                    lore = load_setting(
+                        setting, workspace.config_dir, repo.setting_additions(setting.id)
+                    )
                 except LoreError as e:
                     raise gr.Error(str(e)) from e
             # the prompts get the genre's context name
@@ -1118,6 +1198,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_accept),
                 gr.Button(interactive=free and review is not None),
                 gr.Button(interactive=free),
+                gr.Button(visible=free and review is None and bool(_lore_contradictions(steps))),
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
                 gr.Button(interactive=not active),
@@ -1168,6 +1249,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept_finish_btn,
             cancel_review_btn,
             send_btn,
+            contradictions_btn,
             settings_panel,
             settings_steps,
             settings_btn,
@@ -1338,7 +1420,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 previous,
                 previous.writer_sees_all if previous else False,
                 # read again from the folder when the story starts
-                _reused_lore(run, config.find_lore),
+                _reused_setting(run, repo.list_settings()),
                 s.planner_reasoning or DEFAULT_CHOICE,
                 s.writer_reasoning or DEFAULT_CHOICE,
                 (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
@@ -1377,9 +1459,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
 
-        def show_lore(name: str | None) -> str:
-            entry = config.find_lore(name) if name else None
-            return _lore_info(entry.path, entry.glossary) if entry else ""
+        def show_lore(setting_id: str | None) -> str:
+            setting = repo.get_setting(setting_id) if setting_id else None
+            if setting is None:
+                return ""
+            return _setting_info(setting, workspace.config_dir, repo.setting_additions(setting.id))
 
         # Reuse and Sequel change it too
         lore_choice.change(show_lore, inputs=lore_choice, outputs=lore_info)
@@ -2055,6 +2139,27 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 _message_box(action),
             )
 
+        def use_contradictions(run_id: str | None) -> list[Any]:
+            """
+            A Suggest edits request on the chapters, from the contradictions found in them.
+
+            The story's lore steps list them (`lore.contradictions`): the request asks to make
+            the chapters keep to the lore, which the author can edit before sending it.
+            """
+            steps = repo.get_steps(run_id) if run_id else []
+            found = _lore_contradictions(steps)
+            if not found:
+                raise gr.Error("The story's lore steps found no contradictions")
+            listed = "\n\n".join(f"From {label}:\n\n{text}" for label, text in found)
+            return [
+                gr.Radio(value=SUGGEST_EDITS),
+                gr.Checkbox(value=False, interactive=True),
+                gr.Checkbox(interactive=False),
+                SUGGEST_EDITS,
+                [r.step.index for r in steps if r.step.kind == "chapter" and r.output],
+                _message_box(SUGGEST_EDITS, value=f"{CONTRADICTIONS_REQUEST}\n\n{listed}"),
+            ]
+
         def work_defaults(
             run_id: str | None, action: str | None, indexes: list[int] | None
         ) -> tuple[Any, ...]:
@@ -2437,6 +2542,111 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 *genre_form(None),
             ]
 
+        # --- Lore ---
+
+        def setting_form(chosen: Setting | None) -> list[Any]:
+            """The Lore tab's form showing `chosen` (None: blank, for a new setting)."""
+            shown = chosen or Setting("")
+            additions = repo.setting_additions(shown.id) if chosen else []
+            return [
+                chosen.id if chosen else None,
+                shown.name,
+                shown.folder,
+                shown.glossary or "",
+                shown.canon,
+                _setting_info(shown, workspace.config_dir, additions) if chosen else "",
+                gr.CheckboxGroup(
+                    choices=[(a.title, a.run_id) for a in additions],
+                    value=[a.run_id for a in additions if a.included],
+                ),
+                _additions_markdown(additions),
+                gr.Button(visible=chosen is not None),
+                gr.Button(visible=False),
+            ]
+
+        def setting_dropdowns(
+            catalogue: Sequence[Setting], picked: str | None, new_story_setting: str | None
+        ) -> list[Any]:
+            """The Lore tab's pick and the New story form's Setting, with `catalogue`."""
+            ids = {s.id for s in catalogue}
+            return [
+                gr.Dropdown(choices=_setting_pick_choices(catalogue), value=picked),
+                gr.Dropdown(
+                    choices=_setting_choices(catalogue),
+                    value=new_story_setting if new_story_setting in ids else NO_SETTING,
+                    visible=bool(catalogue),
+                ),
+            ]
+
+        def load_settings(new_story_setting: str | None) -> list[Any]:
+            """Both tabs' setting choices afresh, e.g. changed in another browser tab."""
+            catalogue = repo.list_settings()
+            return [*setting_dropdowns(catalogue, None, new_story_setting), *setting_form(None)]
+
+        def pick_setting(setting_id: str | None) -> list[Any]:
+            chosen = repo.get_setting(setting_id) if setting_id else None
+            if setting_id and chosen is None:
+                gr.Warning("That setting no longer exists")
+            return setting_form(chosen)
+
+        def new_setting() -> list[Any]:
+            return [None, *setting_form(None)]
+
+        def save_setting(
+            editing: str | None,
+            new_story_setting: str | None,
+            name: str | None,
+            folder: str | None,
+            glossary: str | None,
+            canon: str | None,
+        ) -> list[Any]:
+            """Save the form as a new setting, or over the one it's editing."""
+            name = (name or "").strip()
+            if not name:
+                raise gr.Error("Give the setting a name")
+            if editing and repo.get_setting(editing) is None:
+                raise gr.Error("The setting you were editing no longer exists")
+            saved = Setting(
+                id=editing or new_setting_id(),
+                name=name,
+                folder=(folder or "").strip(),
+                glossary=(glossary or "").strip() or None,
+                canon=(canon or "").strip(),
+            )
+            try:
+                repo.save_setting(saved)
+            except ValueError as e:
+                raise gr.Error(str(e)) from e
+            gr.Info(f"Saved {name}")
+            return [
+                *setting_dropdowns(repo.list_settings(), saved.id, new_story_setting),
+                *setting_form(saved),
+            ]
+
+        def confirm_delete_setting() -> tuple[Any, Any]:
+            return gr.Button(visible=False), gr.Button(visible=True)
+
+        def delete_setting(editing: str | None, new_story_setting: str | None) -> list[Any]:
+            if editing and (gone := repo.get_setting(editing)) is not None:
+                repo.delete_setting(editing)
+                gr.Info(f"Deleted {gone.name}")
+            return [
+                *setting_dropdowns(repo.list_settings(), None, new_story_setting),
+                *setting_form(None),
+            ]
+
+        def include_additions(editing: str | None, included: list[str] | None) -> str:
+            """Tick or untick what the setting's stories added; returns the setting's note."""
+            setting = repo.get_setting(editing) if editing else None
+            if setting is None:
+                return ""
+            chosen = set(included or [])
+            additions = repo.setting_additions(setting.id)
+            for addition in additions:
+                if addition.included != (addition.run_id in chosen):
+                    repo.set_adds_to_setting(addition.run_id, addition.run_id in chosen)
+            return _setting_info(setting, workspace.config_dir, repo.setting_additions(setting.id))
+
         # --- Library ---
 
         def refresh_library(page: str | None) -> str:
@@ -2495,6 +2705,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             outputs=work_defaults_outputs,
         )
         work_switches: list[Any] = [work_kind, work_with_editor, work_from_text]
+        contradictions_btn.click(
+            use_contradictions,
+            inputs=selected_run,
+            outputs=[*work_switches, work_action, work_steps, work_box],
+        ).success(
+            work_defaults,
+            inputs=[selected_run, work_action, work_steps],
+            outputs=work_defaults_outputs,
+        )
         for chooser in work_switches:
             chooser.input(
                 choose_action,
@@ -2652,6 +2871,48 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             delete_genre,
             inputs=[editing_genre, genre, story_genre],
             outputs=[genre_pick, genre, *genre_form_outputs],
+        )
+        setting_form_outputs: list[Any] = [
+            editing_setting,
+            setting_name_box,
+            setting_folder_box,
+            setting_glossary_box,
+            setting_canon_box,
+            setting_note,
+            setting_added,
+            setting_added_text,
+            delete_setting_btn,
+            confirm_delete_setting_btn,
+        ]
+        setting_pick.input(pick_setting, inputs=setting_pick, outputs=setting_form_outputs)
+        new_setting_btn.click(new_setting, outputs=[setting_pick, *setting_form_outputs])
+        save_setting_btn.click(
+            save_setting,
+            inputs=[
+                editing_setting,
+                lore_choice,
+                setting_name_box,
+                setting_folder_box,
+                setting_glossary_box,
+                setting_canon_box,
+            ],
+            outputs=[setting_pick, lore_choice, *setting_form_outputs],
+        )
+        delete_setting_btn.click(
+            confirm_delete_setting, outputs=[delete_setting_btn, confirm_delete_setting_btn]
+        )
+        confirm_delete_setting_btn.click(
+            delete_setting,
+            inputs=[editing_setting, lore_choice],
+            outputs=[setting_pick, lore_choice, *setting_form_outputs],
+        )
+        setting_added.input(
+            include_additions, inputs=[editing_setting, setting_added], outputs=setting_note
+        )
+        app.load(
+            load_settings,
+            inputs=lore_choice,
+            outputs=[setting_pick, lore_choice, *setting_form_outputs],
         )
         # genres may have changed since the app was built (e.g. in another browser tab)
         app.load(
@@ -2824,11 +3085,12 @@ def _work_header(
             "write the title, teaser, synopsis and author's notes again, for your review."
         )
     if run.status == "completed" and (
-        lore_steps := [r for r in stale if r.step.kind == "story_lore"]
+        lore_steps := [r.step.label for r in stale if r.step.kind in LORE_KINDS]
     ):
         lines.append(
-            f"Chapters have changed since {lore_steps[0].step.label}: choose it and **Regenerate** "
-            "to gather what the story establishes about its world again, for your review."
+            f"Chapters have changed since {' and '.join(lore_steps)}: choose "
+            f"{'it' if len(lore_steps) == 1 else 'them'} and **Regenerate** to gather what the "
+            "story establishes about its world again, for your review."
         )
     return "\n\n".join(lines)
 
@@ -3616,33 +3878,104 @@ def _has_sequel_background(run: RunRecord) -> bool:
     return bool(run.synopsis or run.author_notes)
 
 
-def _reused_lore(run: RunRecord, find_lore: Callable[[str], LoreConfig | None]) -> str:
-    """The Lore choice that reuses `run`'s: by name, while config.yaml still has it."""
+def _reused_setting(run: RunRecord, settings: Sequence[Setting]) -> str:
+    """
+    The Setting choice that reuses `run`'s: by id (by name, for older runs), if it's there.
+
+    Its lore is read again when the new story starts.
+    """
     if run.lore is None:
-        return NO_LORE
-    if find_lore(run.lore.name) is None:
-        gr.Warning(f"This story's lore, {run.lore.name or run.lore.path}, isn't in config.yaml now")
-        return NO_LORE
-    return run.lore.name
+        return NO_SETTING
+    found = next((s for s in settings if s.id == run.lore.setting_id), None) or next(
+        (s for s in settings if run.lore.setting_id is None and s.name == run.lore.name), None
+    )
+    if found is None:
+        gr.Warning(
+            f"This story's setting, {run.lore.name or run.lore.path}, isn't in the Lore tab now"
+        )
+        return NO_SETTING
+    return found.id
 
 
-def _lore_info(path: Path, glossary: str | None) -> str:
+# opens the request `use_contradictions` fills in, before the contradictions found
+CONTRADICTIONS_REQUEST = (
+    "Fix these contradictions between the chapters and the setting's lore, which were found "
+    "after the story was written. Change the chapters to keep to the lore, unless a note "
+    "below says the story's version should stand. Leave alone anything not listed."
+)
+
+
+def _lore_contradictions(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
+    """The contradictions the story's lore steps found, as (step label, section)."""
+    return [
+        (r.step.label, found)
+        for r in steps
+        if r.step.kind in LORE_KINDS
+        and r.status == "done"
+        and r.output
+        and (found := contradictions(r.output))
+    ]
+
+
+def _setting_pick_choices(settings: Sequence[Setting]) -> list[tuple[str, str]]:
+    """The Lore tab's choices of setting to edit, (name, id)."""
+    return [(s.name, s.id) for s in settings]
+
+
+def _additions_markdown(additions: Sequence[SettingAddition]) -> str:
+    """What a setting's stories added to it, a section each."""
+    if not additions:
+        return "*Nothing yet: a story set here adds to it once its Setting lore is written.*"
+    return "\n\n".join(
+        f"#### {a.title}" + ("" if a.included else " *(not read)*") + f"\n\n{a.text.strip()}"
+        for a in additions
+    )
+
+
+def _setting_choices(settings: Sequence[Setting]) -> list[tuple[str, str]]:
+    """The New story form's Setting choices, (name, id), after None."""
+    return [("None", NO_SETTING), *((s.name, s.id) for s in settings)]
+
+
+def _setting_info(setting: Setting, base: Path, additions: Sequence[SettingAddition] = ()) -> str:
     """
-    What the lore folder chosen in the New story form holds, or why it can't be read.
+    What a setting's lore holds, or why its folder can't be read.
 
-    From the files' sizes, without reading them: it's shown as the choice changes.
+    From the folder's files' sizes, without reading them: it's shown as the choice changes.
     """
-    try:
-        paths = lore_paths(path)
-        size = sum(p.stat().st_size for p in paths)
-    except LoreError as e:
-        return f"*{e}*"
-    except OSError as e:  # e.g. a file removed since it was listed
-        return f"*Cannot read the lore folder {path}: {e}*"
-    note = f"*{len(paths)} files, {tokens_label(size // 4)}.*"
-    if glossary and not has_glossary(path, paths, glossary):
-        note += f" *No glossary at `{glossary}`: the editor won't get glossary entries.*"
+    folder = setting_folder(setting, base)
+    size = len(setting.canon.encode())
+    parts: list[str] = []
+    paths: list[Path] = []
+    if folder is not None:
+        try:
+            paths = lore_paths(folder)
+            size += sum(p.stat().st_size for p in paths)
+        except LoreError as e:
+            return f"*{e}*"
+        except OSError as e:  # e.g. a file removed since it was listed
+            return f"*Cannot read the lore folder {folder}: {e}*"
+        parts.append(f"{len(paths)} files")
+    if setting.canon.strip():
+        parts.append("its canon")
+    included = [a for a in additions if a.included]
+    if included:
+        size += sum(len(a.text.encode()) for a in included)
+        parts.append(f"lore added by {len(included)} {_plural(len(included), 'story')}")
+    if not parts:
+        return "*No lore yet: give it a folder or canon.*"
+    note = f"*{', '.join(parts)}: {tokens_label(size // 4)}.*"
+    if (
+        folder is not None
+        and setting.glossary
+        and not has_glossary(folder, paths, setting.glossary)
+    ):
+        note += f" *No glossary at `{setting.glossary}`: the editor won't get glossary entries.*"
     return note
+
+
+def _plural(n: int, word: str) -> str:
+    return word if n == 1 else ("stories" if word == "story" else f"{word}s")
 
 
 def _sequel_note(previous: PreviousStory) -> str:

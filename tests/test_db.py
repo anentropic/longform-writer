@@ -188,8 +188,18 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_26(conn: sqlite3.Connection) -> None:
+    """Store lore as a version 25 database did: no settings, nor a run's setting."""
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+    if "run_lore" in tables:  # else undone already, to an older version
+        conn.execute("ALTER TABLE run_lore DROP COLUMN setting_id")
+        conn.execute("ALTER TABLE run_lore DROP COLUMN adds_to_setting")
+    conn.execute("DROP TABLE lore_settings")
+
+
 def _undo_schema_25(conn: sqlite3.Connection) -> None:
     """Store genres as a version 24 database did: a run's guidance as JSON, no genre tables."""
+    _undo_schema_26(conn)
     conn.execute("ALTER TABLE runs ADD COLUMN genre_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute(
         """UPDATE runs SET genre_json = (

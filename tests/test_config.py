@@ -34,6 +34,7 @@ def test_shipped_workspace_loads():
         "chapters",
         "title",
         "story_lore",
+        "setting_lore",
     ]
     assert workspace.config.planner_model in workspace.config.models
     assert workspace.config.writer_model in workspace.config.models
@@ -295,34 +296,13 @@ class TestLore:
         with pytest.raises(ConfigError, match="at most one `type: lore` step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
 
-    def test_lore_folders_are_relative_to_the_config(self, tmp_path: Path):
-        config = MINIMAL_CONFIG + (
-            "lore:\n"
-            "  - name: World\n    path: ../world\n    glossary: glossary.md\n"
-            "  - name: Home\n    path: ~/world\n"
-        )
-        world, home = load_workspace(write_workspace(tmp_path, config=config)).config.lore
-        assert (world.name, world.path, world.glossary) == (
-            "World",
-            tmp_path.parent / "world",
-            "glossary.md",
-        )
-        assert (home.path, home.glossary) == (Path.home() / "world", None)
+    def test_a_lore_list_says_where_it_moved(self, tmp_path: Path):
+        config = MINIMAL_CONFIG + "lore:\n  - name: World\n    path: ../world\n"
+        with pytest.raises(ConfigError, match=r"as settings \(the Lore tab\)"):
+            load_workspace(write_workspace(tmp_path, config=config))
 
-    def test_there_is_no_lore_by_default(self, tmp_path: Path):
-        config = load_workspace(write_workspace(tmp_path)).config
-        assert (config.lore, config.find_lore("World")) == ([], None)
-
-    @pytest.mark.parametrize(
-        ("names", "error"),
-        [(["World", "World"], "must be unique"), (["None"], "choice of no lore")],
-    )
-    def test_lore_names_must_be_unique_and_not_none(
-        self, tmp_path: Path, names: list[str], error: str
-    ):
-        entries = "".join(f"  - name: {name}\n    path: lore\n" for name in names)
-        with pytest.raises(ConfigError, match=error):
-            load_workspace(write_workspace(tmp_path, config=MINIMAL_CONFIG + "lore:\n" + entries))
+    def test_settings_folders_are_from_the_configs_folder(self, tmp_path: Path):
+        assert load_workspace(write_workspace(tmp_path)).config_dir == tmp_path.resolve()
 
 
 @pytest.mark.parametrize(

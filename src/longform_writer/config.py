@@ -1,6 +1,5 @@
 """Application config: YAML loading, validation and cross-checks against the prompts."""
 
-import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, Self, cast
@@ -115,11 +114,12 @@ class ChapterPrompts(_Strict):
 class StepConfig(_Strict):
     """One entry of the `pipeline` map; an empty YAML value means all defaults."""
 
-    type: Literal["prompt", "chapters", "title", "lore", "story_lore"] = "prompt"
+    type: Literal["prompt", "chapters", "title", "lore", "story_lore", "setting_lore"] = "prompt"
     """
     `title`: the reply gives title, teaser, synopsis and author's notes, stored on the run.
     `lore`: the lore brief, only for a run with lore (the last step to read it in full).
     `story_lore`: the world as the chapters established it, carried to a sequel's background.
+    `setting_lore`: what the story adds to its setting's canon, only for a run in a setting.
     """
     prompt: str | None = None
     label: str | None = None
@@ -166,29 +166,6 @@ class SequelConfig(_Strict):
 
     context_steps: list[str] = []
     """Pipeline steps (before the chapters) whose outputs it carries, e.g. the characters."""
-
-
-# the New story form's choice of no lore
-NO_LORE = "None"
-
-
-class LoreConfig(_Strict):
-    """A setting's lore: a folder of markdown, chosen by name per run in the UI."""
-
-    name: str = Field(min_length=1)
-    """What the New story form's Lore dropdown calls it."""
-    path: Path
-    """The folder; a relative one is from the config file's folder."""
-    glossary: str | None = None
-    """
-    The glossary's path within a lore folder: `### Term` entries, each optionally followed by
-    an `*Also: alias; alias.*` line. The editor gets the entries for the terms a chapter uses.
-    """
-
-
-def resolve_lore_path(path: Path, base: Path) -> Path:
-    """A lore folder, `~` expanded: a relative one is from `base` (the config file's folder)."""
-    return Path(os.path.normpath(base / path.expanduser()))
 
 
 @dataclass(frozen=True)
@@ -252,8 +229,6 @@ class AppConfig(_Strict):
     """Defaults for the chapters."""
     editor: EditorConfig = EditorConfig()
     sequel: SequelConfig = SequelConfig()
-    lore: list[LoreConfig] = []
-    """The lore folders a story can be given, by name, in the New story form."""
     generation: GenerationDefaults = GenerationDefaults()
     retries: RetrySettings = RetrySettings()
     pipeline: dict[str, StepConfig] = Field(min_length=1)
@@ -296,6 +271,16 @@ class AppConfig(_Strict):
         if isinstance(data, dict) and "genres_file" in data:
             raise ValueError(
                 "genres are kept in the database now (the Genres tab): remove `genres_file`"
+            )
+        return cast("object", data)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_lore_list(cls, data: object) -> object:
+        if isinstance(data, dict) and "lore" in data:
+            raise ValueError(
+                "lore is kept in the database now, as settings (the Lore tab): add each "
+                "`lore` entry there (its name, folder and glossary), then remove `lore`"
             )
         return cast("object", data)
 
@@ -356,13 +341,14 @@ class AppConfig(_Strict):
             raise ValueError(f"pipeline can have at most one `type: lore` step, found {lore_steps}")
         if lore_steps and lore_steps[0] not in before_chapters:
             raise ValueError("the `type: lore` step must come before the chapters step")
-        story_lore = [name for name, step in self.pipeline.items() if step.type == "story_lore"]
-        if len(story_lore) > 1:
-            raise ValueError(
-                f"pipeline can have at most one `type: story_lore` step, found {story_lore}"
-            )
-        if story_lore and names.index(story_lore[0]) < names.index(chapter_steps[0]):
-            raise ValueError("the `type: story_lore` step must come after the chapters step")
+        for kind in ("story_lore", "setting_lore"):
+            found = [name for name, step in self.pipeline.items() if step.type == kind]
+            if len(found) > 1:
+                raise ValueError(
+                    f"pipeline can have at most one `type: {kind}` step, found {found}"
+                )
+            if found and found[0] in before_chapters:
+                raise ValueError(f"the `type: {kind}` step must come after the chapters step")
         for key, steps in (
             ("editor", self.editor.context_steps),
             ("sequel", self.sequel.context_steps),
@@ -371,15 +357,6 @@ class AppConfig(_Strict):
                 raise ValueError(
                     f"{key}.context_steps must name pipeline steps before the chapters, found {bad}"
                 )
-        return self
-
-    @model_validator(mode="after")
-    def _check_lore(self) -> Self:
-        names = [lore.name for lore in self.lore]
-        if dupes := sorted({name for name in names if names.count(name) > 1}):
-            raise ValueError(f"lore names must be unique, found {dupes} more than once")
-        if NO_LORE in names:
-            raise ValueError(f"`{NO_LORE}` is the New story form's choice of no lore: rename it")
         return self
 
     @model_validator(mode="after")
@@ -453,14 +430,7 @@ class AppConfig(_Strict):
             for field in ("database_path", "exports_dir", "prompts_dir")
             if not (path := getattr(self, field)).is_absolute()
         }
-        update["lore"] = [
-            lore.model_copy(update={"path": resolve_lore_path(lore.path, base)})
-            for lore in self.lore
-        ]
         return self.model_copy(update=update)
-
-    def find_lore(self, name: str) -> LoreConfig | None:
-        return next((lore for lore in self.lore if lore.name == name), None)
 
 
 @dataclass(frozen=True)
@@ -469,6 +439,8 @@ class Workspace:
 
     config: AppConfig
     prompts: dict[str, str]
+    # what a setting's relative folder is from (the config file's folder)
+    config_dir: Path = Path()
 
 
 def load_config(path: Path) -> AppConfig:
@@ -491,7 +463,7 @@ def load_workspace(config_path: Path) -> Workspace:
     except (OSError, ValueError) as e:  # ValueError: e.g. a file that isn't UTF-8
         raise ConfigError(str(e)) from e
     validate_workspace(config, prompts)
-    return Workspace(config=config, prompts=prompts)
+    return Workspace(config=config, prompts=prompts, config_dir=config_path.resolve().parent)
 
 
 def validate_workspace(config: AppConfig, prompts: dict[str, str]) -> None:

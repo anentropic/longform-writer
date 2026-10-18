@@ -41,6 +41,7 @@ from longform_writer.editor import redo_request as editor_redo_request
 from longform_writer.export import COPY_MARK, marked_title, parts_label
 from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
+    LORE_KINDS,
     Sleep,
     call_with_http_retries,
     chapter_editor,
@@ -903,11 +904,11 @@ def finalise_is_stale(steps: Sequence[StepRecord]) -> bool:
 
 
 def stale_after_chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
-    """The done steps written from the chapters (Finalise, story lore) changed since."""
+    """The done steps written from the chapters (Finalise, the lore) changed since."""
     return [
         record
         for record in steps
-        if record.step.kind in ("title", "story_lore")
+        if record.step.kind in ("title", *LORE_KINDS)
         and record.status == "done"
         and record.finished_at is not None
         and any(
