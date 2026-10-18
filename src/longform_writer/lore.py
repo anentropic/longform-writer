@@ -1,19 +1,26 @@
 """A setting's lore: a folder of markdown files, with an optional glossary among them."""
 
+import os
 import re
+from dataclasses import replace
 from functools import lru_cache
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from longform_writer.domain import GlossaryTerm, Lore
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from pathlib import Path
+
+    from longform_writer.domain import Setting, SettingAddition
 
 
 class LoreError(ValueError):
     pass
+
+
+class EmptyLoreFolder(LoreError):
+    """A lore folder with no markdown files: a setting's canon can still be its lore."""
 
 
 # a glossary entry is a `### Term` heading, optionally followed by `*Also: alias; alias.*`
@@ -46,6 +53,165 @@ def load_lore(folder: Path, glossary: str | None = None, name: str = "") -> Lore
     key = glossary_key(glossary)
     terms = parse_glossary(texts[key]) if key in texts else ()
     return Lore(path=str(folder), files=files, glossary=terms, name=name)
+
+
+# the files a setting's lore has besides its folder's: its canon written in the Lore tab,
+# and what each of its stories added
+CANON_FILE = "canon.md"
+ADDED_FOLDER = "added-by-stories"
+
+
+def setting_folder(setting: Setting, base: Path) -> Path | None:
+    """The setting's folder, `~` expanded: a relative one is from `base` (config.yaml's)."""
+    if not setting.folder.strip():
+        return None
+    return Path(os.path.normpath(base / Path(setting.folder.strip()).expanduser()))
+
+
+def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAddition] = ()) -> Lore:
+    """
+    A setting's lore as a story in it reads it: its folder's, its canon, and its additions.
+
+    Only the additions `included` are read, each as a file of its own after the canon.
+    """
+    folder = setting_folder(setting, base)
+    lore = Lore(path=str(folder or ""), files=(), name=setting.name)
+    if folder is not None:
+        try:
+            lore = load_lore(folder, setting.glossary, setting.name)
+        except EmptyLoreFolder:
+            if not (setting.canon.strip() or any(a.included for a in additions)):
+                raise
+    files = list(lore.files)
+    read = read_additions(additions)
+    if (clash := lore_tab_clash(setting, [path for path, _ in files], read)) is not None:
+        raise LoreError(clash)
+    if setting.canon.strip():
+        files.append((CANON_FILE, setting.canon.strip()))
+    files.extend(
+        (
+            f"{ADDED_FOLDER}/{n:02d} {_file_name(a.title)}.md",
+            f"# {a.title}\n\n{without_contradictions(a.text)}",
+        )
+        for n, a in enumerate(read, 1)
+    )
+    if not files:
+        raise LoreError(f"The setting {setting.name} has no lore: give it a folder or canon")
+    return replace(lore, files=tuple(files), setting_id=setting.id)
+
+
+def read_additions(additions: Sequence[SettingAddition]) -> list[SettingAddition]:
+    """The included additions with lore left once their contradictions are taken out."""
+    return [a for a in additions if a.included and without_contradictions(a.text)]
+
+
+def lore_tab_clash(
+    setting: Setting, paths: Sequence[str], read: Sequence[SettingAddition]
+) -> str | None:
+    """Why the setting's folder files (`paths`, relative) clash with the Lore tab's, if so."""
+    for path in paths:
+        if (path == CANON_FILE and setting.canon.strip()) or (
+            path.startswith(f"{ADDED_FOLDER}/") and read
+        ):
+            return (
+                f"The setting {setting.name}'s folder has its own {path}, which clashes with "
+                "the lore the Lore tab adds: rename it"
+            )
+    return None
+
+
+def _file_name(title: str) -> str:
+    """A story's title as a file name: no path separators or other awkward characters."""
+    return re.sub(r"[^\w ,.'()-]+", "-", title).strip(" .-") or "story"
+
+
+# the Contradictions section the story lore and setting lore end with (keep
+# prompts/story_lore.md and prompts/setting_lore.md in sync): under a markdown heading, or
+# a heading in bold, maybe as a bullet with the section's start after it on the same line
+_MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
+_BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
+CONTRADICTIONS_HEADING = "Contradictions"
+# a section saying there are none: its first line says so, as in "None found." or "None:
+# the chapters keep to it.", without going on to one ("…, but chapter 3 …"), and nothing
+# follows it; a contradiction missed hides the Fix contradictions button (and is shared as
+# lore), so when in doubt it's one
+_NOTHING = re.compile(
+    r"\W*(?:none|nothing|n/?a|there (?:are|were) none|"
+    r"(?:i found |there (?:are|were) )?no contradictions)\b(.*)",
+    re.IGNORECASE,
+)
+_GOES_ON = re.compile(
+    r"\b(?:but|except|however|though|although|apart|save|yet|whereas|while|one|only|other)\b"
+    r"|;|:.*:",
+    re.IGNORECASE,
+)
+
+
+# the heading, maybe worded as "Contradictions found" or "Contradictions with the lore",
+# but not "Contradictions of the Old Faith", a heading of the lore's own
+_HEADING = re.compile(
+    rf"{CONTRADICTIONS_HEADING}(?:\s+(?:found|noted|identified|with\b.*)|\s*\(.*\))?",
+    re.IGNORECASE,
+)
+
+
+def _is_contradictions(heading: str) -> bool:
+    return _HEADING.fullmatch(heading.strip("*_:. ")) is not None
+
+
+def _contradictions_section(lines: Sequence[str]) -> tuple[int, list[str], int] | None:
+    """
+    The Contradictions section's heading line, its text's lines, and the line after it.
+
+    Under a markdown heading it runs to the next heading as high as its own; in bold, to
+    the end (the prompts ask for it last), since bold lines inside it may be its own.
+    """
+    # the last: the prompts ask for it at the end
+    for i in reversed(range(len(lines))):
+        line = lines[i]
+        if (md := _MARKDOWN_HEADING.match(line)) and _is_contradictions(md.group(2)):
+            level = len(md.group(1))
+            end = next(
+                (
+                    j
+                    for j in range(i + 1, len(lines))
+                    if (m := _MARKDOWN_HEADING.match(lines[j])) and len(m.group(1)) <= level
+                ),
+                len(lines),
+            )
+            return i, list(lines[i + 1 : end]), end
+        if (bold := _BOLD_HEADING.match(line)) and _is_contradictions(bold.group(1)):
+            return i, [bold.group(2), *lines[i + 1 :]], len(lines)
+    return None
+
+
+def contradictions(text: str) -> str | None:
+    """The Contradictions section of a story lore or setting lore, if it lists any."""
+    if (section := _contradictions_section(text.splitlines())) is None:
+        return None
+    found = "\n".join(section[1]).strip()
+    first, _, rest = found.partition("\n")
+    # the first line may be the bullet saying there are none
+    if not found or (
+        (nothing := _NOTHING.fullmatch(first))
+        and not _GOES_ON.search(nothing.group(1))
+        and not rest.strip()
+    ):
+        return None
+    return found
+
+
+def without_contradictions(text: str) -> str:
+    """
+    A story lore or setting lore without its Contradictions section, to share as lore.
+
+    They're open questions for the author, not the world's: neither side is canon yet.
+    """
+    lines = text.splitlines()
+    if (section := _contradictions_section(lines)) is None:
+        return text.strip()
+    start, _, end = section
+    return "\n".join([*lines[:start], *lines[end:]]).strip()
 
 
 def glossary_key(glossary: str | None) -> str | None:
@@ -84,7 +250,7 @@ def lore_paths(folder: Path) -> list[Path]:
         raise LoreError(f"Cannot read the lore folder {folder}: {e}") from e
     paths.sort()
     if not paths:
-        raise LoreError(f"No markdown files in the lore folder {folder}")
+        raise EmptyLoreFolder(f"No markdown files in the lore folder {folder}")
     return paths
 
 

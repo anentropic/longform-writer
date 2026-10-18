@@ -162,20 +162,6 @@ editor:
 sequel:
   context_steps: [characters]
 
-# Settings' lore: folders of markdown files (worldbuilding corpora), one chosen per story by
-# name in the New story form's Lore dropdown (None by default). The planning steps
-# (brainstorm to the lore brief) read all of it, after the background context; the lore brief
-# step then writes what this story needs from it, and the chapters and Finalise work from
-# that brief (and the background) instead of the full lore. The lore is snapshotted when the
-# story starts. Every planning step replays it, so it costs its size in input tokens per step
-# (cached, mostly): use a planner whose context holds it.
-lore: []
-#   - name: Paroksha-loka
-#     path: ../aporopia/paroksha-loka   # relative to this file
-#     # the glossary within the folder (### Term entries, optional *Also: a; b.* line under
-#     # each): the chapter editor gets the entries for the terms each chapter uses
-#     glossary: appendices/glossary.md
-
 # Story defaults for new runs, each changeable in the New story form but min_response_chars.
 generation:
   n_chapters: 8
@@ -203,6 +189,12 @@ retries:
 # and author's notes (the last two feed a sequel's background context).
 # An optional `type: lore` step (before the chapters) is only run for a story with lore: the
 # last step to read the lore in full, it writes the brief the chapters work from.
+# An optional `type: story_lore` step (after the chapters) gathers what the chapters
+# established about the world. ➕ Sequel puts it in the sequel's background, and the sequel's
+# own story lore carries it forward, so it grows to cover the whole series.
+# An optional `type: setting_lore` step (after the chapters) is only run for a story set in a
+# setting (the Lore tab): it writes what the story adds to the setting's canon, which the
+# setting's later stories read with the rest of its lore.
 pipeline:
   brainstorm:
   plan:
@@ -218,6 +210,12 @@ pipeline:
   title:      # title, teaser, synopsis and author's notes for the finished story
     type: title   # reply must give `Title:`, `Teaser:` (<= 280 chars), `Synopsis:`, `Author's notes:`
     label: Finalise
+  story_lore:   # what the chapters established about the world, carried to a sequel
+    type: story_lore
+    label: Story lore
+  setting_lore:   # what the story adds to its setting's canon, for its other stories
+    type: setting_lore
+    label: Setting lore
   # To add a step, create prompts/<name>.md and list it here, e.g.:
   # titles:
   #   label: Chapter titles

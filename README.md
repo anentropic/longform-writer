@@ -29,7 +29,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
   - Optionally override the model for individual steps.
   - Pick a genre (add your own in the **Genres** tab) and enter your story prompt.
   - Optionally add **Background context**, such as a world, a setting, or an earlier story. It goes into the brainstorm prompt, before the story prompt. It's pre-filled with the genre's.
-  - Optionally pick a **Lore**: a folder of markdown on the story's setting, too big to paste as background, from those listed in `config.yaml`. See [Lore](#lore).
+  - Optionally pick a **Setting** (add your own in the **Lore** tab): a world with more lore than fits in the background, which grows as you write stories in it. See [Lore](#lore).
   - Edit the genre guidance for each step in the boxes on the right. They're pre-filled from the genre, and the edited guidance is what the run uses and saves. Switching genre swaps in the new genre's background and guidance, except where you've written your own.
   - Under *Editor*, tick **Edit each chapter** to have an editor model fix each chapter after it's written (see [The chapter editor](#the-chapter-editor)). The editor model, reasoning and max tokens per reply default to `editor.model`, `editor.reasoning` and `editor.max_tokens` in `config.yaml`. The editor's max tokens is its own: the story's doesn't apply to it.
   - Set the number of **Chapters**.
@@ -38,6 +38,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
 - **Workspace** tab: browse runs and watch progress live. Choosing a run shows, at the top, what's for the whole story: its **Title**, download it as story `.md`, planning `.md`, or a `.zip` bundle with `metadata.json`, tick **Published**, **Copy** it, or **Delete** it. Below are its tabs: **Write** (carrying on, reviewing and reworking steps, and their settings: see [The Write tab](#the-write-tab)), then the story (with chapter links beside it that stay in view as you scroll), the planning (a tab per planning step), the steps, summary, revisions and Edit. Click **↩ Reuse** on a row to copy that run's planner and writer models, genre, background, prompt, settings, mode, editor and per-step models back into the New story form, where you can edit them and generate again. Once a story has a synopsis and author's notes (from the Finalise step), click **➕ Sequel** to do the same, but with those two as the background context and an empty story prompt for you to fill in. See [Sequels](#sequels). Tick **Published** to put a story in the Library (its title is marked 📖 in the list). A story with no title yet is listed by the start of its id, as its header shows it.
 
 A story goes by your own title if you give it one: type it in **Title** and **Save title** (or press Enter), at any time, even while it's being written. It's kept apart from the title Finalise writes, which the story goes by only while it has none of yours: Finalise (or regenerating it) never replaces yours. Clear the box and save to go back to Finalise's. Your title is what the list, the header, the downloads, the Library and a sequel use. A story made from another starts with the other's title (yours, else Finalise's) and a mark as its own: "*Original title* (copy)" (**Copy**, or Apply ticked to a copy), "(fork)" (Fork) or "(sequel)" (Sequel). Change or clear it like any other; a sequel goes by its own Finalise title only once you clear it.
+- **Genres** and **Lore** tabs: the genres and settings the New story form offers. See [Genres](#genres) and [Lore](#lore).
 - **Library** tab: read the published stories. See [The Library](#the-library).
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. When a new version of the app changes the database's layout, it first saves a copy of the database as it was, beside it (e.g. `data/longform.v15.bak.db`, for layout version 15): an older version of the app won't open the upgraded one, so copy that back to return to it. Closing the browser tab doesn't stop a run; **Stop** (on the Write tab, while something's being written) does. If a run fails, is stopped, or the server stops mid-run (the run then shows as *interrupted*), you can **Continue** it, from the first unfinished step.
@@ -58,24 +59,41 @@ Background context goes into the brainstorm prompt, and every step replays the c
 
 A sequel of a sequel gets only its immediate predecessor in full: earlier stories carry over through the author's notes, which Finalise writes with the whole series in mind. The Summary tab says what the steps saw, and **↩ Reuse** on a sequel keeps its previous story.
 
+#### Story lore
+
+**Story lore** (`prompts/story_lore.md`, after Finalise) gathers what the chapters established about the story's world: places, peoples, customs, institutions, history, names and coined terms, and what the plot changed, each with the chapters it comes from. It also lists anything that contradicts the setting's lore or the earlier stories, and the questions about the world the story left open. The characters' arcs stay in the author's notes. It's written by the planner, and reads the whole story, so it costs about the story's size in input tokens: mostly cached, unless the story has lore, which it reads in full where the chapters saw a note, so its input after the planning steps isn't cached.
+
+**➕ Sequel** adds it to the sequel's background, under *Story lore*, so every step of the sequel sees it, the chapters included. The sequel's own Story lore step then carries it forward: it keeps every entry, updates the ones the sequel changed, and adds the sequel's own, each marked with the story it came from. So the record is cumulative: the third story in a series gets what the first established, though it reads only the second in full. You can edit it in the background like the rest, and download it with the planning `.md`.
+
+An older story gets it from **Continue (+ Story lore)**. If edits change the chapters of a finished story, the Write tab suggests regenerating it, as it does Finalise.
+
 ### Lore
 
-For a setting with more worldbuilding than fits in a page of background, list its folder of markdown files (every `.md` under it, but hidden ones) under `lore` in `config.yaml`, by name:
+A **setting** is a world your stories share, with more worldbuilding than fits in a page of background. Settings live in the database, and the **Lore** tab is where you add, edit and delete them: they're listed at the top; click one to edit it below, click **New setting** for a blank form, or **Copy as new** to start a new setting from the one you're editing, then **Save setting**. A setting has:
 
-```yaml
-lore:
-  - name: Paroksha-loka
-    path: ../aporopia/paroksha-loka   # relative to config.yaml
-    glossary: appendices/glossary.md  # optional, within the folder
-```
+- a **Name**, unique whatever its case;
+- its canon: a **Folder** of markdown (every `.md` under it, but hidden ones; a relative path is from `config.yaml`'s folder), and its **Glossary** within the folder (below), or **Canon** written in the tab, or both;
+- what its stories added to it (below).
 
-The New story form's **Lore** dropdown (shown once there's a lore listed) then offers each by name, and **None** (the default). A note under it says how many files the chosen folder has and roughly how many tokens they come to, and whether its glossary (below) is there. A story with lore needs a `type: lore` step in the pipeline (the shipped one has it): without one it's refused, since the chapters would get neither the lore nor a brief.
+The New story form's **Setting** dropdown (shown once there's a setting) offers each, and **None** (the default). A note under it says what the setting's lore holds and roughly how many tokens it comes to, and whether its glossary is there. A story in a setting needs a `type: lore` step in the pipeline (the shipped one has it): without one it's refused, since the chapters would get neither the lore nor a brief.
 
-The planning steps read the lore in full, after the background context, as a sequel's read its previous story. The last of them, **Lore brief** (`prompts/lore_brief.md`, after Characters), writes the story's own reference from it: what the lore says about everything the plan touches, how settled each thing is, the questions the lore leaves open that the story mustn't answer, which terms are the author's and not the characters', and the names. From then on the chapters and Finalise see a note in place of the lore, and work from the brief, which they replay like any planning step: you can review it, and Suggest edits to it, like the plan. Keep a short summary of the setting (a primer) in the background context: every step sees that.
+Settings used to be config.yaml's `lore` list, which it no longer takes: add each entry in the Lore tab, with the same name, folder and glossary. Stories written before keep their lore, and **↩ Reuse** finds their setting by name.
 
-The lore is read when the story starts, and kept with it, so editing the folder later doesn't change the story; **↩ Reuse** and **➕ Sequel** choose the same lore, by name, read again when the new story starts (None, with a warning, if `config.yaml` no longer lists it). Every planning step replays the lore, so each costs its size in input tokens (a 200K-token corpus is about 1.2M tokens over the six planning steps, most of them cached): use a planner whose context holds it with room to spare.
+#### What stories add to a setting
 
-If the lore has a glossary (its `glossary` in `config.yaml`, the path within the folder: `### Term` entries, each optionally followed by an `*Also: alias; alias.*` line, aliases separated by semicolons), the chapter editor gets the entries for the terms each chapter uses, by name or alias, along with the lore brief. `prompts/editor.md` asks it to fix the lore's terms misused or superseded, things the brief marks as rumour or unresolved stated as fact or answered, and author-only terms in the narration.
+The last step of a story in a setting, **Setting lore** (`prompts/setting_lore.md`), writes what the story added to the setting's canon: only what's new, in the lore's own terms, with how settled it is and the chapters it comes from, but not the story's plot or its characters' arcs. Every story started in the setting after that reads it, with the rest of its lore, so the setting's canon grows with each story. It's read from the story as it is now, so editing or regenerating the step changes what later stories get. The Lore tab lists each story's addition under **Added by its stories**: untick one to keep it from new stories. A copy of a finished story starts unticked, since its original adds the same; so does a fork from its Setting lore step. A copy or fork that writes its own Setting lore is ticked if its original is. A story finished without a setting (or older lore) can be added to one with **Add a story to it**: it's given the setting's lore as it is then, read only by the steps it runs from then on, and its Setting lore step is written straight away (with Story lore, if it hasn't one), adding to the setting. A story already in a setting can't be moved to another, since its Setting lore was written from that one's lore, and one with lore from config.yaml's old list can't be added, since its planning steps replay that lore. The Contradictions a lore step lists aren't read with the lore (nor carried into a sequel's background): they're yours to settle (below).
+
+This is separate from a series' [story lore](#story-lore): the setting's additions are for every story in the world, set anywhere and at any time, while a sequel's story lore carries its series' own continuity.
+
+#### Contradictions
+
+Both lore steps end with the **Contradictions** they found between the chapters and the lore. When there are any, the Write tab of a finished story shows **Fix contradictions with the lore**: it fills in a Suggest edits request on the chapters, listing them, for you to edit and send. You then apply or reject the edits as in any round, and regenerate the lore steps afterwards if you like: the button hides once the chapters change, until they're written again.
+
+The planning steps read the lore in full, after the background context, as a sequel's read its previous story. The last of them, **Lore brief** (`prompts/lore_brief.md`, after Characters), writes the story's own reference from it: what the lore says about everything the plan touches, how settled each thing is, the questions the lore leaves open that the story mustn't answer, which terms are the author's and not the characters', and the names. From then on the chapters and Finalise see a note in place of the lore, and work from the brief (Story lore and Setting lore read the lore in full again, to judge what the story added to it and where it contradicts it), which they replay like any planning step: you can review it, and Suggest edits to it, like the plan. Keep a short summary of the setting (a primer) in the background context: every step sees that.
+
+The lore is read when the story starts, and kept with it, so editing the setting or its folder later doesn't change the story; **↩ Reuse** and **➕ Sequel** choose the same setting, read again when the new story starts (None, with a warning, if it's been deleted). Every planning step replays the lore, so each costs its size in input tokens (a 200K-token corpus is about 1.2M tokens over the six planning steps, most of them cached): use a planner whose context holds it with room to spare. Story lore and Setting lore each replay it too, with the whole story: as the chapters saw a note in its place, little of that is cached, so each costs about the lore and the story in input tokens.
+
+If the lore has a glossary (the setting's **Glossary**, the path within the folder: `### Term` entries, each optionally followed by an `*Also: alias; alias.*` line, aliases separated by semicolons), the chapter editor gets the entries for the terms each chapter uses, by name or alias, along with the lore brief. `prompts/editor.md` asks it to fix the lore's terms misused or superseded, things the brief marks as rumour or unresolved stated as fact or answered, and author-only terms in the narration.
 
 The Summary tab and `metadata.json` say which folder was read, and which files.
 
@@ -98,9 +116,11 @@ Each step sends one prompt as the next user turn, and the full conversation so f
 | Critique | `critique.md` | How a human would approach it; LLM tropes to avoid |
 | Final plan | `final_plan.md` | Revised intention and chapter plan |
 | Characters | `characters.md` | Character profiles |
-| Lore brief | `lore_brief.md` | What the story needs from the setting's lore (only for a story with a [lore folder](#lore)) |
+| Lore brief | `lore_brief.md` | What the story needs from the setting's lore (only for a story in a [setting](#lore)) |
 | Chapters | `chapter_first.md`, `chapter.md`, `chapter_last.md` | One turn per chapter |
 | Finalise | `title.md` | A title, a tweet-length teaser, a synopsis, and author's notes summarising the inputs and planning decisions |
+| Story lore | `story_lore.md` | What the chapters established about the world, carried forward to a sequel (see [Story lore](#story-lore)) |
+| Setting lore | `setting_lore.md` | What the story adds to its setting's canon (only for a story in a [setting](#what-stories-add-to-a-setting)) |
 
 When a run is created, its prompts, models and settings are rendered and stored with it. Editing the config later doesn't change existing runs, except for the steps that **Continue** adds.
 
@@ -284,7 +304,7 @@ Unknown placeholders and missing prompt files are reported at startup.
 
 ### Genres
 
-Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. Choose a genre under **Edit genre** to change it, or click **New genre**, then **Save genre**. A genre has:
+Genres live in the database, and the **Genres** tab is where you add, edit, rename and delete them. They're listed at the top; click one to edit it below, click **New genre** for a blank form, or **Copy as new** to start a new genre from the one you're editing (named "… (copy)" until you rename it), then **Save genre**. A genre has:
 
 - a **Name**, what the app calls it: in the dropdowns, the Workspace, the Library and the downloads. Two genres can't share a name (whatever its case), to keep the dropdowns clear.
 - a **Context name**, what the model is told the genre is: it fills the prompts' `{genre_name}` and heads each guidance (`Genre guidance (<context name>):`). Left empty, it's saved as the name; after that, the two are separate, so renaming a genre doesn't change what the model is told. The planning download shows it beside the name when they differ.

@@ -128,15 +128,32 @@ Private Python application (not a published library). Docs live in README.md onl
   so the swap finds it, and unchanged for a `PreviousStory` with no `planning` (the outputs of
   `sequel.context_steps`, e.g. the character sketches, put before its chapters).
   `prompts/title.md` has the author's notes give the characters' arcs, not their sketches
-- A run's `lore` (`Lore`: a folder of markdown from config.yaml's `lore` list, chosen by name,
-  read by `lore.load_lore` when the run starts, with its glossary parsed if the entry's
-  `glossary` names one; stored in `run_lore`, which
-  `get_run` reads and `list_runs` doesn't) follows the background in
+- A run's `lore` (`Lore`: a setting's, chosen by id, read by `lore.load_setting` when the run
+  starts: its folder's markdown (`load_lore`, relative to `Workspace.config_dir`, with its
+  glossary parsed if it names one), its `canon` (`CANON_FILE`), then each included
+  `SettingAddition` (`ADDED_FOLDER`); stored in `run_lore`, with `setting_id` and
+  `adds_to_setting`, which `get_run` reads and `list_runs` doesn't) follows the background in
   `{background_context}` as `prompts.lore_block`, swapped for `lore_note` like a previous
-  story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`). The
+  story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`), but
+  the `LORE_KINDS` steps after the chapters, which judge what the story added to it. The
   `type: lore` step (the lore brief) is planned only for a run with lore. `editor_message` puts
   the glossary entries for the terms a chapter uses (`lore.terms_in`, matching as aporopia's
   glossary hook does) before the chapter; keep `prompts/editor.md`'s mention of them in sync
+- Settings (`domain.Setting`, the `lore_settings` table, the Lore tab) replace config.yaml's
+  old `lore` list (refused, saying so). A setting's additions (`repo.setting_additions`) are
+  read live from its runs' done `setting_lore` steps (`type: setting_lore`, after the chapters,
+  planned only for a run whose lore has a `setting_id`), so edits to one count; `_copy_run`
+  sets a copy's `adds_to_setting` off. The Lore tab's Add story (`attach_story`) sets a
+  finished run without lore in one (`repo.attach_to_setting`, its `Lore.attached` set, so
+  the Summary says only the lore steps read it) and plans and runs its `setting_lore` step
+  through `plan_completion`. Both lore steps' prompts end with a bold
+  **Contradictions** section that `lore.contradictions` parses for the Write tab's Fix
+  contradictions button (`use_contradictions`): keep them in sync
+- The `type: story_lore` step (after the chapters; kind `story_lore`, `pipeline.story_lore`)
+  records what the chapters established about the world. `ui._sequel_background` puts it in a
+  sequel's background under `prompts.STORY_LORE_HEADING`, and `prompts/story_lore.md` has the
+  sequel's own carry it forward (keep the two in sync), so it's cumulative across a series.
+  `revise.stale_after_chapters` flags it, like Finalise, when chapters change after it
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits, and
   its mention of the author's note (`NOTE_HEADING`, an editor round's `request`), in sync with it
@@ -180,9 +197,9 @@ Private Python application (not a published library). Docs live in README.md onl
   tests/test_ui.py); keep all three in step when editing. Tabs: New story, Workspace (every
   run: `render`; its Write tab is the one place to review and rework steps: `send_work` with
   an action, Suggest edits, Editor, Rewrite or Regenerate, chosen as a kind (`WORK_KINDS`)
-  and its switch: `_work_action`, held in the `work_action` State), Library (published runs,
-  `runs.published_at`), Genres. Genre choices are read afresh on load (`load_genres`) and after
-  the Genres tab saves or deletes one
+  and its switch: `_work_action`, held in the `work_action` State), Genres, Lore (settings),
+  Library (published runs, `runs.published_at`). Genre and setting choices are read afresh on
+  load (`load_genres`, `load_settings`) and after their tab saves or deletes one
 - The Library tab's reader (`reader.py`) is one `gr.HTML`: `page_html` builds a page from its
   location (`library`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
   swaps pages by calling `reader_page`, a server function, with a link's `data-nav`. A

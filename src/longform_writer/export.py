@@ -7,7 +7,7 @@ import zipfile
 from dataclasses import asdict, dataclass
 from typing import TYPE_CHECKING, Any
 
-from longform_writer.lore import lore_size, tokens_label
+from longform_writer.lore import ADDED_FOLDER, CANON_FILE, lore_size, tokens_label
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -48,12 +48,19 @@ def marked_title(title: str | None, mark: str) -> str | None:
 
 def story_title(run: RunRecord) -> str:
     """The user's own title, else Finalise's, else a stand-in from the prompt."""
-    if title := run.custom_title or run.title:
-        return title
-    first_line = run.story_prompt.strip().splitlines()[0] if run.story_prompt.strip() else ""
+    return title_of(run.custom_title, run.title, run.story_prompt, run.genre_name)
+
+
+def title_of(
+    custom_title: str | None, title: str | None, story_prompt: str, genre_name: str
+) -> str:
+    """`story_title` from a run's fields, for when the whole run isn't read."""
+    if found := custom_title or title:
+        return found
+    first_line = story_prompt.strip().splitlines()[0] if story_prompt.strip() else ""
     if len(first_line) > _TITLE_MAX:
         first_line = first_line[: _TITLE_MAX - 1].rsplit(" ", 1)[0] + "…"
-    return first_line or f"Untitled {run.genre_name} story"
+    return first_line or f"Untitled {genre_name} story"
 
 
 def models_used(steps: Sequence[StepRecord]) -> list[str]:
@@ -97,20 +104,46 @@ def previous_story_line(previous: PreviousStory, steps: Sequence[StepRecord] = (
     )
 
 
-def lore_line(lore: Lore, *, editor: bool) -> str:
-    """What the steps saw of a setting's lore; `editor`: the story's chapters are edited."""
+def lore_line(lore: Lore, *, editor: bool, lore_steps: bool = False) -> str:
+    """
+    What the steps saw of a setting's lore.
+
+    `editor`: the story's chapters are edited; `lore_steps`: it has Story or Setting lore steps.
+    """
     terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
+    name = f"{lore.name}, " if lore.name else ""
+    size = f"({tokens_label(lore_size(lore))}{terms})"
+    if lore.attached:
+        return (
+            f"*Lore: {name}{_lore_sources(lore)} {size}. The story was added to the setting "
+            "once written: only the lore steps run then read it, in full.*"
+        )
     glossary = (
         " The editor got the glossary entries for the terms each chapter uses."
         if editor and lore.glossary
         else ""
     )
-    name = f"{lore.name}, " if lore.name else ""
+    after = " and the lore steps after the chapters" if lore_steps else ""
     return (
-        f"*Lore: {name}{len(lore.files)} files from `{lore.path}` ({tokens_label(lore_size(lore))}"
-        f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
-        f"Lore brief written from it instead.{glossary}*"
+        f"*Lore: {name}{_lore_sources(lore)} {size}. The planning steps{after} read it in "
+        f"full; the chapters and Finalise saw the Lore brief written from it instead.{glossary}*"
     )
+
+
+def _lore_sources(lore: Lore) -> str:
+    """Where the lore's files came from: the folder, and a setting's canon and additions."""
+    paths = [path for path, _ in lore.files]
+    canon = lore.setting_id is not None and CANON_FILE in paths
+    added = sum(path.startswith(f"{ADDED_FOLDER}/") for path in paths) if lore.setting_id else 0
+    folder = len(paths) - canon - added
+    parts = [f"{folder} files" + (f" from `{lore.path}`" if lore.path else "")] if folder else []
+    if canon:
+        parts.append("its canon")
+    if added:
+        parts.append("1 story's addition" if added == 1 else f"{added} stories' additions")
+    if len(parts) < 2:
+        return parts[0] if parts else "0 files"
+    return f"{', '.join(parts[:-1])} and {parts[-1]}"
 
 
 def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
@@ -150,7 +183,17 @@ def summary_markdown(run: RunRecord, steps: Sequence[StepRecord] = ()) -> str:
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
-        *([lore_line(run.lore, editor=run.editor is not None)] if run.lore else []),
+        *(
+            [
+                lore_line(
+                    run.lore,
+                    editor=run.editor is not None,
+                    lore_steps=any(r.step.kind in ("story_lore", "setting_lore") for r in steps),
+                )
+            ]
+            if run.lore
+            else []
+        ),
         *([previous_story_line(run.previous_story, steps)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),
