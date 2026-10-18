@@ -336,7 +336,7 @@ class TestGenresTab:
     def form(values: list[Any]) -> dict[str, Any]:
         """genre_form's values, by name."""
         editing, name, context_name, background, *rest = values
-        guidance, (note, delete, confirm, title, copy) = rest[:5], rest[5:]
+        guidance, (note, delete, confirm, title, copy, _copied) = rest[:5], rest[5:]
         return {
             "editing": editing,
             "name": name,
@@ -396,7 +396,7 @@ class TestGenresTab:
         assert not (form["delete"] or form["copy"])
         # saving it saves a new genre, leaving Noir as it was
         _list, ids, _new_story, *values = handler(app, "save_genre")(
-            None, NOIR.id, None, "Noir (copy)", "Noir", NOIR_BACKGROUND, *NOIR_GUIDANCE
+            None, NOIR.id, None, None, "Noir (copy)", "Noir", NOIR_BACKGROUND, *NOIR_GUIDANCE
         )
         copied = self.form(values)["editing"]
         assert copied not in (None, NOIR.id) and copied in ids
@@ -408,7 +408,18 @@ class TestGenresTab:
     def test_saving_a_new_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         genre_list, ids, new_story, *values = save_genre(
-            None, NOIR.id, None, "  Gothic ", "", " A crumbling abbey.\n", "Dread.", " ", "", "", ""
+            None,
+            NOIR.id,
+            None,
+            None,
+            "  Gothic ",
+            "",
+            " A crumbling abbey.\n",
+            "Dread.",
+            " ",
+            "",
+            "",
+            "",
         )
         saved = self.form(values)["editing"]  # saving again saves over it
         assert repo.get_genre(saved) == Genre(
@@ -429,7 +440,7 @@ class TestGenresTab:
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         # the form still has its context name
         _list, _ids, new_story, editing, *_ = save_genre(
-            NOIR.id, NOIR.id, None, "Neo-noir", "Noir", "", *NOIR_GUIDANCE
+            NOIR.id, NOIR.id, None, None, "Neo-noir", "Noir", "", *NOIR_GUIDANCE
         )
         assert repo.get_genre(NOIR.id) == Genre(
             "Neo-noir", context_name="Noir", guidance=NOIR.guidance, id=NOIR.id
@@ -444,15 +455,29 @@ class TestGenresTab:
     ):
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         with pytest.raises(gr.Error, match="Give the genre a name"):
-            save_genre(None, NOIR.id, None, "  ", "", "", *NO_GUIDANCE)
+            save_genre(None, NOIR.id, None, None, "  ", "", "", *NO_GUIDANCE)
         with pytest.raises(gr.Error, match="already a genre called 'Noir'"):
-            save_genre(None, NOIR.id, None, "noir", "", "", *NO_GUIDANCE)
+            save_genre(None, NOIR.id, None, None, "noir", "", "", *NO_GUIDANCE)
         with pytest.raises(gr.Error, match="already a genre called 'Plain'"):
-            save_genre(NOIR.id, NOIR.id, None, "Plain", "", "", *NO_GUIDANCE)
+            save_genre(NOIR.id, NOIR.id, None, None, "Plain", "", "", *NO_GUIDANCE)
         save_genre(
-            NOIR.id, NOIR.id, None, "NOIR", "", "", *NO_GUIDANCE
+            NOIR.id, NOIR.id, None, None, "NOIR", "", "", *NO_GUIDANCE
         )  # its own name, in another case
         assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
+
+    def test_copy_as_new_keeps_guidance_for_prompts_without_a_box(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        old = Genre("Old", context_name="Old", guidance={"epilogue": "Tie it up."})
+        repo.save_genre(old)
+        app = build_app(workspace, repo, jobs)
+        *_form, copied = handler(app, "copy_genre")(old.id)
+        assert copied == old.id
+        _list, _ids, _new_story, saved, *_ = handler(app, "save_genre")(
+            None, None, None, copied, "Old (copy)", "", "", *NO_GUIDANCE
+        )
+        genre = repo.get_genre(saved)
+        assert genre is not None and genre.guidance == {"epilogue": "Tie it up."}
 
     def test_guidance_for_prompts_without_a_box_is_kept(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
@@ -466,7 +491,7 @@ class TestGenresTab:
         assert form["guidance"] == ["", "Be bleak.", "", "", ""]
         assert "guidance for `epilogue`, which no prompt in the pipeline takes now" in form["note"]
 
-        handler(app, "save_genre")(old.id, None, None, "Old", "", "", *NO_GUIDANCE)
+        handler(app, "save_genre")(old.id, None, None, None, "Old", "", "", *NO_GUIDANCE)
         assert repo.get_genre(old.id) == Genre(
             "Old", context_name="Old", guidance={"epilogue": "Tie it up."}, id=old.id
         )
@@ -842,7 +867,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
         "editor_model": editor_model,
         "previous_story": previous,
         "writer_sees_all": sees_all,
-        "lore": lore,
+        "lore": lore.value,  # its choices read afresh, e.g. added in another browser tab
         "selected": selected,
         "tabs": tabs,
         "planner": planner,
@@ -894,6 +919,7 @@ def test_reuse_carries_the_storys_genre_over_not_the_genres_tabs(
     gen = workspace.config.run_defaults
     new_story = [*values[2:]]  # the form's fields
     new_story[2] = form["genre"].value
+    new_story[16] = form["lore"]
     _tabs, run_id, _ = handler(app, "start_run")(*new_story)
     jobs.wait(run_id, timeout=10)
     run = repo.get_run(run_id)
@@ -1053,6 +1079,7 @@ def test_generating_a_sequel_keeps_its_previous_story(
     write_chapters(repo, 4)
     values = handler(app, "select_in_table")(["run1"], select(0, 1))[2:]
     values[2] = values[2].value  # the genre: the story's
+    values[16] = values[16].value  # the setting
     values[5] = "What came next."  # the story prompt
     values[15] = True  # writer sees all
     _tabs, run_id, _ = handler(app, "start_run")(*values)

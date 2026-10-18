@@ -122,7 +122,7 @@ _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
 
 
 def _is_contradictions(heading: str) -> bool:
-    return heading.strip("*_: ").casefold().startswith(CONTRADICTIONS_HEADING.casefold())
+    return heading.strip("*_:. ").casefold() == CONTRADICTIONS_HEADING.casefold()
 
 
 def _contradictions_section(lines: Sequence[str]) -> tuple[int, list[str], int] | None:
@@ -132,7 +132,9 @@ def _contradictions_section(lines: Sequence[str]) -> tuple[int, list[str], int] 
     Under a markdown heading it runs to the next heading as high as its own; in bold, to
     the end (the prompts ask for it last), since bold lines inside it may be its own.
     """
-    for i, line in enumerate(lines):
+    # the last: the prompts ask for it at the end
+    for i in reversed(range(len(lines))):
+        line = lines[i]
         if (md := _MARKDOWN_HEADING.match(line)) and _is_contradictions(md.group(2)):
             level = len(md.group(1))
             end = next(

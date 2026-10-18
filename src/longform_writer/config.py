@@ -278,6 +278,9 @@ class AppConfig(_Strict):
     @classmethod
     def _no_lore_list(cls, data: object) -> object:
         if isinstance(data, dict) and "lore" in data:
+            raw = cast("dict[str, object]", data)
+            if not raw["lore"]:  # the empty list config.yaml used to have
+                return {k: v for k, v in raw.items() if k != "lore"}
             raise ValueError(
                 "lore is kept in the database now, as settings (the Lore tab): add each "
                 "`lore` entry there (its name, folder and glossary), then remove `lore`"

@@ -300,6 +300,8 @@ class TestLore:
         config = MINIMAL_CONFIG + "lore:\n  - name: World\n    path: ../world\n"
         with pytest.raises(ConfigError, match=r"as settings \(the Lore tab\)"):
             load_workspace(write_workspace(tmp_path, config=config))
+        # the empty list config.yaml used to have is fine
+        load_workspace(write_workspace(tmp_path, config=MINIMAL_CONFIG + "lore: []\n"))
 
     def test_settings_folders_are_from_the_configs_folder(self, tmp_path: Path):
         assert load_workspace(write_workspace(tmp_path)).config_dir == tmp_path.resolve()
