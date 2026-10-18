@@ -48,12 +48,19 @@ def marked_title(title: str | None, mark: str) -> str | None:
 
 def story_title(run: RunRecord) -> str:
     """The user's own title, else Finalise's, else a stand-in from the prompt."""
-    if title := run.custom_title or run.title:
-        return title
-    first_line = run.story_prompt.strip().splitlines()[0] if run.story_prompt.strip() else ""
+    return title_of(run.custom_title, run.title, run.story_prompt, run.genre_name)
+
+
+def title_of(
+    custom_title: str | None, title: str | None, story_prompt: str, genre_name: str
+) -> str:
+    """`story_title` from a run's fields, for when the whole run isn't read."""
+    if found := custom_title or title:
+        return found
+    first_line = story_prompt.strip().splitlines()[0] if story_prompt.strip() else ""
     if len(first_line) > _TITLE_MAX:
         first_line = first_line[: _TITLE_MAX - 1].rsplit(" ", 1)[0] + "…"
-    return first_line or f"Untitled {run.genre_name} story"
+    return first_line or f"Untitled {genre_name} story"
 
 
 def models_used(steps: Sequence[StepRecord]) -> list[str]:
@@ -109,8 +116,8 @@ def lore_line(lore: Lore, *, editor: bool) -> str:
     source = f" from `{lore.path}`" if lore.path else ""
     return (
         f"*Lore: {name}{len(lore.files)} files{source} ({tokens_label(lore_size(lore))}"
-        f"{terms}). The planning steps read it in full; the chapters and Finalise saw the "
-        f"Lore brief written from it instead.{glossary}*"
+        f"{terms}). The planning steps and the lore steps after the chapters read it in full; "
+        f"the chapters and Finalise saw the Lore brief written from it instead.{glossary}*"
     )
 
 

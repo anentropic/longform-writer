@@ -38,7 +38,7 @@ from longform_writer.domain import (
     Usage,
     VersionSource,
 )
-from longform_writer.export import story_title
+from longform_writer.export import title_of
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
@@ -1592,7 +1592,7 @@ class Repository:
         with self._connect() as conn:
             rows = conn.execute(
                 """SELECT runs.id, runs.created_at, runs.custom_title, runs.title,
-                    run_lore.adds_to_setting, steps.output
+                    runs.story_prompt, runs.genre_name, run_lore.adds_to_setting, steps.output
                 FROM run_lore
                 JOIN runs ON runs.id = run_lore.run_id
                 JOIN steps ON steps.run_id = runs.id AND steps.kind = 'setting_lore'
@@ -1608,7 +1608,9 @@ class Repository:
             additions.append(
                 SettingAddition(
                     run_id=row["id"],
-                    title=story_title(run) if (run := self.get_run(row["id"])) else row["id"][:8],
+                    title=title_of(
+                        row["custom_title"], row["title"], row["story_prompt"], row["genre_name"]
+                    ),
                     text=row["output"],
                     included=bool(row["adds_to_setting"]),
                     created_at=created_at,

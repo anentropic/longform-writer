@@ -134,7 +134,8 @@ Private Python application (not a published library). Docs live in README.md onl
   `SettingAddition` (`ADDED_FOLDER`); stored in `run_lore`, with `setting_id` and
   `adds_to_setting`, which `get_run` reads and `list_runs` doesn't) follows the background in
   `{background_context}` as `prompts.lore_block`, swapped for `lore_note` like a previous
-  story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`). The
+  story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`), but
+  the `LORE_KINDS` steps after the chapters, which judge what the story added to it. The
   `type: lore` step (the lore brief) is planned only for a run with lore. `editor_message` puts
   the glossary entries for the terms a chapter uses (`lore.terms_in`, matching as aporopia's
   glossary hook does) before the chapter; keep `prompts/editor.md`'s mention of them in sync
