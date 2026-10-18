@@ -38,6 +38,7 @@ from longform_writer.domain import (
     Usage,
     VersionSource,
 )
+from longform_writer.export import story_title
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
@@ -1595,7 +1596,7 @@ class Repository:
                 FROM run_lore
                 JOIN runs ON runs.id = run_lore.run_id
                 JOIN steps ON steps.run_id = runs.id AND steps.kind = 'setting_lore'
-                WHERE run_lore.setting_id = ? AND steps.status = 'done'
+                WHERE run_lore.setting_id = ? AND steps.status IN ('done', 'review')
                     AND steps.output IS NOT NULL
                 ORDER BY runs.created_at""",
                 (setting_id,),
@@ -1607,7 +1608,7 @@ class Repository:
             additions.append(
                 SettingAddition(
                     run_id=row["id"],
-                    title=row["custom_title"] or row["title"] or row["id"][:8],
+                    title=story_title(run) if (run := self.get_run(row["id"])) else row["id"][:8],
                     text=row["output"],
                     included=bool(row["adds_to_setting"]),
                     created_at=created_at,
@@ -1688,10 +1689,12 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
         (now, now, run_id, new_id),
     )
     # the same story's lore again: it adds to its setting once the user says so (Lore tab);
-    # until its setting lore's written, the copy will write its own, which adds as the original's
+    # until its setting lore's written (in review counts), the copy will write its own, which
+    # adds as the original's
     conn.execute(
         """UPDATE run_lore SET adds_to_setting = 0 WHERE run_id = ? AND EXISTS (
-            SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore' AND status = 'done')""",
+            SELECT 1 FROM steps WHERE run_id = ? AND kind = 'setting_lore'
+                AND output IS NOT NULL)""",
         (new_id, new_id),
     )
 

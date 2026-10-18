@@ -1050,7 +1050,9 @@ def _text_problem(step: PlannedStep, result: AgentRunResult[str]) -> str | None:
         # judged on its format rather than its length
         parsed = parse_finalise(output)
         return parsed if isinstance(parsed, str) else None
-    if len(output) < step.settings.min_response_chars:
+    # a lore step's reply is as long as what the story established: a little is fine
+    least = 1 if step.kind in LORE_KINDS else step.settings.min_response_chars
+    if len(output) < least:
         return (
             f"response too short ({len(output)} chars, "
             f"need at least {step.settings.min_response_chars})" + _quote(output)

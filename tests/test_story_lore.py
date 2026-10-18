@@ -186,3 +186,12 @@ async def test_continue_adds_it_to_an_older_story(
     start, added = plan_completion(lore_workspace, run, steps)
     assert start == len(steps) + 1
     assert [(s.kind, s.label) for s in added] == [("story_lore", "Story lore")]
+
+
+@pytest.mark.anyio
+async def test_a_short_one_is_fine(repo: Repository, lore_workspace: Workspace):
+    run_id = new_run(repo, lore_workspace)
+    await generate_run(run_id, repo, lore_llm("- A tower (ch. 2)."))
+    run = repo.get_run(run_id)
+    assert run is not None and run.status == "completed"
+    assert story_lore(repo.get_steps(run_id)) == "- A tower (ch. 2)."

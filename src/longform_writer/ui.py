@@ -789,6 +789,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 )
                 # the id of the genre the form is editing (None: a new one)
                 editing_genre = gr.State(None)
+                # the genre Copy as new copied: its guidance for prompts without a box is kept
+                copied_genre = gr.State(None)
                 # the listed genres' ids, by row; a row chosen is edited in the form below
                 genre_ids = gr.State([g.id for g in genres])
                 genre_list = gr.Dataframe(
@@ -1442,7 +1444,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 previous,
                 previous.writer_sees_all if previous else False,
                 # read again from the folder when the story starts
-                _reused_setting(run, repo.list_settings()),
+                gr.Dropdown(
+                    choices=_setting_choices(settings := repo.list_settings()),
+                    value=_reused_setting(run, settings),
+                    visible=bool(settings),
+                ),
                 s.planner_reasoning or DEFAULT_CHOICE,
                 s.writer_reasoning or DEFAULT_CHOICE,
                 (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
@@ -2491,6 +2497,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(visible=False),
                 _genre_form_title(editing, copy_of=shown.name if copy else None),
                 gr.Button(visible=editing is not None),
+                chosen.id if chosen is not None and copy else None,
             ]
 
         def pick_genre(genre_id: str | None) -> list[Any]:
@@ -2519,6 +2526,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             editing: str | None,
             new_story_genre: str | None,
             carried: StoryGenre | None,
+            copied: str | None,
             name: str | None,
             context_name: str | None,
             context: str | None,
@@ -2535,11 +2543,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             previous = repo.get_genre(editing) if editing else None
             if editing and previous is None:
                 raise gr.Error("The genre you were editing no longer exists")
-            # keep guidance for prompts the form has no box for (see _unused_guidance_note)
+            # keep guidance for prompts the form has no box for (see _unused_guidance_note),
+            # a copy's from the genre it copied
+            source = previous or (repo.get_genre(copied) if copied else None)
             slots = {prompt_name for prompt_name, _ in guidance_slots}
-            kept = {
-                k: v for k, v in (previous.guidance if previous else {}).items() if k not in slots
-            }
+            kept = {k: v for k, v in (source.guidance if source else {}).items() if k not in slots}
             saved = Genre(
                 id=previous.id if previous else new_genre_id(),
                 name=name,
@@ -2932,6 +2940,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             confirm_delete_genre_btn,
             genre_form_title,
             copy_genre_btn,
+            copied_genre,
         ]
         genre_list.select(select_genre, inputs=genre_ids, outputs=genre_form_outputs)
         new_genre_btn.click(new_genre, outputs=genre_form_outputs)
@@ -2942,6 +2951,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 editing_genre,
                 genre,
                 story_genre,
+                copied_genre,
                 genre_name_box,
                 genre_context_box,
                 genre_background_box,

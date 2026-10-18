@@ -164,6 +164,16 @@ class TestContradictions:
         assert contradictions(text) is not None
         assert "Chapter 2 calls the sea salt." in (contradictions(text) or "")
 
+    def test_the_last_heading_called_just_that(self):
+        text = (
+            "**Beliefs**\n\n- **Contradictions of the Old Faith**: its paradoxes.\n\n"
+            "**Contradictions**\n\n- Chapter 2 calls the sea salt.\n"
+        )
+        assert contradictions(text) == "- Chapter 2 calls the sea salt."
+        assert without_contradictions(text) == (
+            "**Beliefs**\n\n- **Contradictions of the Old Faith**: its paradoxes."
+        )
+
     def test_a_markdown_heading_to_the_next_as_high(self):
         text = "## Places\n\n- A.\n\n## Contradictions\n\n### Ch 1\n\n- B.\n\n## After\n\n- C."
         assert contradictions(text) == "### Ch 1\n\n- B."
@@ -241,12 +251,17 @@ async def test_a_story_adds_to_its_setting_for_the_next(
     repo.set_adds_to_setting("first", True)
     repo.fork_run(first, "fork", chapter.step.index)
     repo.fork_run(first, "late fork", record.step.index)  # the same setting lore, in review
-    # so does a copy of a story not finished yet
+    # so does a copy of a story not finished yet; one of its Setting lore in review is the same
     repo.copy_run("fork", "copy of fork")
+    repo.copy_run("late fork", "copy of late fork")
     with sqlite3.connect(repo.path) as conn:
         flags = dict(conn.execute("SELECT run_id, adds_to_setting FROM run_lore").fetchall())
     assert (flags["fork"], flags["unticked fork"], flags["late fork"]) == (1, 0, 0)
-    assert flags["copy of fork"] == 1
+    assert (flags["copy of fork"], flags["copy of late fork"]) == (1, 0)
+    # a Setting lore back in review still adds what it said
+    assert [
+        a.run_id for a in repo.setting_additions(setting.id) if a.run_id.startswith("late")
+    ] == ["late fork"]
 
 
 @pytest.mark.anyio
