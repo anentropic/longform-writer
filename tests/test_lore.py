@@ -10,7 +10,7 @@ from longform_writer import lore as lore_module
 from longform_writer.config import load_workspace
 from longform_writer.domain import GlossaryTerm, Lore, NewRun
 from longform_writer.editor import editor_message
-from longform_writer.export import metadata, summary_markdown
+from longform_writer.export import lore_line, metadata, summary_markdown
 from longform_writer.lore import LoreError, load_lore, parse_glossary, terms_in
 from longform_writer.pipeline import generate_run, plan_completion, plan_steps, revision_history
 from longform_writer.prompts import GLOSSARY_HEADING, lore_block, lore_note
@@ -399,3 +399,11 @@ def test_a_copy_keeps_the_lore(repo: Repository, lore_workspace: Workspace):
     assert copy is not None and copy.lore == LORE
     repo.delete_run(run_id)
     assert repo.get_run("copy") is not None
+
+
+def test_the_lore_line_names_lore_steps_only_when_there_are_some():
+    lore = Lore(path="/lore", files=(("a.md", "A."),))
+    assert "lore steps" not in lore_line(lore, editor=False)
+    assert "The planning steps and the lore steps after the chapters read it in full" in (
+        lore_line(lore, editor=False, lore_steps=True)
+    )

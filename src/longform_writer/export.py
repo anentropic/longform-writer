@@ -104,8 +104,12 @@ def previous_story_line(previous: PreviousStory, steps: Sequence[StepRecord] = (
     )
 
 
-def lore_line(lore: Lore, *, editor: bool) -> str:
-    """What the steps saw of a setting's lore; `editor`: the story's chapters are edited."""
+def lore_line(lore: Lore, *, editor: bool, lore_steps: bool = False) -> str:
+    """
+    What the steps saw of a setting's lore.
+
+    `editor`: the story's chapters are edited; `lore_steps`: it has Story or Setting lore steps.
+    """
     terms = f", with {len(lore.glossary)} glossary terms" if lore.glossary else ""
     glossary = (
         " The editor got the glossary entries for the terms each chapter uses."
@@ -114,9 +118,10 @@ def lore_line(lore: Lore, *, editor: bool) -> str:
     )
     name = f"{lore.name}, " if lore.name else ""
     source = f" from `{lore.path}`" if lore.path else ""
+    after = " and the lore steps after the chapters" if lore_steps else ""
     return (
         f"*Lore: {name}{len(lore.files)} files{source} ({tokens_label(lore_size(lore))}"
-        f"{terms}). The planning steps and the lore steps after the chapters read it in full; "
+        f"{terms}). The planning steps{after} read it in full; "
         f"the chapters and Finalise saw the Lore brief written from it instead.{glossary}*"
     )
 
@@ -158,7 +163,17 @@ def summary_markdown(run: RunRecord, steps: Sequence[StepRecord] = ()) -> str:
     parts = [
         "## Background context",
         _quote(run.background) if run.background else "*None*",
-        *([lore_line(run.lore, editor=run.editor is not None)] if run.lore else []),
+        *(
+            [
+                lore_line(
+                    run.lore,
+                    editor=run.editor is not None,
+                    lore_steps=any(r.step.kind in ("story_lore", "setting_lore") for r in steps),
+                )
+            ]
+            if run.lore
+            else []
+        ),
         *([previous_story_line(run.previous_story, steps)] if run.previous_story else []),
         "## Story prompt",
         _quote(run.story_prompt),

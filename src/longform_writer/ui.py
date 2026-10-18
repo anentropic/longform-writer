@@ -3988,18 +3988,15 @@ def _has_sequel_background(run: RunRecord) -> bool:
 
 def _reused_setting(run: RunRecord, settings: Sequence[Setting]) -> str:
     """
-    The Setting choice that reuses `run`'s: by id (by name, for older runs), if it's there.
+    The Setting choice that reuses `run`'s, if it's there: by id, else by name.
 
-    Its lore is read again when the new story starts.
+    By name for older runs, and for a setting deleted and made again. Its lore is read again
+    when the new story starts.
     """
     if run.lore is None:
         return NO_SETTING
     found = next((s for s in settings if s.id == run.lore.setting_id), None) or next(
-        (
-            s
-            for s in settings
-            if run.lore.setting_id is None and s.name.casefold() == run.lore.name.casefold()
-        ),
+        (s for s in settings if run.lore.name and s.name.casefold() == run.lore.name.casefold()),
         None,
     )
     if found is None:
