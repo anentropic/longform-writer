@@ -131,21 +131,33 @@ def _file_name(title: str) -> str:
 _MARKDOWN_HEADING = re.compile(r"^\s*(#{1,6})\s+(.+?)\s*#*\s*$")
 _BOLD_HEADING = re.compile(r"^\s*(?:[-*+]\s+)?\*\*(.+?)\*\*:?(.*)$")
 CONTRADICTIONS_HEADING = "Contradictions"
-# a section saying there are none: its first line says so (then whatever after a stop, a
-# dash or a comma, as in "None: the chapters keep to it.", unless it goes on "but …"), and
-# it lists nothing
+# a section saying there are none: its first line says so, as in "None found." or "None:
+# the chapters keep to it.", without going on to one ("…, but chapter 3 …"), and it lists
+# nothing; a contradiction missed hides the Fix contradictions button (and is shared as
+# lore), so when in doubt it's one
 _NOTHING = re.compile(
     r"\W*(?:none|nothing|n/?a|there (?:are|were) none|"
-    r"(?:i found |there (?:are|were) )?no contradictions\b[^.!:;,\u2014\u2013]*?)"
-    r"(?:\s+(?:found|identified|noted|to note)\b[^.!:;,\u2014\u2013]*?)?\s*\**\s*"
-    r"(?:[.!:;\u2014\u2013-].*|,(?!\s*(?:but|except|however|though|although|apart|save)\b).*)?",
+    r"(?:i found |there (?:are|were) )?no contradictions)\b(.*)",
+    re.IGNORECASE,
+)
+_GOES_ON = re.compile(
+    r"\b(?:but|except|however|though|although|apart|save|yet|whereas|while|one|only|other)\b"
+    r"|;|:.*:",
     re.IGNORECASE,
 )
 _BULLET = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
 
 
+# the heading, maybe worded as "Contradictions found" or "Contradictions with the lore",
+# but not "Contradictions of the Old Faith", a heading of the lore's own
+_HEADING = re.compile(
+    rf"{CONTRADICTIONS_HEADING}(?:\s+(?:found|noted|identified|with\b.*)|\s*\(.*\))?",
+    re.IGNORECASE,
+)
+
+
 def _is_contradictions(heading: str) -> bool:
-    return heading.strip("*_:. ").casefold() == CONTRADICTIONS_HEADING.casefold()
+    return _HEADING.fullmatch(heading.strip("*_:. ")) is not None
 
 
 def _contradictions_section(lines: Sequence[str]) -> tuple[int, list[str], int] | None:
@@ -181,7 +193,11 @@ def contradictions(text: str) -> str | None:
     found = "\n".join(section[1]).strip()
     first, _, rest = found.partition("\n")
     # the first line may be the bullet saying there are none
-    if not found or (_NOTHING.fullmatch(first) and not _BULLET.search(rest)):
+    if not found or (
+        (nothing := _NOTHING.fullmatch(first))
+        and not _GOES_ON.search(nothing.group(1))
+        and not _BULLET.search(rest)
+    ):
         return None
     return found
 
