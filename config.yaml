@@ -140,8 +140,9 @@ models:
     efforts: [none, low, medium]
     openrouter_reasoning: {enabled: false}
 
-# Defaults for new runs, each changeable in the New story form. The planner writes every
-# step except the chapters and Finalise (brainstorm, plan, ...), the writer writes those. `reasoning` (none, minimal, low, medium, high, xhigh, max) replaces the model's
+# Defaults for new runs, each changeable in the New story form. The planner writes the
+# planning steps (brainstorm, plan, ...), the writer the chapters, Finalise and the lore
+# steps after them. `reasoning` (none, minimal, low, medium, high, xhigh, max) replaces the model's
 # own effort from `models`; unset, each model uses its own. A pipeline step's own `model`
 # and `reasoning` (below) take precedence.
 planner:
