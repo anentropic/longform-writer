@@ -4151,7 +4151,8 @@ def _contradictions(
     if run.status == "completed" and review is None:
         chapters = [r for r in steps if r.step.kind == "chapter" and r.output]
         return (found, chapters) if (found := _lore_contradictions(steps)) else ([], [])
-    if any(r.step.kind == "chapter" and r.output for r in steps):
+    # a chapter drafted counts, in review or not yet accepted: it was written from the plan
+    if any(r.step.kind == "chapter" and r.latest_text for r in steps):
         return [], []
     brief = next(
         (
