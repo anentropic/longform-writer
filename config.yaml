@@ -124,6 +124,12 @@ models:
   mistralai/mistral-large-4-0:
     efforts: [none, high]
     openrouter_reasoning: {enabled: false} # on by default, at high effort
+  google/gemma-4-31b-it:                  # open weights, very cheap; 256K context
+    efforts: [none, high]                 # thinking is only on or off
+    openrouter_reasoning: {enabled: false} # off by default
+  google/gemma-4-26b-a4b-it:              # MoE, faster and cheaper than gemma-4-31b-it
+    efforts: [none, high]                 # thinking is only on or off
+    openrouter_reasoning: {enabled: false} # off by default
   nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
     efforts: [none, medium, high]
     openrouter_reasoning: {enabled: false}
