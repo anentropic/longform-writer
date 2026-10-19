@@ -223,7 +223,8 @@ def plan_steps(
     Expand the configured pipeline into concrete steps with rendered prompts and models.
 
     Model priority per step: run override (keyed by step name) > step config > the run's
-    default: `writer_model` for chapters and Finalise, `planner_model` for every other step.
+    default: `writer_model` for the chapters, Finalise and the lore steps after them,
+    `planner_model` for every other step.
     `genre_name` is the name the prompts get (a genre's context name, not the app's), and
     genre guidance maps prompt names to text for their {genre_guidance} slot.
     A `type: lore` step (the lore brief) is only for a run with lore, and a `type:
