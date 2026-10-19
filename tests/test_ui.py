@@ -1380,6 +1380,7 @@ VIEW = [
     "cancel",
     "send",
     "contradictions",
+    "contradictions_text",
     "settings_panel",
     "settings_steps",
     "settings_btn",

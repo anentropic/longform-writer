@@ -143,7 +143,8 @@ class StepConfig(_Strict):
     @property
     def uses_writer(self) -> bool:
         """Whether the run's writer (model and reasoning), not the planner, is the default."""
-        return self.type in ("chapters", "title")
+        # the lore steps too: they read the whole story, which the writer knows best
+        return self.type in ("chapters", "title", "story_lore", "setting_lore")
 
 
 class EditorConfig(_Strict):
