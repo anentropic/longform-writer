@@ -12,7 +12,12 @@ from longform_writer.jobs import JobManager
 from longform_writer.lore import LoreError, contradictions, load_setting, without_contradictions
 from longform_writer.pipeline import generate_run, plan_steps
 from longform_writer.revise import apply_decisions
-from longform_writer.ui import CONTRADICTIONS_REQUEST, SUGGEST_EDITS, build_app
+from longform_writer.ui import (
+    CONTRADICTIONS_REQUEST,
+    PLAN_CONTRADICTIONS_REQUEST,
+    SUGGEST_EDITS,
+    build_app,
+)
 
 from .conftest import (
     NOIR,
@@ -494,7 +499,7 @@ class TestFixContradictions:
             "Chapters have changed since Setting lore: choose it and **Regenerate**"
             in (view["work_header"])
         )
-        with pytest.raises(gr.Error, match="found no contradictions"):
+        with pytest.raises(gr.Error, match="No contradictions with the lore were found"):
             handler(app, "use_contradictions")("first")
 
     @pytest.mark.anyio
@@ -508,8 +513,47 @@ class TestFixContradictions:
         await generate_run(new_run(repo, setting_workspace, "first", lore), repo, llm)
         app = build_app(setting_workspace, repo, jobs)
         assert not rendered(app, "first")["contradictions"].visible
-        with pytest.raises(gr.Error, match="found no contradictions"):
+        with pytest.raises(gr.Error, match="No contradictions with the lore were found"):
             handler(app, "use_contradictions")("first")
+
+    def test_the_lore_briefs_fill_a_request_for_the_plan(
+        self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
+    ):
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        new_run(repo, setting_workspace, "first", setting_lore(repo, setting_workspace, setting))
+        steps = repo.get_steps("first")
+        brief = next(r for r in steps if r.step.name == "lore_brief")
+        before = [r for r in steps if r.step.index < brief.step.index]
+        for record in before:
+            repo.promote_step("first", record.step.index, output="Done.")
+        found = "- The plan calls the sea salt; the canon says it's sweet. Keep it sweet."
+        repo.add_version(
+            "first",
+            brief.step.index,
+            source="writer",
+            model_id="run/model",
+            output=f"**Places**\n\n- The harbour.\n\n**Contradictions**\n\n{found}",
+        )
+        repo.set_step_status("first", brief.step.index, "review")
+        repo.set_status("first", "awaiting_review")
+        app = build_app(setting_workspace, repo, jobs)
+        view = rendered(app, "first")
+        assert view["contradictions"].label == "Contradictions with the lore (Lore brief: 1)"
+        assert view["contradictions_text"].startswith(f"**Lore brief**\n\n{found}")
+        assert "Brainstorm, Plan, on the story's planner model" in view["contradictions_text"]
+
+        _kind, _editor, _from_text, _action, chosen, box = handler(app, "use_contradictions")(
+            "first"
+        )
+        assert chosen == [r.step.index for r in before]
+        assert box.value == f"{PLAN_CONTRADICTIONS_REQUEST}\n\nFrom Lore brief:\n\n{found}"
+
+        # once the plan changes, the brief is out of date: hidden until it's written again
+        repo.add_version(
+            "first", before[-1].step.index, source="revision", model_id="m", output="Fixed."
+        )
+        assert not rendered(app, "first")["contradictions"].visible
 
 
 def test_additions_with_the_same_title_are_told_apart():
