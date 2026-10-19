@@ -130,6 +130,9 @@ models:
   google/gemma-4-26b-a4b-it:              # MoE, faster and cheaper than gemma-4-31b-it
     efforts: [none, high]                 # thinking is only on or off
     openrouter_reasoning: {enabled: false} # off by default
+  inception/mercury-3:                    # diffusion LLM, very fast and cheap; 1M context
+    efforts: [none, low, medium, high]    # none is Inception's instant mode
+    openrouter_reasoning: {effort: low}   # its default; instant may not take tool calls
   nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
     efforts: [none, medium, high]
     openrouter_reasoning: {enabled: false}
