@@ -146,9 +146,10 @@ Private Python application (not a published library). Docs live in README.md onl
   sets a copy's `adds_to_setting` off. The Lore tab's Add story (`attach_story`) sets a
   finished run without lore in one (`repo.attach_to_setting`, its `Lore.attached` set, so
   the Summary says only the lore steps read it) and plans and runs its `setting_lore` step
-  through `plan_completion`. Both lore steps' prompts end with a bold
-  **Contradictions** section that `lore.contradictions` parses for the Write tab's
-  Contradictions with the lore accordion and its button (`use_contradictions`): keep them in sync
+  through `plan_completion`. Both lore steps' prompts, and `prompts/lore_brief.md` (the
+  plan's, before any chapter: `ui._contradictions`), end with a bold **Contradictions**
+  section that `lore.contradictions` parses for the Write tab's Contradictions with the lore
+  accordion and its button (`use_contradictions`): keep them in sync
 - The `type: story_lore` step (after the chapters; kind `story_lore`, `pipeline.story_lore`)
   records what the chapters established about the world. `ui._sequel_background` puts it in a
   sequel's background under `prompts.STORY_LORE_HEADING`, and `prompts/story_lore.md` has the
