@@ -12,4 +12,6 @@ Then cover:
 - Names: the names the story uses, and the conventions for coining new ones.
 - Superseded material: older terms or framings the lore says were replaced, with what replaced them.
 
+Then check the final plan and the characters against the lore. End with the heading **Contradictions** on a line of its own, and under it anything in them that conflicts with the lore (a fact, a custom, a name, something the lore leaves open or marks as rumour that the plan settles, an author-only term a character would say), one bullet each, naming the chapter or character and quoting both sides, then saying how the story keeps to the lore instead. The chapters will follow the brief where it and the plan differ. Write "None." under it if there are none.
+
 Use a heading per topic. Length is fine here, since the brief stands in for the lore for the rest of the story, but don't restate the plan or the characters. Don't invent lore: where the story needs something the lore doesn't cover, say so, and propose how to fill the gap in keeping with it.
