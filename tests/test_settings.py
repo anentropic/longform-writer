@@ -468,7 +468,7 @@ class TestFixContradictions:
         app = build_app(setting_workspace, repo, jobs)
         view = rendered(app, "first")
         assert view["contradictions"].visible
-        assert view["contradictions"].label == "Contradictions with the lore (1 found)"
+        assert view["contradictions"].label == "Contradictions with the lore (Setting lore: 1)"
         assert view["contradictions_text"].startswith(
             "**Setting lore**\n\n- Chapter 2 calls the sea salt; the canon says it's sweet."
         )

@@ -293,14 +293,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 value=config.planner_model,
                                 allow_custom_value=True,
                                 label="Planner model",
-                                info="Every step but the chapters and Finalise",
+                                info="The planning steps: every step but the chapters, "
+                                "Finalise and the lore steps",
                             )
                             writer_model = gr.Dropdown(
                                 model_choices,
                                 value=config.writer_model,
                                 allow_custom_value=True,
                                 label="Writer model",
-                                info="The chapters and Finalise",
+                                info="The chapters, Finalise and the lore steps after them",
                             )
                         with gr.Row():
                             planner_reasoning = gr.Dropdown(
@@ -2203,7 +2204,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run = repo.get_run(run_id) if run_id else None
             if run is not None:
                 gr.Info(
-                    f"Filled in a Suggest edits request for the {len(chapters)} chapters, with "
+                    f"Filled in a Suggest edits request for {len(chapters)} "
+                    f"chapter{'' if len(chapters) == 1 else 's'}, with "
                     f"{_revise_model(run)}: check it (or choose another model), then Send. "
                     "Nothing changes until you apply the edits it proposes"
                 )
@@ -4108,9 +4110,10 @@ CONTRADICTIONS_REQUEST = (
 
 def _contradictions_view(found: Sequence[tuple[str, str]]) -> list[Any]:
     """The Write tab's Contradictions accordion, shown with what was found, and its text."""
-    count = sum(max(1, len(_LISTED.findall(text))) for _, text in found)
+    # by step: Story lore and Setting lore often find the same ones
+    counts = ", ".join(f"{label}: {max(1, len(_LISTED.findall(text)))}" for label, text in found)
     return [
-        gr.Accordion(label=f"Contradictions with the lore ({count} found)", visible=bool(found)),
+        gr.Accordion(label=f"Contradictions with the lore ({counts})", visible=bool(found)),
         "\n\n".join(f"**{label}**\n\n{text}" for label, text in found)
         + (
             "\n\n*The button fills in a Suggest edits request for every chapter, listing "
@@ -4122,8 +4125,8 @@ def _contradictions_view(found: Sequence[tuple[str, str]]) -> list[Any]:
     ]
 
 
-# a contradiction listed as a bullet or numbered item
-_LISTED = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s", re.MULTILINE)
+# a contradiction listed as a bullet or numbered item (not a point under one)
+_LISTED = re.compile(r"^(?:[-*+]|\d+[.)])\s", re.MULTILINE)
 
 
 def _lore_contradictions(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:

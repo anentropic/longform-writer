@@ -65,9 +65,9 @@ class GenerationSettings(_Strict):
     max_tokens: int | None = Field(default=None, gt=0)
     """Per response, reasoning included; None leaves it to the model's own output limit."""
     planner_reasoning: ReasoningEffort | None = None
-    """Reasoning effort for every step but the chapters and Finalise; None: the model's own."""
+    """Reasoning effort for the planning steps; None: the model's own."""
     writer_reasoning: ReasoningEffort | None = None
-    """Reasoning effort for the chapters and Finalise; None: the model's own (`models`)."""
+    """Reasoning effort for the chapters, Finalise and lore steps; None: the model's own."""
     min_response_chars: int = Field(default=500, ge=0)
     content_retries: int = Field(default=5, ge=1)
     http_retries: int = Field(default=3, ge=0)
@@ -129,7 +129,7 @@ class StepConfig(_Strict):
     max_tokens: int | None = Field(default=None, gt=0)
     min_response_chars: int | None = Field(default=None, ge=0)
     reasoning: ReasoningEffort | None = None
-    """Replaces the run's planner (or, for chapters and Finalise, writer) reasoning here."""
+    """Replaces the run's planner (or, for `uses_writer` steps, writer) reasoning here."""
     prompts: ChapterPrompts | None = None
 
     @model_validator(mode="after")

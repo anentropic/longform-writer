@@ -428,8 +428,8 @@ class RunRecord:
     id: str
     created_at: datetime
     updated_at: datetime
-    planner_model: str  # the default for steps other than chapters and Finalise
-    writer_model: str  # the default for chapters and Finalise
+    planner_model: str  # the default for the planning steps
+    writer_model: str  # the default for the chapters, Finalise and the lore steps
     genre_name: str  # the app's name for its genre
     genre_context_name: str  # the prompts' {genre_name} (for runs from before: `genre_name`)
     genre_guidance: dict[str, str]
