@@ -293,14 +293,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                 value=config.planner_model,
                                 allow_custom_value=True,
                                 label="Planner model",
-                                info="Every step but the chapters and Finalise",
+                                info="The planning steps: every step but the chapters, "
+                                "Finalise and the lore steps",
                             )
                             writer_model = gr.Dropdown(
                                 model_choices,
                                 value=config.writer_model,
                                 allow_custom_value=True,
                                 label="Writer model",
-                                info="The chapters and Finalise",
+                                info="The chapters, Finalise and the lore steps after them",
                             )
                         with gr.Row():
                             planner_reasoning = gr.Dropdown(
@@ -531,13 +532,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # the request chosen (one of WORK_ACTIONS), from the kind and
                             # its switch below
                             work_action = gr.State(SUGGEST_EDITS)
-                            # fills the request below from the contradictions the story's
-                            # lore steps found, for the chapters
-                            contradictions_btn = gr.Button(
-                                "Fix contradictions with the lore", size="sm", visible=False
-                            )
                             # what it works on, then the message, then what to do with it
                             with gr.Group():
+                                # the contradictions the story's lore steps found, and a button
+                                # filling the request below from them, for the chapters
+                                with gr.Accordion(
+                                    "Contradictions with the lore", open=False, visible=False
+                                ) as contradictions_view:
+                                    contradictions_text = gr.Markdown()
+                                    contradictions_btn = gr.Button(
+                                        "Fill in a request to fix them", size="sm"
+                                    )
                                 work_steps = gr.Dropdown(
                                     [],
                                     value=[],
@@ -1233,11 +1238,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=can_accept),
                 gr.Button(interactive=free and review is not None),
                 gr.Button(interactive=free),
-                gr.Button(
-                    visible=free
-                    and review is None
-                    and run.status == "completed"
-                    and bool(_lore_contradictions(steps))
+                *_contradictions_view(
+                    _lore_contradictions(steps)
+                    if free and review is None and run.status == "completed"
+                    else []
                 ),
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
@@ -1289,7 +1293,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept_finish_btn,
             cancel_review_btn,
             send_btn,
-            contradictions_btn,
+            contradictions_view,
+            contradictions_text,
             settings_panel,
             settings_steps,
             settings_btn,
@@ -2195,12 +2200,21 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if not found:
                 raise gr.Error("The story's lore steps found no contradictions")
             listed = "\n\n".join(f"From {label}:\n\n{text}" for label, text in found)
+            chapters = [r.step.index for r in steps if r.step.kind == "chapter" and r.output]
+            run = repo.get_run(run_id) if run_id else None
+            if run is not None:
+                gr.Info(
+                    f"Filled in a Suggest edits request for {len(chapters)} "
+                    f"chapter{'' if len(chapters) == 1 else 's'}, with "
+                    f"{_revise_model(run)}: check it (or choose another model), then Send. "
+                    "Nothing changes until you apply the edits it proposes"
+                )
             return [
                 gr.Radio(value=SUGGEST_EDITS),
                 gr.Checkbox(value=False, interactive=True),
                 gr.Checkbox(interactive=False),
                 SUGGEST_EDITS,
-                [r.step.index for r in steps if r.step.kind == "chapter" and r.output],
+                chapters,
                 _message_box(SUGGEST_EDITS, value=f"{CONTRADICTIONS_REQUEST}\n\n{listed}"),
             ]
 
@@ -4092,6 +4106,27 @@ CONTRADICTIONS_REQUEST = (
     "Change the chapters to keep to the world, unless a note below says the story's version "
     "should stand. Leave alone anything not listed."
 )
+
+
+def _contradictions_view(found: Sequence[tuple[str, str]]) -> list[Any]:
+    """The Write tab's Contradictions accordion, shown with what was found, and its text."""
+    # by step: Story lore and Setting lore often find the same ones
+    counts = ", ".join(f"{label}: {max(1, len(_LISTED.findall(text)))}" for label, text in found)
+    return [
+        gr.Accordion(label=f"Contradictions with the lore ({counts})", visible=bool(found)),
+        "\n\n".join(f"**{label}**\n\n{text}" for label, text in found)
+        + (
+            "\n\n*The button fills in a Suggest edits request for every chapter, listing "
+            "them, on the story's writer model unless you choose another. Send it to have "
+            "edits proposed, which you then apply or reject one by one.*"
+            if found
+            else ""
+        ),
+    ]
+
+
+# a contradiction listed as a bullet or numbered item (not a point under one)
+_LISTED = re.compile(r"^(?:[-*+]|\d+[.)])\s", re.MULTILINE)
 
 
 def _lore_contradictions(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:

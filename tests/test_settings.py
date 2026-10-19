@@ -466,7 +466,13 @@ class TestFixContradictions:
         lore = setting_lore(repo, setting_workspace, setting)
         await generate_run(new_run(repo, setting_workspace, "first", lore), repo, setting_llm())
         app = build_app(setting_workspace, repo, jobs)
-        assert rendered(app, "first")["contradictions"].visible
+        view = rendered(app, "first")
+        assert view["contradictions"].visible
+        assert view["contradictions"].label == "Contradictions with the lore (Setting lore: 1)"
+        assert view["contradictions_text"].startswith(
+            "**Setting lore**\n\n- Chapter 2 calls the sea salt; the canon says it's sweet."
+        )
+        assert "on the story's writer model" in view["contradictions_text"]
 
         kind, _editor, _from_text, action, chosen, box = handler(app, "use_contradictions")("first")
         assert (kind.value, action) == (SUGGEST_EDITS, SUGGEST_EDITS)

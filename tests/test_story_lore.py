@@ -106,7 +106,7 @@ class TestConfig:
 
 
 @pytest.mark.anyio
-async def test_it_is_written_by_the_planner_from_the_whole_story(
+async def test_it_is_written_by_the_writer_from_the_whole_story(
     repo: Repository, lore_workspace: Workspace
 ):
     run_id = new_run(repo, lore_workspace)
@@ -116,11 +116,11 @@ async def test_it_is_written_by_the_planner_from_the_whole_story(
     steps = repo.get_steps(run_id)
     record = steps[-1]
     assert (record.step.kind, record.step.label) == ("story_lore", "Story lore")
-    assert record.step.model_id == "planner/model"
+    assert record.step.model_id == "writer/model"
     assert story_lore(steps) == "The harbour bell rings for the drowned."
     # it replays every chapter, and Finalise
     model_id, messages = llm.calls[-1]
-    assert model_id == "planner/model"
+    assert model_id == "writer/model"
     prompts = user_prompts(messages)
     assert [p for p in prompts if p.startswith(("Write", "Finish"))] == [
         "Write chapter 1.",
