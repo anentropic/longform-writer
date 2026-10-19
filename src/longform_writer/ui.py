@@ -532,17 +532,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # the request chosen (one of WORK_ACTIONS), from the kind and
                             # its switch below
                             work_action = gr.State(SUGGEST_EDITS)
-                            # the contradictions the story's lore steps found, and a button
-                            # filling the request below from them, for the chapters
-                            with gr.Accordion(
-                                "Contradictions with the lore", open=False, visible=False
-                            ) as contradictions_view:
-                                contradictions_text = gr.Markdown()
-                                contradictions_btn = gr.Button(
-                                    "Fill in a request to fix them", size="sm"
-                                )
                             # what it works on, then the message, then what to do with it
                             with gr.Group():
+                                # the contradictions the story's lore steps found, and a button
+                                # filling the request below from them, for the chapters
+                                with gr.Accordion(
+                                    "Contradictions with the lore", open=False, visible=False
+                                ) as contradictions_view:
+                                    contradictions_text = gr.Markdown()
+                                    contradictions_btn = gr.Button(
+                                        "Fill in a request to fix them", size="sm"
+                                    )
                                 work_steps = gr.Dropdown(
                                     [],
                                     value=[],
