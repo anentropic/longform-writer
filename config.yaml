@@ -198,7 +198,8 @@ retries:
 # An optional `type: title` step (after the chapters) sets the run's title, teaser, synopsis
 # and author's notes (the last two feed a sequel's background context).
 # An optional `type: lore` step (before the chapters) is only run for a story with lore: the
-# last step to read the lore in full, it writes the brief the chapters work from.
+# last step to read the lore in full, it writes the brief the chapters work from, ending
+# with where the plan contradicts the lore and how the story keeps to it instead.
 # An optional `type: story_lore` step (after the chapters) gathers what the chapters
 # established about the world. ➕ Sequel puts it in the sequel's background, and the sequel's
 # own story lore carries it forward, so it grows to cover the whole series.

@@ -109,7 +109,7 @@ from longform_writer.revise import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
     from datetime import datetime
 
     from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
@@ -258,6 +258,9 @@ _STATUS_ICONS = {
 def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Blocks:
     config = workspace.config
     pipeline = config.steps
+    # the lore brief's steps, which list the plan's contradictions with the lore
+    brief_names = {s.name for s in pipeline if s.config.type == "lore"}
+    plan_names = config.editor.context_steps
     model_choices = list(config.models)
     guidance_slots = _guidance_slots(workspace)
     genres = repo.list_genres()
@@ -1239,9 +1242,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 gr.Button(interactive=free and review is not None),
                 gr.Button(interactive=free),
                 *_contradictions_view(
-                    _lore_contradictions(steps)
-                    if free and review is None and run.status == "completed"
-                    else []
+                    *_contradictions(run, steps, review, brief_names, plan_names, free=free)
                 ),
                 gr.Accordion(visible=run.status != "completed" and bool(settings_choices)),
                 gr.update(choices=settings_choices),
@@ -2190,32 +2191,44 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         def use_contradictions(run_id: str | None) -> list[Any]:
             """
-            A Suggest edits request on the chapters, from the contradictions found in them.
+            A Suggest edits request on the chapters, or the plan, from the contradictions found.
 
-            The story's lore steps list them (`lore.contradictions`): the request asks to make
-            the chapters keep to the lore, which the author can edit before sending it.
+            The story's lore steps list the chapters', and the lore brief the plan's, before
+            the chapters (`lore.contradictions`): the request asks to make them keep to the
+            lore, which the author can edit before sending it.
             """
-            steps = repo.get_steps(run_id) if run_id else []
-            found = _lore_contradictions(steps)
-            if not found:
-                raise gr.Error("The story's lore steps found no contradictions")
-            listed = "\n\n".join(f"From {label}:\n\n{text}" for label, text in found)
-            chapters = [r.step.index for r in steps if r.step.kind == "chapter" and r.output]
             run = repo.get_run(run_id) if run_id else None
-            if run is not None:
-                gr.Info(
-                    f"Filled in a Suggest edits request for {len(chapters)} "
-                    f"chapter{'' if len(chapters) == 1 else 's'}, with "
-                    f"{_revise_model(run)}: check it (or choose another model), then Send. "
-                    "Nothing changes until you apply the edits it proposes"
-                )
+            steps = repo.get_steps(run.id) if run else []
+            review = next((r for r in steps if r.status == "review"), None)
+            found, targets = (
+                _contradictions(run, steps, review, brief_names, plan_names, free=True)
+                if run
+                else ([], [])
+            )
+            if run is None or not found:
+                raise gr.Error("No contradictions with the lore were found")
+            listed = "\n\n".join(f"From {label}:\n\n{text}" for label, text in found)
+            chapters = [r.step.index for r in targets]
+            in_plan = targets[0].step.kind != "chapter"
+            fixing = (
+                ", ".join(r.step.label for r in targets)
+                if in_plan
+                else f"{len(chapters)} chapter{'' if len(chapters) == 1 else 's'}"
+            )
+            then = f", then Regenerate {found[0][0]} to brief from the plan as fixed"
+            gr.Info(
+                f"Filled in a Suggest edits request for {fixing}, with {_revise_model(run)}: "
+                "check it (or choose another model), then Send. Nothing changes until you "
+                f"apply the edits it proposes{then if in_plan else ''}"
+            )
+            request = PLAN_CONTRADICTIONS_REQUEST if in_plan else CONTRADICTIONS_REQUEST
             return [
                 gr.Radio(value=SUGGEST_EDITS),
                 gr.Checkbox(value=False, interactive=True),
                 gr.Checkbox(interactive=False),
                 SUGGEST_EDITS,
                 chapters,
-                _message_box(SUGGEST_EDITS, value=f"{CONTRADICTIONS_REQUEST}\n\n{listed}"),
+                _message_box(SUGGEST_EDITS, value=f"{request}\n\n{listed}"),
             ]
 
         def work_defaults(
@@ -4108,17 +4121,79 @@ CONTRADICTIONS_REQUEST = (
 )
 
 
-def _contradictions_view(found: Sequence[tuple[str, str]]) -> list[Any]:
+# likewise, before the contradictions the lore brief found in the plan
+PLAN_CONTRADICTIONS_REQUEST = (
+    "Fix these contradictions between the plan and the setting's lore, which the lore brief "
+    "found before any chapter was written. Change the plan and the character profiles to keep "
+    "to the lore, unless a note below says the story's version should stand. Leave alone "
+    "anything not listed."
+)
+
+
+def _contradictions(
+    run: RunRecord,
+    steps: Sequence[StepRecord],
+    review: StepRecord | None,
+    brief_names: Collection[str],
+    plan_names: Collection[str],
+    *,
+    free: bool,
+) -> tuple[list[tuple[str, str]], list[StepRecord]]:
+    """
+    The contradictions with the lore to show on the Write tab, and the steps to fix them in.
+
+    A finished story's are its lore steps', in the chapters. Before any chapter is written,
+    they're the lore brief's (a step in `brief_names`), in the plan: the steps it checked
+    (the plan's, `plan_names`, before it, else every planning step before it).
+    """
+    if not free:
+        return [], []
+    if run.status == "completed" and review is None:
+        chapters = [r for r in steps if r.step.kind == "chapter" and r.output]
+        return (found, chapters) if (found := _lore_contradictions(steps)) else ([], [])
+    # a chapter drafted counts, in review or not yet accepted: it was written from the plan
+    if any(r.step.kind == "chapter" and r.latest_text for r in steps):
+        return [], []
+    brief = next(
+        (
+            r
+            for r in steps
+            if r.step.name in brief_names
+            and r.status in ("done", "review")
+            and not changed_since_draft(steps, r)
+        ),
+        None,
+    )
+    # the step in review by its latest version
+    if brief is None or not (found := contradictions(brief.latest_text or "")):
+        return [], []
+    before = [
+        r for r in steps if r.step.index < brief.step.index and r.status == "done" and r.output
+    ]
+    if not before:
+        return [], []
+    return [(brief.step.label, found)], [r for r in before if r.step.name in plan_names] or before
+
+
+def _contradictions_view(
+    found: Sequence[tuple[str, str]], targets: Sequence[StepRecord] = ()
+) -> list[Any]:
     """The Write tab's Contradictions accordion, shown with what was found, and its text."""
+    in_plan = bool(targets) and targets[0].step.kind != "chapter"
+    fixing = (
+        f"{', '.join(r.step.label for r in targets)}, on the story's planner model"
+        if in_plan
+        else "every chapter, on the story's writer model"
+    )
     # by step: Story lore and Setting lore often find the same ones
     counts = ", ".join(f"{label}: {max(1, len(_LISTED.findall(text)))}" for label, text in found)
     return [
         gr.Accordion(label=f"Contradictions with the lore ({counts})", visible=bool(found)),
         "\n\n".join(f"**{label}**\n\n{text}" for label, text in found)
         + (
-            "\n\n*The button fills in a Suggest edits request for every chapter, listing "
-            "them, on the story's writer model unless you choose another. Send it to have "
-            "edits proposed, which you then apply or reject one by one.*"
+            f"\n\n*The button fills in a Suggest edits request for {fixing} unless you "
+            "choose another, listing them. Send it to have edits proposed, which you then "
+            "apply or reject one by one.*"
             if found
             else ""
         ),

@@ -402,8 +402,8 @@ class Genre:
 @dataclass(frozen=True)
 class NewRun:
     id: str
-    # the defaults for steps without a model of their own: every step but the chapters and
-    # Finalise, and the chapters and Finalise
+    # the defaults for steps without a model of their own: the planning steps, and the
+    # chapters, Finalise and the lore steps
     planner_model: str
     writer_model: str
     # the genre's name (the app's) and context name (the prompts' {genre_name}), and its
