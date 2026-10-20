@@ -387,6 +387,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     )
                     # the setting `lore_stories` was filled in for (by Reuse, to keep its ticks)
                     stories_for = gr.State(None)
+                    # the stories it listed: one added since keeps the Lore tab's tick
+                    stories_listed = gr.State([])
                     lore_info = gr.Markdown()
                     story_prompt = gr.Textbox(lines=6, label="Story prompt")
                     n_chapters = gr.Slider(2, 30, value=gen.n_chapters, step=1, label="Chapters")
@@ -1048,6 +1050,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             guidance_values = per_step[len(step_models) : len(step_models) + len(guidance_slots)]
             stories = per_step[len(step_models) + len(guidance_slots) :]
             stories_read = cast("list[str] | None", stories[0]) if stories else None
+            stories_listed_value = cast("list[str] | None", stories[1]) if stories[1:] else None
             planner_id, writer_id = (planner_id or "").strip(), (writer_id or "").strip()
             if not planner_id or not writer_id:
                 raise gr.Error("Choose or enter a planner and a writer model")
@@ -1106,6 +1109,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         workspace.config_dir,
                         repo.setting_additions(setting.id),
                         stories_read,
+                        stories_listed_value,
                     )
                 except LoreError as e:
                     raise gr.Error(str(e)) from e
@@ -1421,6 +1425,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             *guidance_boxes,
             # last, so `start_run` can do without it
             lore_stories,
+            stories_listed,
         ]
 
         generate.click(
@@ -1508,18 +1513,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             setting = repo.get_setting(setting_id) if setting_id != NO_SETTING else None
             if setting is None:
-                return [_stories_box([]), None]
+                return [*_stories_view([]), None]
             additions = repo.setting_additions(setting.id)
             lore = run.lore
             if lore is None or lore.setting_id != setting.id or lore.additions is None:
-                return [_stories_box(additions), setting.id]
+                return [*_stories_view(additions), setting.id]
             known = {*lore.additions, *lore.left_out}
             chosen = [
                 a.run_id
                 for a in additions
                 if a.run_id in lore.additions or (a.included and a.run_id not in known)
             ]
-            return [_stories_box(additions, chosen), setting.id]
+            return [*_stories_view(additions, chosen), setting.id]
 
         def select_in_table(run_ids: list[str], evt: gr.SelectData) -> list[Any]:
             # Dataframe selections report [row, col]
@@ -1550,12 +1555,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
         sequel_source.change(show_sequel, inputs=sequel_source, outputs=[sequel_box, sequel_note])
 
-        def show_lore(setting_id: str | None, chosen: list[str] | None = None) -> str:
-            """What the setting's lore holds, its stories' additions read as `chosen`."""
+        def show_lore(
+            setting_id: str | None,
+            chosen: list[str] | None = None,
+            shown: list[str] | None = None,
+        ) -> str:
+            """What the setting's lore holds, its stories' additions `shown` read as `chosen`."""
             setting = repo.get_setting(setting_id) if setting_id else None
             if setting is None:
                 return ""
-            additions = with_chosen(repo.setting_additions(setting.id), chosen)
+            additions = with_chosen(repo.setting_additions(setting.id), chosen, shown)
             return _setting_info(setting, workspace.config_dir, additions)
 
         def setting_stories(
@@ -1569,17 +1578,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             setting = repo.get_setting(setting_id) if setting_id else None
             if setting is None:
-                return [_stories_box([]), "", None]
+                return [*_stories_view([]), "", None]
             additions = repo.setting_additions(setting.id)
             kept = chosen if chosen_for == setting.id else None
-            return [_stories_box(additions, kept), show_lore(setting.id, kept), setting.id]
+            return [*_stories_view(additions, kept), show_lore(setting.id, kept), setting.id]
 
-        stories_view = [lore_stories, lore_info, stories_for]
+        stories_view = [lore_stories, stories_listed, lore_info, stories_for]
         # Reuse and Sequel change it too
         lore_choice.change(
             setting_stories, inputs=[lore_choice, lore_stories, stories_for], outputs=stories_view
         )
-        lore_stories.input(show_lore, inputs=[lore_choice, lore_stories], outputs=lore_info)
+        lore_stories.input(
+            show_lore, inputs=[lore_choice, lore_stories, stories_listed], outputs=lore_info
+        )
         not_sequel_btn.click(not_a_sequel, outputs=sequel_source)
 
         runs_table.select(
@@ -4383,20 +4394,23 @@ def _setting_choices(settings: Sequence[Setting]) -> list[tuple[str, str]]:
     return [("None", NO_SETTING), *((s.name, s.id) for s in settings)]
 
 
-def _stories_box(
+def _stories_view(
     additions: Sequence[SettingAddition], chosen: Collection[str] | None = None
-) -> Any:
+) -> list[Any]:
     """
-    The New story form's choice of a setting's stories' additions: those with lore to read.
+    The New story form's choice of a setting's stories' additions, and the stories listed.
 
-    Ticked as `chosen` (run ids), else as the Lore tab ticks them.
+    Those with lore to read, ticked as `chosen` (run ids), else as the Lore tab ticks them.
     """
     listed = [a for a in additions if without_contradictions(a.text)]
-    return gr.CheckboxGroup(
-        choices=list(zip(_addition_labels(listed), (a.run_id for a in listed), strict=True)),
-        value=[a.run_id for a in read_additions(with_chosen(listed, chosen))],
-        visible=bool(listed),
-    )
+    return [
+        gr.CheckboxGroup(
+            choices=list(zip(_addition_labels(listed), (a.run_id for a in listed), strict=True)),
+            value=[a.run_id for a in read_additions(with_chosen(listed, chosen))],
+            visible=bool(listed),
+        ),
+        [a.run_id for a in listed],
+    ]
 
 
 def _setting_info(setting: Setting, base: Path, additions: Sequence[SettingAddition] = ()) -> str:
