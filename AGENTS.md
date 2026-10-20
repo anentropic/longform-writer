@@ -131,7 +131,9 @@ Private Python application (not a published library). Docs live in README.md onl
 - A run's `lore` (`Lore`: a setting's, chosen by id, read by `lore.load_setting` when the run
   starts: its folder's markdown (`load_lore`, relative to `Workspace.config_dir`, with its
   glossary parsed if it names one), its `canon` (`CANON_FILE`), then each included
-  `SettingAddition` (`ADDED_FOLDER`); stored in `run_lore`, with `setting_id` and
+  `SettingAddition` (`ADDED_FOLDER`): as the Lore tab ticks them, or the New story form's
+  `lore_stories` chose (`with_chosen`), recorded as `Lore.additions` and `left_out` for
+  Reuse (`reused_stories`); stored in `run_lore`, with `setting_id` and
   `adds_to_setting`, which `get_run` reads and `list_runs` doesn't) follows the background in
   `{background_context}` as `prompts.lore_block`, swapped for `lore_note` like a previous
   story (`pipeline._swaps`) for every step from the first chapter on (`sees_full_lore`), but
