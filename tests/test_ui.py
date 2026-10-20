@@ -865,7 +865,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     n_chapters, _words, temp, *rest = rest
     _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, lore, *rest = rest
     planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
-    *per_step, stories, stories_for = per_step
+    *per_step, stories, _listed, stories_for = per_step
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
         "editor_max_tokens": editor_max_tokens,

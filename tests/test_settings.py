@@ -600,29 +600,29 @@ class TestChoosingStories:
         # the form ticks them as the Lore tab does, unless they were ticked for this setting
         repo.set_adds_to_setting("second", False)
         app = build_app(setting_workspace, repo, jobs)
-        box, info, chosen_for = handler(app, "setting_stories")(setting.id)
-        assert [run_id for _, run_id in box.choices] == ["first", "second"]
+        box, listed, info, chosen_for = handler(app, "setting_stories")(setting.id)
+        assert [run_id for _, run_id in box.choices] == listed == ["first", "second"]
         assert (box.value, box.visible, chosen_for) == (["first"], True, setting.id)
         assert "lore added by 1 story" in info
-        box, info, _ = handler(app, "setting_stories")(setting.id, ["second"], setting.id)
+        box, *_ = handler(app, "setting_stories")(setting.id, ["second"], setting.id)
         assert box.value == ["second"]
         assert handler(app, "setting_stories")(setting.id, ["second"], "other")[0].value == [
             "first"
         ]
         assert "lore added by" not in handler(app, "show_lore")(setting.id, [])
-        box, info, chosen_for = handler(app, "setting_stories")(NO_SETTING)
-        assert (box.visible, info, chosen_for) == (False, "", None)
+        box, listed, info, chosen_for = handler(app, "setting_stories")(NO_SETTING)
+        assert (box.visible, listed, info, chosen_for) == (False, [], "", None)
 
         # Reuse ticks what the story read, and what's been added since as the Lore tab has it
         repo.set_adds_to_setting("first", False)
         repo.set_adds_to_setting("second", True)
         values = handler(app, "select_in_table")(["second", "first"], select(0, 0))
-        *form, stories, chosen_for = values[2:]
+        *form, stories, listed, chosen_for = values[2:]
         assert (stories.value, chosen_for) == (["first", "second"], setting.id)
 
         # and the story started reads the ones ticked
         form[2], form[16] = form[2].value, form[16].value  # the genre, the setting
-        _tabs, run_id, _ = handler(app, "start_run")(*form, ["first"])
+        _tabs, run_id, _ = handler(app, "start_run")(*form, ["first"], listed)
         run = repo.get_run(run_id)
         assert run is not None and run.lore is not None
         assert (run.lore.additions, run.lore.left_out) == (("first",), ("second",))
@@ -630,6 +630,13 @@ class TestChoosingStories:
             "canon.md",
             "added-by-stories/01 The Last Witness.md",
         ]
+        jobs.wait(run_id, timeout=10)
+
+        # one added since the form listed them is read as the Lore tab ticks it
+        _tabs, run_id, _ = handler(app, "start_run")(*form, ["first"], ["first"])
+        run = repo.get_run(run_id)
+        assert run is not None and run.lore is not None
+        assert (run.lore.additions, run.lore.left_out) == (("first", "second"), ())
         jobs.wait(run_id, timeout=10)
 
 
