@@ -337,6 +337,10 @@ class Lore:
     setting_id: str | None = None  # the setting it was read from (None: older runs)
     # added to the setting after the story was written: only the lore steps then read it
     attached: bool = False
+    # the setting's stories (run ids) whose additions it read, and those it left out (None:
+    # older runs, or older lore)
+    additions: tuple[str, ...] | None = None
+    left_out: tuple[str, ...] = ()
 
 
 def new_setting_id() -> str:
