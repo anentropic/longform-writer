@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 from longform_writer.domain import GlossaryTerm, Lore
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Collection, Sequence
 
     from longform_writer.domain import Setting, SettingAddition
 
@@ -68,12 +68,20 @@ def setting_folder(setting: Setting, base: Path) -> Path | None:
     return Path(os.path.normpath(base / Path(setting.folder.strip()).expanduser()))
 
 
-def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAddition] = ()) -> Lore:
+def load_setting(
+    setting: Setting,
+    base: Path,
+    additions: Sequence[SettingAddition] = (),
+    chosen: Collection[str] | None = None,
+    shown: Collection[str] | None = None,
+) -> Lore:
     """
     A setting's lore as a story in it reads it: its folder's, its canon, and its additions.
 
-    Only the additions `included` are read, each as a file of its own after the canon.
+    Only the additions `included` are read, each as a file of its own after the canon: those
+    of the stories `chosen` (run ids), if given, else as the Lore tab ticks them.
     """
+    additions = with_chosen(additions, chosen, shown)
     folder = setting_folder(setting, base)
     lore = Lore(path=str(folder or ""), files=(), name=setting.name)
     if folder is not None:
@@ -97,7 +105,31 @@ def load_setting(setting: Setting, base: Path, additions: Sequence[SettingAdditi
     )
     if not files:
         raise LoreError(f"The setting {setting.name} has no lore: give it a folder or canon")
-    return replace(lore, files=tuple(files), setting_id=setting.id)
+    return replace(
+        lore,
+        files=tuple(files),
+        setting_id=setting.id,
+        additions=tuple(a.run_id for a in read),
+        left_out=tuple(a.run_id for a in additions if not a.included),
+    )
+
+
+def with_chosen(
+    additions: Sequence[SettingAddition],
+    chosen: Collection[str] | None,
+    shown: Collection[str] | None = None,
+) -> list[SettingAddition]:
+    """
+    The additions, included if their story is `chosen` (None: as the Lore tab has them).
+
+    Only those `shown` with the choice, if given: one added since keeps the Lore tab's tick.
+    """
+    if chosen is None:
+        return list(additions)
+    return [
+        replace(a, included=a.run_id in chosen) if shown is None or a.run_id in shown else a
+        for a in additions
+    ]
 
 
 def read_additions(additions: Sequence[SettingAddition]) -> list[SettingAddition]:

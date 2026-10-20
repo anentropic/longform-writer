@@ -14,6 +14,7 @@ from longform_writer.pipeline import generate_run, plan_steps
 from longform_writer.revise import apply_decisions
 from longform_writer.ui import (
     CONTRADICTIONS_REQUEST,
+    NO_SETTING,
     PLAN_CONTRADICTIONS_REQUEST,
     SUGGEST_EDITS,
     build_app,
@@ -28,7 +29,7 @@ from .conftest import (
     user_prompts,
     write_workspace,
 )
-from .test_ui import handler, pick_setting, rendered
+from .test_ui import handler, pick_setting, rendered, select
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -580,6 +581,63 @@ def brief_in_review(repo: Repository, workspace: Workspace, run_id: str) -> list
     repo.set_step_status(run_id, brief.step.index, "review")
     repo.set_status(run_id, "awaiting_review")
     return before
+
+
+class TestChoosingStories:
+    @pytest.mark.anyio
+    async def test_a_new_story_reads_the_stories_chosen(
+        self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
+    ):
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        for run_id in ("first", "second"):
+            lore = setting_lore(repo, setting_workspace, setting)
+            await generate_run(new_run(repo, setting_workspace, run_id, lore), repo, setting_llm())
+        second = repo.get_run("second")
+        assert second is not None and second.lore is not None
+        assert (second.lore.additions, second.lore.left_out) == (("first",), ())
+
+        # the form ticks them as the Lore tab does, unless they were ticked for this setting
+        repo.set_adds_to_setting("second", False)
+        app = build_app(setting_workspace, repo, jobs)
+        box, listed, info, chosen_for = handler(app, "setting_stories")(setting.id)
+        assert [run_id for _, run_id in box.choices] == listed == ["first", "second"]
+        assert (box.value, box.visible, chosen_for) == (["first"], True, setting.id)
+        assert "lore added by 1 story" in info
+        box, *_ = handler(app, "setting_stories")(setting.id, ["second"], setting.id)
+        assert box.value == ["second"]
+        assert handler(app, "setting_stories")(setting.id, ["second"], "other")[0].value == [
+            "first"
+        ]
+        assert "lore added by" not in handler(app, "show_lore")(setting.id, [])
+        box, listed, info, chosen_for = handler(app, "setting_stories")(NO_SETTING)
+        assert (box.visible, listed, info, chosen_for) == (False, [], "", None)
+
+        # Reuse ticks what the story read, and what's been added since as the Lore tab has it
+        repo.set_adds_to_setting("first", False)
+        repo.set_adds_to_setting("second", True)
+        values = handler(app, "select_in_table")(["second", "first"], select(0, 0))
+        *form, stories, listed, chosen_for = values[2:]
+        assert (stories.value, chosen_for) == (["first", "second"], setting.id)
+
+        # and the story started reads the ones ticked
+        form[2], form[16] = form[2].value, form[16].value  # the genre, the setting
+        _tabs, run_id, _ = handler(app, "start_run")(*form, ["first"], listed)
+        run = repo.get_run(run_id)
+        assert run is not None and run.lore is not None
+        assert (run.lore.additions, run.lore.left_out) == (("first",), ("second",))
+        assert [path for path, _ in run.lore.files] == [
+            "canon.md",
+            "added-by-stories/01 The Last Witness.md",
+        ]
+        jobs.wait(run_id, timeout=10)
+
+        # one added since the form listed them is read as the Lore tab ticks it
+        _tabs, run_id, _ = handler(app, "start_run")(*form, ["first"], ["first"])
+        run = repo.get_run(run_id)
+        assert run is not None and run.lore is not None
+        assert (run.lore.additions, run.lore.left_out) == (("first", "second"), ())
+        jobs.wait(run_id, timeout=10)
 
 
 def test_additions_with_the_same_title_are_told_apart():

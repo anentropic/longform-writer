@@ -1966,6 +1966,8 @@ def _lore_from_json(value: str | None) -> Lore | None:
         name=data.get("name", ""),
         setting_id=data.get("setting_id"),
         attached=bool(data.get("attached", False)),
+        additions=tuple(read) if (read := data.get("additions")) is not None else None,
+        left_out=tuple(data.get("left_out", ())),
     )
 
 
