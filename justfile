@@ -75,4 +75,8 @@ reset:
 
 # Sum each run's model requests: how many, tokens, and cost in OpenRouter credits
 costs:
-    @sqlite3 -header -column {{db}} "SELECT substr(r.run_id, 1, 8) AS run, COUNT(*) AS requests, SUM(r.status != 'ok') AS failed, SUM(r.input_tokens) AS input, SUM(r.cache_read_tokens) AS cached, SUM(r.output_tokens) AS output, SUM(r.reasoning_tokens) AS reasoning, printf('%.4f', SUM(r.cost)) AS cost, datetime(MIN(r.started_at), 'localtime') AS started FROM model_requests r GROUP BY r.run_id ORDER BY MIN(r.started_at) DESC"
+    @sqlite3 -header -column {{db}} "SELECT substr(r.run_id, 1, 8) AS run, COALESCE(NULLIF(u.custom_title, ''), NULLIF(u.title, ''), substr(trim(u.story_prompt), 1, MIN(40, instr(trim(u.story_prompt) || char(10), char(10)) - 1)), '(deleted)') AS title, COUNT(*) AS requests, SUM(r.status != 'ok') AS failed, SUM(r.input_tokens) AS input, SUM(r.cache_read_tokens) AS cached, SUM(r.output_tokens) AS output, SUM(r.reasoning_tokens) AS reasoning, printf('%.4f', SUM(r.cost)) AS cost, datetime(MIN(r.started_at), 'localtime') AS started FROM model_requests r LEFT JOIN runs u ON u.id = r.run_id GROUP BY r.run_id ORDER BY MIN(r.started_at) DESC"
+
+# Average model request times by step type, model and reasoning (chapters also by word count)
+timings:
+    uv run longform-writer --timings

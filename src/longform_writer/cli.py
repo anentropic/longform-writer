@@ -23,6 +23,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--host", help="override server.host from config")
     parser.add_argument("--port", type=int, help="override server.port from config")
     parser.add_argument("--db", type=Path, help="override database_path from config")
+    parser.add_argument(
+        "--timings",
+        action="store_true",
+        help="print average model request times by step type, model and reasoning, then exit",
+    )
     return parser.parse_args(argv)
 
 
@@ -49,6 +54,12 @@ def main(argv: list[str] | None = None) -> None:
     except ConfigError as e:
         raise SystemExit(str(e)) from e
     config = workspace.config
+    if args.timings:
+        from longform_writer.db import Repository
+        from longform_writer.timings import format_timings
+
+        print(format_timings(Repository(args.db or config.database_path).request_timings()))
+        return
     api_key = os.environ.get(config.api_key_env)
     if not api_key:
         raise SystemExit(f"{config.api_key_env} is not set (add it to .env or the environment)")

@@ -879,6 +879,40 @@ class Repository:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def request_timings(self) -> list[dict[str, Any]]:
+        """
+        Average writer-request durations across all runs, grouped for the `--timings` report.
+
+        Only successful requests of a step's own conversation (not editor passes or Revise
+        chats). `group` is `planning` (prompt steps), `chapter` or `other` (Finalise, lore);
+        `words` is a chapter's target word count (its own, else the run's), None otherwise.
+        `effort` is the request's reasoning effort, None for the model's own setting.
+        """
+        sql = """
+            SELECT
+                CASE s.kind WHEN 'prompt' THEN 'planning' WHEN 'chapter' THEN 'chapter'
+                    ELSE 'other' END AS "group",
+                m.model_id AS model_id,
+                json_extract(m.settings_json, '$.openrouter_reasoning.effort') AS effort,
+                CASE WHEN s.kind = 'chapter' THEN COALESCE(
+                    json_extract(s.settings_json, '$.words_per_chapter'),
+                    json_extract(r.settings_json, '$.words_per_chapter')
+                ) END AS words,
+                COUNT(*) AS requests,
+                AVG(m.duration_ms) AS avg_ms,
+                MIN(m.duration_ms) AS min_ms,
+                MAX(m.duration_ms) AS max_ms
+            FROM model_requests m
+            JOIN steps s ON s.run_id = m.run_id AND s.step_index = m.step_index
+            JOIN runs r ON r.id = m.run_id
+            WHERE m.conversation = 'story' AND m.status = 'ok'
+            GROUP BY "group", m.model_id, effort, words
+            ORDER BY CASE "group" WHEN 'planning' THEN 0 WHEN 'chapter' THEN 1 ELSE 2 END,
+                m.model_id, effort, words
+        """
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(sql).fetchall()]
+
     def record_failed_attempt(
         self,
         run_id: str,
