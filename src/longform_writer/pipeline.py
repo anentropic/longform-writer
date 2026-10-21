@@ -1124,14 +1124,14 @@ async def _attempts[T](
         )
         result: AgentRunResult[T] | None = None
         refused = False
-        words = step.settings.words_per_chapter or settings.words_per_chapter
+        # the writer's chapter target; the editor's requests don't depend on it
+        words = (
+            step.settings.words_per_chapter or settings.words_per_chapter
+            if step.kind == "chapter" and conversation == "story"
+            else None
+        )
         tag = RequestTag(
-            run.id,
-            conversation,
-            step.index,
-            purpose=label,
-            attempt=number,
-            words=words if step.kind == "chapter" else None,
+            run.id, conversation, step.index, purpose=label, attempt=number, words=words
         )
         with capture_run_messages() as messages, tagged(tag):
             try:
