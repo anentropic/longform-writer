@@ -58,7 +58,10 @@ def main(argv: list[str] | None = None) -> None:
         from longform_writer.db import Repository
         from longform_writer.timings import format_timings
 
-        print(format_timings(Repository(args.db or config.database_path).request_timings()))
+        path = args.db or config.database_path
+        if not path.exists():  # Repository would create it
+            raise SystemExit(f"No database at {path}")
+        print(format_timings(Repository(path).request_timings()))
         return
     api_key = os.environ.get(config.api_key_env)
     if not api_key:

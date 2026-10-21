@@ -30,7 +30,8 @@ class RequestTag:
 
     `conversation` is the one of `llm.session_id` (`story`, `editor`, `revise`); `purpose`
     the caller's name for the call (e.g. `attempt`, `editor attempt`), and `attempt` its
-    number. An agent's own retries (an output validator's) share their call's tag.
+    number. An agent's own retries (an output validator's) share their call's tag. `words` is
+    a chapter's target word count when the request was made (its own, else the run's).
     """
 
     run_id: str
@@ -39,6 +40,7 @@ class RequestTag:
     round_number: int | None = None
     purpose: str | None = None
     attempt: int | None = None
+    words: int | None = None
 
 
 _tag: ContextVar[RequestTag | None] = ContextVar("request_tag", default=None)
@@ -89,6 +91,7 @@ class RequestTelemetry:
             "round": tag.round_number if tag else None,
             "purpose": tag.purpose if tag else None,
             "attempt": tag.attempt if tag else None,
+            "words": tag.words if tag else None,
             "model_id": self.model_id,
             "session_id": extra_body.get("session_id"),
             "settings_json": _json(self.settings),
