@@ -4,7 +4,7 @@ import dataclasses
 import json
 import sqlite3
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -20,6 +20,7 @@ from longform_writer.domain import (
     StepEdit,
     Usage,
 )
+from longform_writer.telemetry import RequestTag, RequestTelemetry
 
 from .conftest import NOIR, create_run, finish_run, make_steps
 
@@ -188,8 +189,16 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_27(conn: sqlite3.Connection) -> None:
+    """Store requests as a version 26 database did: without a chapter's word count."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(model_requests)")}
+    if "words" in columns:  # else undone already, to an older version
+        conn.execute("ALTER TABLE model_requests DROP COLUMN words")
+
+
 def _undo_schema_26(conn: sqlite3.Connection) -> None:
     """Store lore as a version 25 database did: no settings, nor a run's setting."""
+    _undo_schema_27(conn)
     tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
     if "run_lore" in tables:  # else undone already, to an older version
         conn.execute("ALTER TABLE run_lore DROP COLUMN setting_id")
@@ -339,6 +348,37 @@ def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspac
     assert list(run.genre_guidance.items()) == list(NOIR.guidance.items())
     assert (run.genre_id, run.genre_name) == (None, "Noir")
     assert run.genre_context_name == "Noir"  # the name its prompts were given
+
+
+def test_upgrade_gives_chapter_requests_their_chapters_word_count(
+    repo: Repository, workspace: Workspace
+):
+    create_run(repo, workspace)
+    chapter = next(r.step for r in repo.get_steps("run1") if r.step.kind == "chapter")
+    for step_index, conversation in (
+        (1, "story"),
+        (chapter.index, "story"),
+        (chapter.index, "editor"),
+    ):
+        repo.record_request(
+            RequestTelemetry(
+                model_id="m",
+                started_at=datetime(2026, 1, 1, tzinfo=UTC),
+                finished_at=datetime(2026, 1, 1, tzinfo=UTC),
+                status="ok",
+                message_count=1,
+                request_chars=1,
+                tag=RequestTag("run1", conversation, step_index),
+            )
+        )
+    with sqlite3.connect(repo.path) as conn:
+        _undo_schema_27(conn)
+        conn.execute("PRAGMA user_version = 26")
+
+    rows = Repository(repo.path).get_requests("run1")
+
+    words = workspace.config.run_defaults.words_per_chapter
+    assert [r["words"] for r in rows] == [None, words, None]  # planning, chapter, editor
 
 
 def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

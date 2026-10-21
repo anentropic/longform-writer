@@ -42,7 +42,9 @@ Private Python application (not a published library). Docs live in README.md onl
   (`Repository.record_request`, a `model_requests` row: `RequestTelemetry.row` names its
   columns). What it was for is a `RequestTag` set with `telemetry.tagged` around the call
   (`pipeline._attempts`; Revise's chat and editor pass): a new kind of model call should tag
-  its requests too. `model_requests` isn't in `_RUN_TABLES` and has no foreign key, so it
+  its requests too. A chapter's tag carries its target word count (`RequestTag.words`, the
+  `words` column), which `--timings` (`timings.format_timings`) groups by; `request_timings`
+  reads only the story conversation's. `model_requests` isn't in `_RUN_TABLES` and has no foreign key, so it
   outlives a deleted run and isn't copied. `make_model_settings` asks for OpenRouter's usage
   accounting, so replies carry their cost
 - Prompt placeholders are whitelisted in `prompts.COMMON_PLACEHOLDERS` and validated at startup
