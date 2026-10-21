@@ -31,7 +31,7 @@ class RequestTag:
     `conversation` is the one of `llm.session_id` (`story`, `editor`, `revise`); `purpose`
     the caller's name for the call (e.g. `attempt`, `editor attempt`), and `attempt` its
     number. An agent's own retries (an output validator's) share their call's tag. `words` is
-    a chapter's target word count when the request was made (its own, else the run's).
+    the target word count of a chapter the writer was asked for (its own, else the run's).
     """
 
     run_id: str

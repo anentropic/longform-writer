@@ -1503,6 +1503,7 @@ class TestTelemetry:
             ("editor", 3, "editor attempt", 1, "ed/model"),
         ]
         assert len(rows) == 2 + 1 + 3 * 2
+        assert all(r["words"] is None for r in rows if r["conversation"] == "editor")
         first = rows[0]
         assert first["status"] == "ok"
         assert first["session_id"] == f"{run_id}:story:run/model"
@@ -1525,6 +1526,25 @@ class TestTelemetry:
         kinds = {r.step.index: r.step.kind for r in repo.get_steps(run_id)}
         words = {kinds[r["step_index"]]: r["words"] for r in repo.get_requests(run_id)}
         assert words == {"prompt": None, "chapter": workspace.config.run_defaults.words_per_chapter}
+
+    async def test_a_chapter_with_its_own_word_count_records_that_one(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = create_run(repo, workspace)
+        chapter = next(r.step for r in repo.get_steps(run_id) if r.step.kind == "chapter")
+        own = replace(chapter.settings, words_per_chapter=2500)
+        repo.set_step_settings(run_id, [(chapter.index, chapter.model_id, own)])
+
+        await generate_run(
+            run_id,
+            repo,
+            lambda model_id: LoggedModel(FakeLLM()(model_id), record=repo.record_request),
+        )
+
+        words = {r["step_index"]: r["words"] for r in repo.get_requests(run_id)}
+        default = workspace.config.run_defaults.words_per_chapter
+        assert words[chapter.index] == 2500
+        assert {w for i, w in words.items() if i != chapter.index and w} <= {default}
 
     async def test_a_failed_request_is_saved_with_its_error(
         self, repo: Repository, workspace: Workspace

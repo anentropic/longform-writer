@@ -1,7 +1,9 @@
 """The `--timings` report: how long model requests take, by step type, model and reasoning."""
 
 import json
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
+
+from longform_writer.llm import reasoning_level
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -16,19 +18,9 @@ _GROUP_TITLES = {
 
 def reasoning_sent(reasoning_json: str | None) -> str:
     """What a request's `openrouter_reasoning` setting asked for, as `llm.reasoning_label` says."""
-    if not reasoning_json:
-        return "model default"
-    reasoning = json.loads(reasoning_json)
-    if not isinstance(reasoning, dict):
-        return "model default"
-    sent = cast("dict[str, Any]", reasoning)
-    if "effort" in sent:
-        return str(sent["effort"])
-    if "max_tokens" in sent:
-        return f"{sent['max_tokens']} tokens"
-    if sent.get("enabled") is False:
-        return "none"
-    return "model default"
+    return reasoning_level(json.loads(reasoning_json) if reasoning_json else None) or (
+        "model default"
+    )
 
 
 def _seconds(ms: float) -> str:

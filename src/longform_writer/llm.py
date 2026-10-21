@@ -251,20 +251,21 @@ def _other_reasoning_keys(reasoning: object) -> dict[str, Any]:
     }
 
 
+def reasoning_level(reasoning: object) -> str | None:
+    """What an `openrouter_reasoning` setting asks for (effort, token budget, none), if it does."""
+    if not isinstance(reasoning, dict):
+        return None
+    own = cast("dict[str, Any]", reasoning)
+    if "effort" in own:
+        return str(own["effort"])
+    if "max_tokens" in own:
+        return f"{own['max_tokens']} tokens"
+    return "none" if own.get("enabled") is False else None
+
+
 def reasoning_label(settings: StepSettings) -> str:
     """The reasoning a step asks for: its effort, else the model's own from config.yaml."""
     if settings.reasoning is not None:
         return settings.reasoning
-    reasoning = settings.extras.get("openrouter_reasoning")
-    if not isinstance(reasoning, dict):
-        return "model default"
-    own = cast("dict[str, Any]", reasoning)
-    if "effort" in own:
-        level = str(own["effort"])
-    elif "max_tokens" in own:
-        level = f"{own['max_tokens']} tokens"
-    elif own.get("enabled") is False:
-        level = "none"
-    else:
-        return "model default"
-    return f"{level} (config.yaml)"
+    level = reasoning_level(settings.extras.get("openrouter_reasoning"))
+    return f"{level} (config.yaml)" if level else "model default"
