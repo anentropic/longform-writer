@@ -1511,6 +1511,21 @@ class TestTelemetry:
         assert first["input_tokens"] is not None and first["duration_ms"] >= 0
         assert "no" in first["response_json"]  # the rejected reply is kept too
 
+    async def test_a_chapter_request_records_its_target_word_count(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = create_run(repo, workspace)
+
+        await generate_run(
+            run_id,
+            repo,
+            lambda model_id: LoggedModel(FakeLLM()(model_id), record=repo.record_request),
+        )
+
+        kinds = {r.step.index: r.step.kind for r in repo.get_steps(run_id)}
+        words = {kinds[r["step_index"]]: r["words"] for r in repo.get_requests(run_id)}
+        assert words == {"prompt": None, "chapter": workspace.config.run_defaults.words_per_chapter}
+
     async def test_a_failed_request_is_saved_with_its_error(
         self, repo: Repository, workspace: Workspace
     ):
