@@ -49,7 +49,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 26
+SCHEMA_VERSION = 27
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -237,7 +237,8 @@ CREATE TABLE IF NOT EXISTS model_requests (
     is_byok INTEGER,
     usage_json TEXT,
     provider_details_json TEXT,
-    response_json TEXT
+    response_json TEXT,
+    words INTEGER
 );
 CREATE INDEX IF NOT EXISTS runs_created_at ON runs(created_at);
 CREATE INDEX IF NOT EXISTS model_requests_run ON model_requests(run_id, step_index);
@@ -533,6 +534,20 @@ _MIGRATIONS = {
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )""",
+    ],
+    # a chapter request's target word count (`RequestTag.words`); the rows before it get the
+    # chapter's current one, which is the count they were written with unless it changed since
+    27: [
+        "ALTER TABLE model_requests ADD COLUMN words INTEGER",
+        """UPDATE model_requests SET words = (
+            SELECT COALESCE(
+                json_extract(s.settings_json, '$.words_per_chapter'),
+                json_extract(r.settings_json, '$.words_per_chapter')
+            )
+            FROM steps s JOIN runs r ON r.id = s.run_id
+            WHERE s.run_id = model_requests.run_id AND s.step_index = model_requests.step_index
+                AND s.kind = 'chapter'
+        ) WHERE conversation = 'story'""",
     ],
 }
 
@@ -878,6 +893,34 @@ class Repository:
                 "SELECT * FROM model_requests WHERE run_id = ? ORDER BY id", (run_id,)
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def request_timings(self) -> list[dict[str, Any]]:
+        """
+        Writer-request durations across all runs, grouped for the `--timings` report.
+
+        Only successful requests of a step's own conversation (not editor passes or Revise
+        chats). `group` is `planning` (prompt steps), `chapter` or `other` (Finalise, lore);
+        `words` is a chapter's target word count when it was requested (None: not known);
+        `reasoning` is the `openrouter_reasoning` setting sent, as JSON (None: none sent).
+        """
+        sql = """
+            SELECT
+                CASE s.kind WHEN 'prompt' THEN 'planning' WHEN 'chapter' THEN 'chapter'
+                    ELSE 'other' END AS "group",
+                m.model_id AS model_id,
+                json_extract(m.settings_json, '$.openrouter_reasoning') AS reasoning,
+                CASE WHEN s.kind = 'chapter' THEN m.words END AS words,
+                COUNT(*) AS requests,
+                SUM(m.duration_ms) AS total_ms,
+                MIN(m.duration_ms) AS min_ms,
+                MAX(m.duration_ms) AS max_ms
+            FROM model_requests m
+            JOIN steps s ON s.run_id = m.run_id AND s.step_index = m.step_index
+            WHERE m.conversation = 'story' AND m.status = 'ok'
+            GROUP BY "group", m.model_id, reasoning, words
+        """
+        with self._connect() as conn:
+            return [dict(row) for row in conn.execute(sql).fetchall()]
 
     def record_failed_attempt(
         self,
