@@ -16,6 +16,16 @@ ui:
   # or null for Gradio's default.
   theme: glass
 
+# `just publish` and the Library's Publish button build the published stories into a static
+# site and deploy it to Cloudflare Pages, behind a password. They need, in .env:
+#   CLOUDFLARE_API_TOKEN   an API token with Account > Cloudflare Pages > Edit
+#   CLOUDFLARE_ACCOUNT_ID  your account's id
+#   LIBRARY_CREDENTIALS    who may read it: user:password pairs, comma separated
+# and Node.js (npx, to run wrangler).
+publish:
+  project: longform-library   # the site is https://<project>.pages.dev
+  site_name: Library
+
 # Model presets for the UI dropdowns, keyed by OpenRouter model code. Any other code can
 # also be typed into the UI. Values are extra model settings sent with every request to
 # that model, e.g. openrouter_reasoning, openrouter_provider, or extra_body.

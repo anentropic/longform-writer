@@ -41,7 +41,7 @@ Or with [just](https://just.systems): `just serve`, `just open` (also opens the 
 
 A story goes by your own title if you give it one: type it in **Title** and **Save title** (or press Enter), at any time, even while it's being written. It's kept apart from the title Finalise writes, which the story goes by only while it has none of yours: Finalise (or regenerating it) never replaces yours. Clear the box and save to go back to Finalise's. Your title is what the list, the header, the downloads, the Library and a sequel use. A story made from another starts with the other's title (yours, else Finalise's) and a mark as its own: "*Original title* (copy)" (**Copy**, or Apply ticked to a copy), "(fork)" (Fork) or "(sequel)" (Sequel). Change or clear it like any other; a sequel goes by its own Finalise title only once you clear it.
 - **Genres** and **Lore** tabs: the genres and settings the New story form offers. See [Genres](#genres) and [Lore](#lore).
-- **Library** tab: read the published stories. See [The Library](#the-library).
+- **Library** tab: read the published stories, and **Publish** them to a password protected website. See [The Library](#the-library).
 
 Runs execute in the background, and each step is saved to SQLite (`data/longform.db`) as it completes. When a new version of the app changes the database's layout, it first saves a copy of the database as it was, beside it (e.g. `data/longform.v15.bak.db`, for layout version 15): an older version of the app won't open the upgraded one, so copy that back to return to it. Closing the browser tab doesn't stop a run; **Stop** (on the Write tab, while something's being written) does. If a run fails, is stopped, or the server stops mid-run (the run then shows as *interrupted*), you can **Continue** it, from the first unfinished step.
 
@@ -108,6 +108,18 @@ The **Library** tab is for reading. It lists the published stories, most recentl
 Click a story to open its cover: the title and teaser, how it was generated (genre, models, editor, length, temperature and min_p, mode, and when it was written and published, with the story prompt folded away), its chapters, and any published sequels. A sequel's cover links back to the story it follows. A chapter page has the story's title, the chapter, how it was generated (its model, length, temperature and min_p, and the editor or revisions that changed it), and links to the previous and next chapters and back to the cover. **← Library** at the top of every page goes back to the list.
 
 The Library shows each story as it is now, so edits and revisions show up as soon as they're saved. Leaving the tab keeps your place.
+
+#### Publishing the Library
+
+**Publish**, at the top of the Library tab, or `just publish` (`longform-writer --publish`), puts the published stories online as a static site on Cloudflare Pages, behind a password. Each story is written out as markdown in a temporary folder (a cover page and a page per chapter, with the same details as the Library's), built into a site with MkDocs Material, and deployed with wrangler, replacing what was there. The site is `https://<project>.pages.dev`, where `project` is `publish.project` in `config.yaml` (created on first publish). It shows the stories as they were when published: publish again after changes.
+
+It needs [Node.js](https://nodejs.org) (for `npx wrangler`) and, in `.env`:
+
+- `CLOUDFLARE_API_TOKEN`: an API token with the *Account > Cloudflare Pages > Edit* permission;
+- `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare account's id;
+- `LIBRARY_CREDENTIALS`: who may read it, as `user:password` pairs separated by commas (no commas in passwords).
+
+Every page asks for one of those logins (HTTP Basic Auth, by a Pages Function). Publishing refuses to start without `LIBRARY_CREDENTIALS`, sets them on the project before each deploy, and afterwards checks that the live site turns away a reader without them, failing loudly if it doesn't.
 
 ## How generation works
 

@@ -3,10 +3,12 @@
 import difflib
 import hashlib
 import html
+import queue
 import re
 import threading
 import uuid
 from collections import Counter
+from collections.abc import Iterator  # noqa: TC003 (Gradio reads a handler's annotations)
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -88,6 +90,7 @@ from longform_writer.prompts import (
     STORY_LORE_HEADING,
     has_guidance_slot,
 )
+from longform_writer.publish import PublishError, publish_library
 from longform_writer.reader import location_of, page_html
 from longform_writer.revise import (
     REVISABLE_STATUSES,
@@ -939,6 +942,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         attach_story_btn = gr.Button("Add story", visible=False)
 
             with gr.Tab("Library", id="library") as library_tab:
+                with gr.Row():
+                    publish_status = gr.Markdown(elem_id="publish-status")
+                    publish_btn = gr.Button(
+                        "Publish",
+                        variant="primary",
+                        size="sm",
+                        scale=0,
+                        min_width=120,
+                        elem_id="publish-library",
+                    )
                 # filled on load and whenever the tab is chosen; reader.js swaps the pages
                 reader = gr.HTML(
                     "",
@@ -2927,6 +2940,35 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """The reader's page read afresh, e.g. with stories published since it was shown."""
             return page_html(repo, location_of(page))
 
+        def publish_site() -> Iterator[str]:
+            """
+            Publish the Library's stories to their Cloudflare Pages site (as `just publish`).
+
+            Each step shows in the status as it starts; publishing takes a minute or so.
+            """
+            lines: queue.Queue[str | None] = queue.Queue()
+            outcome: list[str] = []
+
+            def work() -> None:
+                try:
+                    url = publish_library(repo, config.publish, log=lines.put)
+                    outcome.append(f"Published to [{url}]({url}), behind a password.")
+                except PublishError as e:
+                    outcome.append(f"**Not published:** {e}")
+                finally:
+                    lines.put(None)
+
+            threading.Thread(target=work, daemon=True).start()
+            shown: list[str] = []
+            while (line := lines.get()) is not None:
+                shown.append(f"{line}…")
+                yield "  \n".join(shown)
+            yield (
+                outcome[0]
+                if outcome
+                else "**Not published:** it stopped unexpectedly (see the server's log)"
+            )
+
         continue_btn.click(continue_run, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
@@ -3111,6 +3153,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             force_render, inputs=render_inputs, outputs=view_outputs
         )
         library_tab.select(refresh_library, inputs=reader, outputs=reader)
+        publish_btn.click(publish_site, outputs=publish_status, concurrency_limit=1)
         app.load(refresh_library, inputs=reader, outputs=reader)
         genre_form_outputs: list[Any] = [
             editing_genre,

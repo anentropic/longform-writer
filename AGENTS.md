@@ -209,6 +209,13 @@ Private Python application (not a published library). Docs live in README.md onl
   location (`library`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
   swaps pages by calling `reader_page`, a server function, with a link's `data-nav`. A
   sequel finds the story before it by `PreviousStory.run_id` (or a published copy of it)
+- Publishing (`publish.py`: `just publish`/`--publish` and the Library's Publish button, both
+  `publish_library`) writes the published stories as markdown to a temp folder, builds them with
+  MkDocs Material and deploys with wrangler to Cloudflare Pages (`config.publish`), behind
+  `pages_middleware.js`'s Basic Auth (`LIBRARY_CREDENTIALS`, refused if unset), then checks the
+  live site answers 401. Raw HTML in a story is shown as text (`no_raw_html`, a Markdown
+  extension, as the reader's markdown-it does). Its pages reuse the reader's `story_params`/`chapter_params`, so keep
+  them in step with the Library's
 
 ## Quality Gates (Mandatory)
 

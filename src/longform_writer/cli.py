@@ -28,6 +28,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         action="store_true",
         help="print average model request times by step type, model and reasoning, then exit",
     )
+    parser.add_argument(
+        "--publish",
+        action="store_true",
+        help="publish the Library's stories to their password protected Cloudflare Pages site "
+        "(config.yaml's `publish`), then exit",
+    )
     return parser.parse_args(argv)
 
 
@@ -62,6 +68,18 @@ def main(argv: list[str] | None = None) -> None:
         if not path.exists():  # Repository would create it
             raise SystemExit(f"No database at {path}")
         print(format_timings(Repository(path).request_timings()))
+        return
+    if args.publish:
+        from longform_writer.db import Repository
+        from longform_writer.publish import PublishError, publish_library
+
+        path = args.db or config.database_path
+        if not path.exists():  # Repository would create it
+            raise SystemExit(f"No database at {path}")
+        try:
+            publish_library(Repository(path), config.publish)
+        except PublishError as e:
+            raise SystemExit(str(e)) from e
         return
     api_key = os.environ.get(config.api_key_env)
     if not api_key:
