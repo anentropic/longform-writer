@@ -53,6 +53,7 @@ ACCOUNT_ENV = "CLOUDFLARE_ACCOUNT_ID"
 # the Pages secret pages_middleware.js reads, set from the environment variable of that name
 CREDENTIALS_ENV = "LIBRARY_CREDENTIALS"
 WRANGLER = "wrangler@4"
+_USER_AGENT = "Mozilla/5.0 (compatible; longform-writer publish check)"
 _MIDDLEWARE = Path(__file__).parent / "pages_middleware.js"
 _CSS = """\
 .md-typeset > p, .md-typeset > ul, .md-typeset > ol { font-family: Georgia, "Iowan Old Style",
@@ -276,7 +277,8 @@ def deploy(
     )
     url = f"https://{project}.pages.dev/"
     log(f"Checking that {url} asks for a password")
-    verify_protected(url, status_of=status_of)
+    if warning := verify_protected(url, status_of=status_of):
+        log(warning)
     log(f"Published to {url}")
     return url
 
@@ -287,36 +289,39 @@ def verify_protected(
     status_of: StatusOf | None = None,
     attempts: int = 12,
     wait: float = 10,
-) -> None:
+) -> str | None:
     """
     Make sure `url` refuses a reader without credentials (401), allowing time to go live.
 
-    A new project's address can take a few minutes to resolve: not reaching it isn't taken
-    for an open site.
+    A page served without them (2xx) fails the publish: the site may be open. Any other
+    answer serves nothing either (a new project's address can take a few minutes to resolve,
+    and Cloudflare may turn away the check itself), so it gives a warning to check by hand.
     """
     status_of = status_of or _status
-    answered = 0  # the latest answer that wasn't 401: any is a sign the site may be open
+    status = 0
     for attempt in range(attempts):
         status = status_of(url)
         if status == 401:
-            return
-        answered = status or answered
+            return None
+        if 200 <= status < 300:
+            raise PublishError(
+                f"{url} answered HTTP {status} without a password: the site may be open. "
+                "Check it before sharing the URL."
+            )
         if attempt < attempts - 1:
             time.sleep(wait)
-    if answered == 0:
-        raise PublishError(
-            f"Deployed, but {url} couldn't be reached to check it asks for a password (a new "
-            "project's address can take a few minutes). Check it before sharing the URL."
-        )
-    raise PublishError(
-        f"{url} answered HTTP {answered}, not 401, without a password: the site may be open. "
-        "Check it before sharing the URL."
+    answer = f"answered HTTP {status}" if status else "couldn't be reached"
+    return (
+        f"Couldn't confirm {url} asks for a password: it {answer}. Open it in a browser to "
+        "make sure before sharing the URL."
     )
 
 
 def _status(url: str) -> int:
+    # Cloudflare refuses Python's own user agent (error 1010, a 403) before the site answers
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status
     except urllib.error.HTTPError as e:
         return e.code

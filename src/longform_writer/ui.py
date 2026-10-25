@@ -2944,7 +2944,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             Publish the Library's stories to their Cloudflare Pages site (as `just publish`).
 
-            Each step shows in the status as it starts; publishing takes a minute or so.
+            Each step shows in the status as it starts, and stays with the outcome (with any
+            warning); publishing takes a minute or so.
             """
             lines: queue.Queue[str | None] = queue.Queue()
             outcome: list[str] = []
@@ -2961,12 +2962,16 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             threading.Thread(target=work, daemon=True).start()
             shown: list[str] = []
             while (line := lines.get()) is not None:
-                shown.append(f"{line}…")
+                # a step, as it starts; a warning is a sentence of its own
+                shown.append(line if line.endswith(".") else f"{line}…")
                 yield "  \n".join(shown)
-            yield (
-                outcome[0]
-                if outcome
-                else "**Not published:** it stopped unexpectedly (see the server's log)"
+            yield "  \n".join(
+                [
+                    *shown,
+                    outcome[0]
+                    if outcome
+                    else "**Not published:** it stopped unexpectedly (see the server's log)",
+                ]
             )
 
         continue_btn.click(continue_run, inputs=selected_run).then(

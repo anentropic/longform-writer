@@ -3478,6 +3478,7 @@ class TestPublished:
 
         assert shown[:2] == ["Building the site…", "Building the site…  \nDeploying…"]
         assert shown[-1] == (
+            "Building the site…  \nDeploying…  \n"
             "Published to [https://longform-library.pages.dev/]"
             "(https://longform-library.pages.dev/), behind a password."
         )
