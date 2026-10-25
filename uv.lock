@@ -766,6 +766,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "gradio" },
+    { name = "markdown" },
     { name = "markdown-it-py" },
     { name = "mkdocs" },
     { name = "mkdocs-material" },
@@ -789,6 +790,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "gradio", specifier = ">=6.29.1" },
+    { name = "markdown", specifier = ">=3.11.2" },
     { name = "markdown-it-py", specifier = ">=4.2.0" },
     { name = "mkdocs", specifier = ">=1.6.1" },
     { name = "mkdocs-material", specifier = ">=9.8.0" },

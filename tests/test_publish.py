@@ -90,18 +90,6 @@ class TestMarkdown:
         assert "[Chapter 1](1.md)" in cover
         assert "Chapter 2 of Salt & Iron." in (docs / folder / "2.md").read_text()
 
-    def test_raw_html_in_a_chapter_is_shown_as_text(
-        self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
-        write_story(repo, workspace, "first", "The Last Witness")
-        index = next(r.step.index for r in repo.get_steps("first") if r.step.chapter_number == 1)
-        repo.promote_step("first", index, output="She wrote <script>alert(1)</script>.")
-
-        write_markdown(repo, tmp_path / "docs")
-
-        chapter = (tmp_path / "docs" / "the-last-witness-first" / "1.md").read_text()
-        assert "She wrote &lt;script>alert(1)&lt;/script>." in chapter
-
     def test_a_teaser_like_a_list_item_stays_text(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
     ):
@@ -114,21 +102,34 @@ class TestMarkdown:
         assert "<p>2049. The last city falls.</p>" in index
         assert "<p>- and then nothing.</p>" in index
 
-    def test_code_and_autolinks_in_a_chapter_stand_as_written(
-        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            (
+                "She wrote <script>alert(1)</script>.",
+                "She wrote &lt;script&gt;alert(1)&lt;/script&gt;.",
+            ),
+            ("<https:x onmouseover=alert(1)>", "&lt;https:x onmouseover=alert(1)&gt;"),
+            ("\\`<img src=x onerror=alert(1)>\\`", "`&lt;img src=x onerror=alert(1)&gt;`"),
+            ("```two words\n\n<img src=x>\n\n```", "&lt;img src=x&gt;"),
+            ("Type `a<b` here.", "<code>a&lt;b</code>"),
+            ("At <https://example.com>.", '<a href="https://example.com">https://example.com</a>'),
+            ("```\nx <y\n```", "x &lt;y"),
+        ],
+    )
+    def test_raw_html_in_a_chapter_is_shown_as_text(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path, text: str, shown: str
     ):
         write_story(repo, workspace, "first", "The Last Witness")
         index = next(r.step.index for r in repo.get_steps("first") if r.step.chapter_number == 1)
-        text = "Type `a<b` at <https://example.com>, not <b>this</b>.\n\n```\nx <y\n```"
         repo.promote_step("first", index, output=text)
 
         site = build_site(repo, tmp_path, "Library")
 
         chapter = (site / "the-last-witness-first" / "1" / "index.html").read_text()
-        assert "<code>a&lt;b</code>" in chapter
-        assert '<a href="https://example.com">https://example.com</a>' in chapter
-        assert "&lt;b&gt;this&lt;/b&gt;" in chapter
-        assert "x &lt;y" in chapter
+        article = chapter[chapter.index("<article") : chapter.index("</article>")]
+        assert shown in article
+        assert "<img" not in article and "<script" not in article and "<https:x" not in article
 
 
 class TestBuild:
@@ -202,6 +203,13 @@ class TestDeploy:
     def test_an_unreachable_site_isnt_called_open(self):
         with pytest.raises(PublishError, match="couldn't be reached"):
             verify_protected("https://x.pages.dev/", status_of=lambda _: 0, wait=0)
+
+    def test_an_open_answer_isnt_hidden_by_a_later_failure(self):
+        statuses = iter([200, 0, 0])
+        with pytest.raises(PublishError, match="HTTP 200"):
+            verify_protected(
+                "https://x.pages.dev/", status_of=lambda _: next(statuses), attempts=3, wait=0
+            )
 
     def test_waits_for_the_site_to_go_live(self):
         statuses = iter([0, 200, 401])

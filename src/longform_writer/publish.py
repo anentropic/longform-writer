@@ -8,7 +8,6 @@ refuses a reader without them. `--publish` and the Library's Publish button both
 `publish_library`.
 """
 
-import html
 import os
 import re
 import shutil
@@ -56,21 +55,19 @@ CREDENTIALS_ENV = "LIBRARY_CREDENTIALS"
 WRANGLER = "wrangler@4"
 _MIDDLEWARE = Path(__file__).parent / "pages_middleware.js"
 _CSS = """\
-.md-typeset .library-prose { font-family: Georgia, "Iowan Old Style", serif; font-size: 1.05rem;
-  line-height: 1.7; }
-.md-typeset dl.library-params { display: grid; grid-template-columns: max-content 1fr;
-  gap: 0.2rem 1rem; font-size: 0.75rem; }
-.md-typeset dl.library-params dt { font-weight: 600; margin: 0; }
-.md-typeset dl.library-params dd { margin: 0; }
-.md-typeset .library-meta { color: var(--md-default-fg-color--light); font-size: 0.75rem; }
+.md-typeset > p, .md-typeset > ul, .md-typeset > ol { font-family: Georgia, "Iowan Old Style",
+  serif; font-size: 1.05rem; line-height: 1.7; }
+.md-typeset dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem;
+  font-size: 0.75rem; }
+.md-typeset dl dt { font-weight: 600; margin: 0; }
+.md-typeset dl dd { margin: 0; }
+.md-typeset > p.library-meta { color: var(--md-default-fg-color--light); font-family: inherit;
+  font-size: 0.75rem; }
 """
 # markdown's own characters, escaped in plain text so it reads as written
 _MARKDOWN_CHARS = re.compile(r"([\\`*_\[\]#|])")
 # what would start a list or quote at the start of a paragraph, e.g. a teaser "2049. The city…"
 _BLOCK_START = re.compile(r"^(\d+)([.)])|^([-+>])")
-# code, where the text stands as written, and a raw HTML tag's `<` (not an autolink's) outside it
-_CODE = re.compile(r"(?ms)^(```|~~~).*?^\1|`[^`\n]+`")
-_TAG = re.compile(r"<(?!(?:https?|mailto):)")
 _publishing = threading.Lock()
 
 
@@ -199,8 +196,8 @@ def build_site(
             "admonition",
             "attr_list",
             "def_list",
-            "md_in_html",
             "nl2br",
+            "longform_writer.no_raw_html",
             "pymdownx.details",
         ],
         "extra_css": ["library.css"],
@@ -298,20 +295,21 @@ def verify_protected(
     for an open site.
     """
     status_of = status_of or _status
-    status = 0
+    answered = 0  # the latest answer that wasn't 401: any is a sign the site may be open
     for attempt in range(attempts):
         status = status_of(url)
         if status == 401:
             return
+        answered = status or answered
         if attempt < attempts - 1:
             time.sleep(wait)
-    if status == 0:
+    if answered == 0:
         raise PublishError(
             f"Deployed, but {url} couldn't be reached to check it asks for a password (a new "
             "project's address can take a few minutes). Check it before sharing the URL."
         )
     raise PublishError(
-        f"{url} answered HTTP {status}, not 401, without a password: the site may be open. "
+        f"{url} answered HTTP {answered}, not 401, without a password: the site may be open. "
         "Check it before sharing the URL."
     )
 
@@ -340,7 +338,7 @@ def _run(run: Runner, args: Sequence[str], step: str, **kwargs: Any) -> None:
 
 def _index(shelf: Sequence[RunRecord], folders: Mapping[str, str]) -> str:
     count = f"{len(shelf)} {'story' if len(shelf) == 1 else 'stories'}"
-    parts = ["# Library", f'<p class="library-meta">{count}</p>']
+    parts = ["# Library", _meta(count)]
     if not shelf:
         parts.append("No stories are published yet.")
     for run in shelf:
@@ -349,7 +347,7 @@ def _index(shelf: Sequence[RunRecord], folders: Mapping[str, str]) -> str:
         if date_label(changed) != date_label(started):
             dates += f" · updated {date_label(changed)}"
         parts.append(f"## [{_text(story_title(run))}]({folders[run.id]}/index.md)")
-        parts.append(f'<p class="library-meta">{_e(dates)} · {_e(run.genre_name)}</p>')
+        parts.append(_meta(f"{dates} · {run.genre_name}"))
         if run.teaser:
             parts.append(_text(run.teaser))
     return "\n\n".join(parts) + "\n"
@@ -363,7 +361,7 @@ def _cover(
 ) -> str:
     parts = [
         _front_matter(story_title(run)),
-        f'<p class="library-meta">{_e(run.genre_name)}</p>',
+        _meta(run.genre_name),
         f"# {_text(story_title(run))}",
     ]
     if run.teaser:
@@ -377,13 +375,13 @@ def _cover(
         )
         parts.append(f"A sequel to {title}")
     parts.append(_params(story_params(run, steps)))
-    prompt = "\n".join(f"    {line}" for line in _prose(run.story_prompt).splitlines())
+    prompt = "\n".join(f"    {line}" for line in run.story_prompt.strip().splitlines())
     parts.append(f'??? note "Story prompt"\n\n{prompt}')
     chapters = written_chapters(steps)
     if chapters:
         toc = "\n".join(
             f"{i}. [{_text(r.step.label)}]({r.step.chapter_number}.md) "
-            f'<span class="library-meta">{word_count(r.output):,} words</span>'
+            f"· {word_count(r.output):,} words"
             for i, r in enumerate(chapters, 1)
         )
         parts.append(f"## Chapters\n\n{toc}")
@@ -402,10 +400,10 @@ def _cover(
 def _chapter(run: RunRecord, record: StepRecord) -> str:
     parts = [
         _front_matter(record.step.label),
-        f'<p class="library-meta"><a href="../">{_e(story_title(run))}</a></p>',
+        f"[{_text(story_title(run))}](index.md)\n{{: .library-meta }}",
         f"# {_text(record.step.label)}",
         _params(chapter_params(run, record)),
-        f'<div class="library-prose" markdown="1">\n\n{_prose(record.output or "")}\n\n</div>',
+        (record.output or "").strip(),
     ]
     return "\n\n".join(parts) + "\n"
 
@@ -416,26 +414,15 @@ def _front_matter(title: str) -> str:
 
 
 def _params(params: Sequence[tuple[str, str]]) -> str:
-    rows = "".join(f"<dt>{_e(name)}</dt><dd>{_e(value)}</dd>" for name, value in params)
-    return f'<dl class="library-params">{rows}</dl>'
+    return "\n\n".join(f"{_text(name)}\n:   {_text(value)}" for name, value in params)
 
 
-def _prose(text: str) -> str:
-    """A model's or the user's markdown, with raw HTML shown as text (as in the Library)."""
-    text = text.strip()
-    parts: list[str] = []
-    at = 0
-    for code in _CODE.finditer(text):
-        parts += [_TAG.sub("&lt;", text[at : code.start()]), code.group()]
-        at = code.end()
-    return "".join([*parts, _TAG.sub("&lt;", text[at:])])
+def _meta(text: str) -> str:
+    """A line of details (dates, genre), in small print."""
+    return f"{_text(text)}\n{{: .library-meta }}"
 
 
 def _text(text: str) -> str:
     """Plain text in markdown: shown as written."""
-    escaped = _MARKDOWN_CHARS.sub(r"\\\1", _e(" ".join(text.split())))
+    escaped = _MARKDOWN_CHARS.sub(r"\\\1", " ".join(text.split()))
     return _BLOCK_START.sub(lambda m: f"{m[1]}\\{m[2]}" if m[1] else f"\\{m[3]}", escaped)
-
-
-def _e(text: str) -> str:
-    return html.escape(text, quote=False)
