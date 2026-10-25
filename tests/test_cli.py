@@ -84,3 +84,14 @@ def test_unknown_theme_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     config = write_workspace(tmp_path, config=MINIMAL_CONFIG + "ui:\n  theme: sofft\n")
     with pytest.raises(SystemExit, match="Invalid ui.theme"):
         main(["--config", str(config)])
+
+
+def test_publish_refuses_without_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token")
+    monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "account")
+    monkeypatch.delenv("LIBRARY_CREDENTIALS", raising=False)
+    config = write_workspace(tmp_path)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "longform.db").touch()
+    with pytest.raises(SystemExit, match="refusing to publish the Library unprotected"):
+        main(["--config", str(config), "--publish"])

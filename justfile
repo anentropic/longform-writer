@@ -24,6 +24,10 @@ open port="7860":
     (sleep 3 && open "http://127.0.0.1:{{port}}") &
     uv run longform-writer --port {{port}}
 
+# Publish the Library's stories to their password protected Cloudflare Pages site (see `publish` in config.yaml)
+publish:
+    uv run longform-writer --publish
+
 # Run the tests (extra args are passed to pytest, e.g. `just test -k pipeline`)
 test *args:
     uv run pytest "$@"
