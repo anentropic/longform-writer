@@ -20,7 +20,7 @@ from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory, StepE
 from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import build_history, plan_steps, sees_full_previous_story
-from longform_writer.publish import PublishError
+from longform_writer.publish import Published, PublishError
 from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
@@ -3466,10 +3466,10 @@ class TestPublished:
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        def fake_publish(_repo: Repository, settings: PublishSettings, *, log: Any) -> str:
+        def fake_publish(_repo: Repository, settings: PublishSettings, *, log: Any) -> Published:
             log("Building the site")
             log("Deploying")
-            return f"https://{settings.project}.pages.dev/"
+            return Published(f"https://{settings.project}.pages.dev/", confirmed=True)
 
         monkeypatch.setattr("longform_writer.ui.publish_library", fake_publish)
         app = build_app(workspace, repo, jobs)
@@ -3478,9 +3478,33 @@ class TestPublished:
 
         assert shown[:2] == ["Building the site…", "Building the site…  \nDeploying…"]
         assert shown[-1] == (
+            "Building the site…  \nDeploying…  \n"
             "Published to [https://longform-library.pages.dev/]"
             "(https://longform-library.pages.dev/), behind a password."
         )
+
+    def test_publish_says_when_the_password_isnt_confirmed(
+        self,
+        repo: Repository,
+        workspace: Workspace,
+        jobs: JobManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        def fake_publish(_repo: Repository, settings: PublishSettings, *, log: Any) -> Published:
+            log("Couldn't confirm https://x.pages.dev/ asks for a password: it answered HTTP 403.")
+            return Published("https://x.pages.dev/", confirmed=False)
+
+        monkeypatch.setattr("longform_writer.ui.publish_library", fake_publish)
+        app = build_app(workspace, repo, jobs)
+
+        shown = list(handler(app, "publish_site")())
+
+        assert shown[-1] == (
+            "Couldn't confirm https://x.pages.dev/ asks for a password: it answered HTTP 403.  \n"
+            "Published to [https://x.pages.dev/](https://x.pages.dev/). Its password isn't "
+            "confirmed: check it asks for one in a browser before sharing the URL."
+        )
+        assert "behind a password" not in shown[-1]
 
     def test_publish_says_why_it_failed(
         self,

@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -53,6 +54,7 @@ ACCOUNT_ENV = "CLOUDFLARE_ACCOUNT_ID"
 # the Pages secret pages_middleware.js reads, set from the environment variable of that name
 CREDENTIALS_ENV = "LIBRARY_CREDENTIALS"
 WRANGLER = "wrangler@4"
+_USER_AGENT = "Mozilla/5.0 (compatible; longform-writer publish check)"
 _MIDDLEWARE = Path(__file__).parent / "pages_middleware.js"
 _CSS = """\
 .md-typeset > p, .md-typeset > ul, .md-typeset > ol { font-family: Georgia, "Iowan Old Style",
@@ -71,6 +73,13 @@ _BLOCK_START = re.compile(r"^(\d+)([.)])|^([-+>])")
 _publishing = threading.Lock()
 
 
+@dataclass(frozen=True)
+class Published:
+    url: str
+    confirmed: bool
+    """Whether the live site was seen to ask for a password (else a warning was logged)."""
+
+
 class PublishError(RuntimeError):
     """Publishing failed, or can't start: the message says why."""
 
@@ -83,8 +92,8 @@ def publish_library(
     log: Log = print,
     run: Runner = subprocess.run,
     status_of: StatusOf | None = None,
-) -> str:
-    """Build the Library's published stories into a site and deploy it; returns its URL."""
+) -> Published:
+    """Build the Library's published stories into a site and deploy it."""
     env = dict(os.environ if env is None else env)
     check_env(env)
     if not _publishing.acquire(blocking=False):
@@ -225,9 +234,9 @@ def deploy(
     log: Log = print,
     run: Runner = subprocess.run,
     status_of: StatusOf | None = None,
-) -> str:
+) -> Published:
     """
-    Deploy `root`'s site and middleware to the Pages project; returns its URL.
+    Deploy `root`'s site and middleware to the Pages project.
 
     As aporopia's docs deploy does: create the project if it's new, set the readers'
     credentials as its secret before deploying (a deploy binds the secrets it finds), deploy,
@@ -276,9 +285,9 @@ def deploy(
     )
     url = f"https://{project}.pages.dev/"
     log(f"Checking that {url} asks for a password")
-    verify_protected(url, status_of=status_of)
-    log(f"Published to {url}")
-    return url
+    if warning := verify_protected(url, status_of=status_of):
+        log(warning)
+    return Published(url, confirmed=warning is None)
 
 
 def verify_protected(
@@ -287,36 +296,39 @@ def verify_protected(
     status_of: StatusOf | None = None,
     attempts: int = 12,
     wait: float = 10,
-) -> None:
+) -> str | None:
     """
     Make sure `url` refuses a reader without credentials (401), allowing time to go live.
 
-    A new project's address can take a few minutes to resolve: not reaching it isn't taken
-    for an open site.
+    A page served without them (2xx) fails the publish: the site may be open. Any other
+    answer serves nothing either (a new project's address can take a few minutes to resolve,
+    and Cloudflare may turn away the check itself), so it gives a warning to check by hand.
     """
     status_of = status_of or _status
-    answered = 0  # the latest answer that wasn't 401: any is a sign the site may be open
+    status = 0
     for attempt in range(attempts):
         status = status_of(url)
         if status == 401:
-            return
-        answered = status or answered
+            return None
+        if 200 <= status < 300:
+            raise PublishError(
+                f"{url} answered HTTP {status} without a password: the site may be open. "
+                "Check it before sharing the URL."
+            )
         if attempt < attempts - 1:
             time.sleep(wait)
-    if answered == 0:
-        raise PublishError(
-            f"Deployed, but {url} couldn't be reached to check it asks for a password (a new "
-            "project's address can take a few minutes). Check it before sharing the URL."
-        )
-    raise PublishError(
-        f"{url} answered HTTP {answered}, not 401, without a password: the site may be open. "
-        "Check it before sharing the URL."
+    answer = f"answered HTTP {status}" if status else "couldn't be reached"
+    return (
+        f"Couldn't confirm {url} asks for a password: it {answer}. Open it in a browser to "
+        "make sure before sharing the URL."
     )
 
 
 def _status(url: str) -> int:
+    # Cloudflare refuses Python's own user agent (error 1010, a 403) before the site answers
+    request = urllib.request.Request(url, headers={"User-Agent": _USER_AGENT})
     try:
-        with urllib.request.urlopen(url, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:
             return response.status
     except urllib.error.HTTPError as e:
         return e.code

@@ -12,6 +12,7 @@ from longform_writer import publish
 from longform_writer.config import PublishSettings
 from longform_writer.publish import (
     CREDENTIALS_ENV,
+    Published,
     PublishError,
     build_site,
     check_env,
@@ -188,11 +189,11 @@ class TestDeploy:
         runner = FakeRunner()
         lines: list[str] = []
 
-        url = deploy(
+        published = deploy(
             tmp_path, "my-library", npx, log=lines.append, run=runner, status_of=lambda _: 401
         )
 
-        assert url == "https://my-library.pages.dev/"
+        assert published == Published("https://my-library.pages.dev/", confirmed=True)
         assert [c[:3] for c in runner.commands()] == [
             ["pages", "project", "create"],
             ["pages", "secret", "put"],
@@ -200,7 +201,7 @@ class TestDeploy:
         ]
         assert runner.calls[1][1]["input"] == "reader:open sesame"
         assert all(kwargs["cwd"] == tmp_path for _, kwargs in runner.calls)
-        assert lines[-1] == "Published to https://my-library.pages.dev/"
+        assert lines[-1] == "Checking that https://my-library.pages.dev/ asks for a password"
 
     def test_a_failed_step_says_why(self, tmp_path: Path, npx: dict[str, str]):
         with pytest.raises(PublishError, match=r"(?s)Deploying failed \(exit 1\).*boom"):
@@ -211,23 +212,47 @@ class TestDeploy:
             deploy(tmp_path, "lib", {**ENV, "PATH": str(tmp_path)}, run=FakeRunner())
 
     def test_an_open_site_fails(self):
-        with pytest.raises(PublishError, match="HTTP 200"):
+        with pytest.raises(PublishError, match="HTTP 200 without a password"):
             verify_protected("https://x.pages.dev/", status_of=lambda _: 200, wait=0)
 
-    def test_an_unreachable_site_isnt_called_open(self):
-        with pytest.raises(PublishError, match="couldn't be reached"):
-            verify_protected("https://x.pages.dev/", status_of=lambda _: 0, wait=0)
-
-    def test_an_open_answer_isnt_hidden_by_a_later_failure(self):
-        statuses = iter([200, 0, 0])
+    def test_an_open_answer_fails_whatever_came_before(self):
+        statuses = iter([0, 403, 200, 401])
         with pytest.raises(PublishError, match="HTTP 200"):
-            verify_protected(
-                "https://x.pages.dev/", status_of=lambda _: next(statuses), attempts=3, wait=0
-            )
+            verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
+
+    @pytest.mark.parametrize(
+        ("status", "answer"), [(0, "couldn't be reached"), (403, "answered HTTP 403")]
+    )
+    def test_an_unsettled_check_warns(self, status: int, answer: str):
+        warning = verify_protected(
+            "https://x.pages.dev/", status_of=lambda _: status, attempts=2, wait=0
+        )
+
+        assert warning is not None
+        assert f"Couldn't confirm https://x.pages.dev/ asks for a password: it {answer}." in warning
 
     def test_waits_for_the_site_to_go_live(self):
-        statuses = iter([0, 200, 401])
-        verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
+        statuses = iter([0, 403, 404, 401])
+        assert (
+            verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
+            is None
+        )
+
+    def test_a_deploy_it_cant_confirm_still_publishes_with_the_warning(
+        self, tmp_path: Path, npx: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ):
+        def no_wait(_: float) -> None:
+            pass
+
+        monkeypatch.setattr("longform_writer.publish.time.sleep", no_wait)
+        lines: list[str] = []
+
+        published = deploy(
+            tmp_path, "lib", npx, log=lines.append, run=FakeRunner(), status_of=lambda _: 403
+        )
+
+        assert published == Published("https://lib.pages.dev/", confirmed=False)
+        assert lines[-1].startswith("Couldn't confirm https://lib.pages.dev/")
 
 
 class TestPublishLibrary:
@@ -236,7 +261,7 @@ class TestPublishLibrary:
         runner = FakeRunner()
         lines: list[str] = []
 
-        url = publish_library(
+        published = publish_library(
             repo,
             PublishSettings(project="lib"),
             npx,
@@ -245,7 +270,7 @@ class TestPublishLibrary:
             status_of=lambda _: 401,
         )
 
-        assert url == "https://lib.pages.dev/"
+        assert published.url == "https://lib.pages.dev/"
         assert lines[0] == "Building the site from 1 published story"
         deployed = Path(runner.calls[-1][1]["cwd"])
         assert not deployed.exists()  # a temporary folder
