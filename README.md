@@ -119,7 +119,7 @@ It needs [Node.js](https://nodejs.org) (for `npx wrangler`) and, in `.env`:
 - `CLOUDFLARE_ACCOUNT_ID`: your Cloudflare account's id;
 - `LIBRARY_CREDENTIALS`: who may read it, as `user:password` pairs separated by commas (no commas in passwords).
 
-Every page asks for one of those logins (HTTP Basic Auth, by a Pages Function). Publishing refuses to start without `LIBRARY_CREDENTIALS`, sets them on the project before each deploy, and afterwards checks that the live site turns away a reader without them, failing loudly if it doesn't.
+Every page asks for one of those logins (HTTP Basic Auth, by a Pages Function). Publishing refuses to start without `LIBRARY_CREDENTIALS`, sets them on the project before each deploy, and afterwards checks that the live site asks a reader for them (HTTP 401). It fails loudly if the site serves a page without them, and warns you to check by hand if the check gets no clear answer (e.g. a new site's address isn't reachable yet).
 
 ## How generation works
 

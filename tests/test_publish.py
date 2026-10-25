@@ -211,23 +211,47 @@ class TestDeploy:
             deploy(tmp_path, "lib", {**ENV, "PATH": str(tmp_path)}, run=FakeRunner())
 
     def test_an_open_site_fails(self):
-        with pytest.raises(PublishError, match="HTTP 200"):
+        with pytest.raises(PublishError, match="HTTP 200 without a password"):
             verify_protected("https://x.pages.dev/", status_of=lambda _: 200, wait=0)
 
-    def test_an_unreachable_site_isnt_called_open(self):
-        with pytest.raises(PublishError, match="couldn't be reached"):
-            verify_protected("https://x.pages.dev/", status_of=lambda _: 0, wait=0)
-
-    def test_an_open_answer_isnt_hidden_by_a_later_failure(self):
-        statuses = iter([200, 0, 0])
+    def test_an_open_answer_fails_whatever_came_before(self):
+        statuses = iter([0, 403, 200, 401])
         with pytest.raises(PublishError, match="HTTP 200"):
-            verify_protected(
-                "https://x.pages.dev/", status_of=lambda _: next(statuses), attempts=3, wait=0
-            )
+            verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
+
+    @pytest.mark.parametrize(
+        ("status", "answer"), [(0, "couldn't be reached"), (403, "answered HTTP 403")]
+    )
+    def test_an_unsettled_check_warns(self, status: int, answer: str):
+        warning = verify_protected(
+            "https://x.pages.dev/", status_of=lambda _: status, attempts=2, wait=0
+        )
+
+        assert warning is not None
+        assert f"Couldn't confirm https://x.pages.dev/ asks for a password: it {answer}." in warning
 
     def test_waits_for_the_site_to_go_live(self):
-        statuses = iter([0, 200, 401])
-        verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
+        statuses = iter([0, 403, 404, 401])
+        assert (
+            verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
+            is None
+        )
+
+    def test_a_deploy_it_cant_confirm_still_publishes_with_the_warning(
+        self, tmp_path: Path, npx: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ):
+        def no_wait(_: float) -> None:
+            pass
+
+        monkeypatch.setattr("longform_writer.publish.time.sleep", no_wait)
+        lines: list[str] = []
+
+        url = deploy(
+            tmp_path, "lib", npx, log=lines.append, run=FakeRunner(), status_of=lambda _: 403
+        )
+
+        assert url == "https://lib.pages.dev/"
+        assert lines[-2].startswith("Couldn't confirm https://lib.pages.dev/")
 
 
 class TestPublishLibrary:
