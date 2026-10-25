@@ -2952,8 +2952,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
             def work() -> None:
                 try:
-                    url = publish_library(repo, config.publish, log=lines.put)
-                    outcome.append(f"Published to [{url}]({url}), behind a password.")
+                    published = publish_library(repo, config.publish, log=lines.put)
+                    url = published.url
+                    outcome.append(
+                        f"Published to [{url}]({url}), behind a password."
+                        if published.confirmed
+                        else f"Published to [{url}]({url}). Its password isn't confirmed: check "
+                        "it asks for one in a browser before sharing the URL."
+                    )
                 except PublishError as e:
                     outcome.append(f"**Not published:** {e}")
                 finally:

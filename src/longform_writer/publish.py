@@ -18,6 +18,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -72,6 +73,13 @@ _BLOCK_START = re.compile(r"^(\d+)([.)])|^([-+>])")
 _publishing = threading.Lock()
 
 
+@dataclass(frozen=True)
+class Published:
+    url: str
+    confirmed: bool
+    """Whether the live site was seen to ask for a password (else a warning was logged)."""
+
+
 class PublishError(RuntimeError):
     """Publishing failed, or can't start: the message says why."""
 
@@ -84,8 +92,8 @@ def publish_library(
     log: Log = print,
     run: Runner = subprocess.run,
     status_of: StatusOf | None = None,
-) -> str:
-    """Build the Library's published stories into a site and deploy it; returns its URL."""
+) -> Published:
+    """Build the Library's published stories into a site and deploy it."""
     env = dict(os.environ if env is None else env)
     check_env(env)
     if not _publishing.acquire(blocking=False):
@@ -226,9 +234,9 @@ def deploy(
     log: Log = print,
     run: Runner = subprocess.run,
     status_of: StatusOf | None = None,
-) -> str:
+) -> Published:
     """
-    Deploy `root`'s site and middleware to the Pages project; returns its URL.
+    Deploy `root`'s site and middleware to the Pages project.
 
     As aporopia's docs deploy does: create the project if it's new, set the readers'
     credentials as its secret before deploying (a deploy binds the secrets it finds), deploy,
@@ -279,8 +287,7 @@ def deploy(
     log(f"Checking that {url} asks for a password")
     if warning := verify_protected(url, status_of=status_of):
         log(warning)
-    log(f"Published to {url}")
-    return url
+    return Published(url, confirmed=warning is None)
 
 
 def verify_protected(
