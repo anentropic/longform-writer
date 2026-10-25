@@ -1,5 +1,6 @@
 """Tests for publishing the Library as a static site."""
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -115,6 +116,12 @@ class TestMarkdown:
             ("Type `a<b` here.", "<code>a&lt;b</code>"),
             ("At <https://example.com>.", '<a href="https://example.com">https://example.com</a>'),
             ("```\nx <y\n```", "x &lt;y"),
+            ("Night falls.\n{: onmouseover=alert(1) .lead }", '<p class="lead">Night falls.'),
+            ("## Night {onclick=alert(1)}", ">Night</h2>"),
+            ("[read on](javascript:alert(1))", "<span>read on</span>"),
+            ("[read on](java\tscript:alert(1))", "<span>read on</span>"),
+            ("![x](JavaScript:alert(1))", "<span>x</span>"),
+            ("[next](2.md) and [web](https://example.com)", '<a href="https://example.com">'),
         ],
     )
     def test_raw_html_in_a_chapter_is_shown_as_text(
@@ -129,7 +136,9 @@ class TestMarkdown:
         chapter = (site / "the-last-witness-first" / "1" / "index.html").read_text()
         article = chapter[chapter.index("<article") : chapter.index("</article>")]
         assert shown in article
-        assert "<img" not in article and "<script" not in article and "<https:x" not in article
+        assert "<img src" not in article and "<script" not in article and "<https:x" not in article
+        assert not re.search(r"<[^>]*\son\w+=", article)  # an event handler on a tag
+        assert not re.search(r"(?i)(href|src)=\"java", article)
 
 
 class TestBuild:
