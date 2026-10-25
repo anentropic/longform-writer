@@ -1,11 +1,13 @@
 """Tests for publishing the Library as a static site."""
 
+import shutil
 import subprocess
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from longform_writer import publish
 from longform_writer.config import PublishSettings
 from longform_writer.publish import (
     CREDENTIALS_ENV,
@@ -100,6 +102,34 @@ class TestMarkdown:
         chapter = (tmp_path / "docs" / "the-last-witness-first" / "1.md").read_text()
         assert "She wrote &lt;script>alert(1)&lt;/script>." in chapter
 
+    def test_a_teaser_like_a_list_item_stays_text(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "Year Zero", teaser="2049. The last city falls.")
+        write_story(repo, workspace, "second", "Dash", teaser="- and then nothing.")
+
+        site = build_site(repo, tmp_path, "Library")
+
+        index = (site / "index.html").read_text()
+        assert "<p>2049. The last city falls.</p>" in index
+        assert "<p>- and then nothing.</p>" in index
+
+    def test_code_and_autolinks_in_a_chapter_stand_as_written(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "The Last Witness")
+        index = next(r.step.index for r in repo.get_steps("first") if r.step.chapter_number == 1)
+        text = "Type `a<b` at <https://example.com>, not <b>this</b>.\n\n```\nx <y\n```"
+        repo.promote_step("first", index, output=text)
+
+        site = build_site(repo, tmp_path, "Library")
+
+        chapter = (site / "the-last-witness-first" / "1" / "index.html").read_text()
+        assert "<code>a&lt;b</code>" in chapter
+        assert '<a href="https://example.com">https://example.com</a>' in chapter
+        assert "&lt;b&gt;this&lt;/b&gt;" in chapter
+        assert "x &lt;y" in chapter
+
 
 class TestBuild:
     def test_builds_a_site_with_its_middleware(
@@ -169,6 +199,10 @@ class TestDeploy:
         with pytest.raises(PublishError, match="HTTP 200"):
             verify_protected("https://x.pages.dev/", status_of=lambda _: 200, wait=0)
 
+    def test_an_unreachable_site_isnt_called_open(self):
+        with pytest.raises(PublishError, match="couldn't be reached"):
+            verify_protected("https://x.pages.dev/", status_of=lambda _: 0, wait=0)
+
     def test_waits_for_the_site_to_go_live(self):
         statuses = iter([0, 200, 401])
         verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
@@ -199,3 +233,33 @@ class TestPublishLibrary:
         with pytest.raises(PublishError):
             publish_library(repo, PublishSettings(), {}, run=runner)
         assert runner.calls == []
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js")
+@pytest.mark.parametrize(
+    ("login", "status"),
+    [("anna:pässwort", 200), ("anna:passwort", 401), ("bob:x:y", 200), ("", 401)],
+)
+def test_middleware_takes_utf8_logins(tmp_path: Path, login: str, status: int):
+    # the middleware is an ES module in a .js file: copy it beside the script as .mjs
+    middleware = Path(publish.__file__).parent / "pages_middleware.js"
+    (tmp_path / "middleware.mjs").write_text(middleware.read_text())
+    script = tmp_path / "check.mjs"
+    script.write_text(
+        "import { onRequest } from './middleware.mjs';\n"
+        "const login = process.argv[2];\n"
+        "const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(login)));\n"
+        "const headers = new Headers(login ? { Authorization: `Basic ${encoded}` } : {});\n"
+        "const response = await onRequest({\n"
+        "  request: new Request('https://x.pages.dev/', { headers }),\n"
+        "  env: { LIBRARY_CREDENTIALS: 'anna:pässwort, bob:x:y' },\n"
+        "  next: () => new Response('ok'),\n"
+        "});\n"
+        "console.log(response.status);\n"
+    )
+
+    result = subprocess.run(
+        ["node", str(script), login], capture_output=True, text=True, check=True
+    )
+
+    assert result.stdout.strip() == str(status)

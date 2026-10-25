@@ -22,7 +22,8 @@ export async function onRequest(context) {
 
   let decoded;
   try {
-    decoded = atob(encoded);
+    // the browser sends the login as UTF-8: decode its bytes as such, not one char per byte
+    decoded = new TextDecoder().decode(Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0)));
   } catch {
     return unauthorized();
   }

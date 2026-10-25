@@ -66,6 +66,11 @@ _CSS = """\
 """
 # markdown's own characters, escaped in plain text so it reads as written
 _MARKDOWN_CHARS = re.compile(r"([\\`*_\[\]#|])")
+# what would start a list or quote at the start of a paragraph, e.g. a teaser "2049. The city…"
+_BLOCK_START = re.compile(r"^(\d+)([.)])|^([-+>])")
+# code, where the text stands as written, and a raw HTML tag's `<` (not an autolink's) outside it
+_CODE = re.compile(r"(?ms)^(```|~~~).*?^\1|`[^`\n]+`")
+_TAG = re.compile(r"<(?!(?:https?|mailto):)")
 _publishing = threading.Lock()
 
 
@@ -283,10 +288,15 @@ def verify_protected(
     url: str,
     *,
     status_of: StatusOf | None = None,
-    attempts: int = 6,
+    attempts: int = 12,
     wait: float = 10,
 ) -> None:
-    """Make sure `url` refuses a reader without credentials (401), allowing time to go live."""
+    """
+    Make sure `url` refuses a reader without credentials (401), allowing time to go live.
+
+    A new project's address can take a few minutes to resolve: not reaching it isn't taken
+    for an open site.
+    """
     status_of = status_of or _status
     status = 0
     for attempt in range(attempts):
@@ -295,6 +305,11 @@ def verify_protected(
             return
         if attempt < attempts - 1:
             time.sleep(wait)
+    if status == 0:
+        raise PublishError(
+            f"Deployed, but {url} couldn't be reached to check it asks for a password (a new "
+            "project's address can take a few minutes). Check it before sharing the URL."
+        )
     raise PublishError(
         f"{url} answered HTTP {status}, not 401, without a password: the site may be open. "
         "Check it before sharing the URL."
@@ -407,12 +422,19 @@ def _params(params: Sequence[tuple[str, str]]) -> str:
 
 def _prose(text: str) -> str:
     """A model's or the user's markdown, with raw HTML shown as text (as in the Library)."""
-    return text.replace("<", "&lt;").strip()
+    text = text.strip()
+    parts: list[str] = []
+    at = 0
+    for code in _CODE.finditer(text):
+        parts += [_TAG.sub("&lt;", text[at : code.start()]), code.group()]
+        at = code.end()
+    return "".join([*parts, _TAG.sub("&lt;", text[at:])])
 
 
 def _text(text: str) -> str:
     """Plain text in markdown: shown as written."""
-    return _MARKDOWN_CHARS.sub(r"\\\1", _e(" ".join(text.split())))
+    escaped = _MARKDOWN_CHARS.sub(r"\\\1", _e(" ".join(text.split())))
+    return _BLOCK_START.sub(lambda m: f"{m[1]}\\{m[2]}" if m[1] else f"\\{m[3]}", escaped)
 
 
 def _e(text: str) -> str:
