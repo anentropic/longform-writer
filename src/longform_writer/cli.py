@@ -77,9 +77,11 @@ def main(argv: list[str] | None = None) -> None:
         if not path.exists():  # Repository would create it
             raise SystemExit(f"No database at {path}")
         try:
-            publish_library(Repository(path), config.publish)
+            published = publish_library(Repository(path), config.publish)
         except PublishError as e:
             raise SystemExit(str(e)) from e
+        unconfirmed = "" if published.confirmed else " (its password isn't confirmed: see above)"
+        print(f"Published to {published.url}{unconfirmed}")
         return
     api_key = os.environ.get(config.api_key_env)
     if not api_key:
