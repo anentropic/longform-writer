@@ -213,7 +213,8 @@ Private Python application (not a published library). Docs live in README.md onl
   `publish_library`) writes the published stories as markdown to a temp folder, builds them with
   MkDocs Material and deploys with wrangler to Cloudflare Pages (`config.publish`), behind
   `pages_middleware.js`'s Basic Auth (`LIBRARY_CREDENTIALS`, refused if unset), then checks the
-  live site answers 401. Its pages reuse the reader's `story_params`/`chapter_params`, so keep
+  live site answers 401. Raw HTML in a story is shown as text (`no_raw_html`, a Markdown
+  extension, as the reader's markdown-it does). Its pages reuse the reader's `story_params`/`chapter_params`, so keep
   them in step with the Library's
 
 ## Quality Gates (Mandatory)
