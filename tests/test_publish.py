@@ -121,6 +121,10 @@ class TestMarkdown:
             ("[read on](javascript:alert(1))", "<span>read on</span>"),
             ("[read on](java\tscript:alert(1))", "<span>read on</span>"),
             ("![x](JavaScript:alert(1))", "<span>x</span>"),
+            ("[read on](&#106;avascript:alert(1))", "<span>read on</span>"),
+            ("[read on](java&#x3a;script:alert(1))", "<span>read on</span>"),
+            ("![x](&#x6A;avascript:alert(1))", "<span>x</span>"),
+            ("Mail <anna@example.com>.", '<a href="&#109;'),
             ("[next](2.md) and [web](https://example.com)", '<a href="https://example.com">'),
         ],
     )
@@ -138,7 +142,8 @@ class TestMarkdown:
         assert shown in article
         assert "<img src" not in article and "<script" not in article and "<https:x" not in article
         assert not re.search(r"<[^>]*\son\w+=", article)  # an event handler on a tag
-        assert not re.search(r"(?i)(href|src)=\"java", article)
+        # a script URL, plain or entity encoded (but an automail's mailto:)
+        assert not re.search(r"(?i)(href|src)=\"(java|&#(?!109;))", article)
 
 
 class TestBuild:
