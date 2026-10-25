@@ -8,12 +8,14 @@ only if harmless, and links only to the web, mail or within the site, as markdow
 `validateLink` allows.
 """
 
+import html
 import re
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from markdown import Extension, Markdown
 from markdown.treeprocessors import Treeprocessor
+from markdown.util import AMP_SUBSTITUTE
 
 if TYPE_CHECKING:
     from xml.etree.ElementTree import Element
@@ -48,6 +50,8 @@ class _SafeAttributes(Treeprocessor):
 
 
 def _safe_url(url: str) -> bool:
+    # as the browser reads it: entities decoded (an automail's are written with AMP_SUBSTITUTE)
+    url = html.unescape(url.replace(AMP_SUBSTITUTE, "&"))
     try:
         return urlsplit(_IGNORED.sub("", url)).scheme.lower() in _SCHEMES
     except ValueError:
