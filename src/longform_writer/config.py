@@ -37,6 +37,14 @@ class UISettings(_Strict):
     """A Gradio theme: a built-in name like `soft` or `ocean`, or a Hub theme `owner/name`."""
 
 
+class PublishSettings(_Strict):
+    """Where the Library is published to (`--publish`, the Library's Publish button)."""
+
+    project: str = Field(default="longform-library", pattern=r"^[a-z0-9][a-z0-9-]{0,56}$")
+    """The Cloudflare Pages project, created on first publish: https://<project>.pages.dev"""
+    site_name: str = "Library"
+
+
 # OpenRouter's reasoning effort levels; none switches reasoning off where the model allows it
 type ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
@@ -215,6 +223,7 @@ class AppConfig(_Strict):
     max_concurrent_runs: int = Field(default=2, ge=1)
     server: ServerSettings = ServerSettings()
     ui: UISettings = UISettings()
+    publish: PublishSettings = PublishSettings()
     models: dict[str, dict[str, Any]] = Field(min_length=1)
     """Each model's settings, sent with its requests (but the app's own, `_APP_MODEL_KEYS`)."""
     model_efforts: dict[str, tuple[ReasoningEffort, ...]] = {}

@@ -20,6 +20,7 @@ from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory, StepE
 from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
 from longform_writer.pipeline import build_history, plan_steps, sees_full_previous_story
+from longform_writer.publish import PublishError
 from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
@@ -67,7 +68,7 @@ from .conftest import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
 
-    from longform_writer.config import Workspace
+    from longform_writer.config import PublishSettings, Workspace
 
 
 @pytest.fixture
@@ -3457,6 +3458,46 @@ class TestPublished:
         # taken out of the Library meanwhile: says so, with the way back
         repo.set_published("run1", False)
         assert "isn't in the Library" in refresh(chapter)
+
+    def test_publish_shows_each_step_then_the_url(
+        self,
+        repo: Repository,
+        workspace: Workspace,
+        jobs: JobManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        def fake_publish(_repo: Repository, settings: PublishSettings, *, log: Any) -> str:
+            log("Building the site")
+            log("Deploying")
+            return f"https://{settings.project}.pages.dev/"
+
+        monkeypatch.setattr("longform_writer.ui.publish_library", fake_publish)
+        app = build_app(workspace, repo, jobs)
+
+        shown = list(handler(app, "publish_site")())
+
+        assert shown[:2] == ["Building the site…", "Building the site…  \nDeploying…"]
+        assert shown[-1] == (
+            "Published to [https://longform-library.pages.dev/]"
+            "(https://longform-library.pages.dev/), behind a password."
+        )
+
+    def test_publish_says_why_it_failed(
+        self,
+        repo: Repository,
+        workspace: Workspace,
+        jobs: JobManager,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        def fake_publish(*_: Any, **__: Any) -> str:
+            raise PublishError("LIBRARY_CREDENTIALS is not set")
+
+        monkeypatch.setattr("longform_writer.ui.publish_library", fake_publish)
+        app = build_app(workspace, repo, jobs)
+
+        shown = list(handler(app, "publish_site")())
+
+        assert shown == ["**Not published:** LIBRARY_CREDENTIALS is not set"]
 
 
 def test_tabs(repo: Repository, workspace: Workspace, jobs: JobManager):

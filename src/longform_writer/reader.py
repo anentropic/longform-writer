@@ -128,7 +128,7 @@ def _index(runs: Sequence[RunRecord]) -> str:
 def _card(run: RunRecord) -> str:
     started, changed = written(run), updated(run)
     dates = f"Written {_time(started)}"
-    if _date(changed) != _date(started):
+    if date_label(changed) != date_label(started):
         dates += f" · updated {_time(changed)}"
     teaser = f'<span class="reader-card-teaser">{_e(run.teaser)}</span>' if run.teaser else ""
     return (
@@ -139,7 +139,7 @@ def _card(run: RunRecord) -> str:
 
 def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord]) -> str:
     location = f"story/{run.id}"
-    chapters = _chapters(steps)
+    chapters = written_chapters(steps)
     parts = [
         _nav(_link(LIBRARY, "← Library")),
         '<article class="reader-cover">',
@@ -156,14 +156,14 @@ def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord
             else f"<em>{_e(run.previous_story.title)}</em>"
         )
         parts.append(f'<p class="reader-series">A sequel to {title}</p>')
-    parts.append(_params(_story_params(run, steps)))
+    parts.append(_params(story_params(run, steps)))
     parts.append(
         '<details class="reader-prompt"><summary>Story prompt</summary>'
         f"{_markdown(run.story_prompt)}</details>"
     )
     toc = "".join(
         f"<li>{_link(f'{location}/{r.step.chapter_number}', _e(r.step.label))}"
-        f'<span class="reader-toc-note">{_words(r.output)} words</span></li>'
+        f'<span class="reader-toc-note">{word_count(r.output)} words</span></li>'
         for r in chapters
     )
     parts.append(
@@ -187,7 +187,7 @@ def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord
 
 def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
     location = f"story/{run.id}/{number}"
-    chapters = _chapters(steps)
+    chapters = written_chapters(steps)
     at = next((i for i, r in enumerate(chapters) if r.step.chapter_number == number), None)
     if at is None:
         return _missing(location, "There's no such chapter.")
@@ -212,7 +212,7 @@ def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
         + '<article class="reader-chapter">'
         + f'<h1 class="reader-title">{_link(cover, title)}</h1>'
         + f'<h2 class="reader-chapter-title">{_e(record.step.label)}</h2>'
-        + _params(_chapter_params(run, record))
+        + _params(chapter_params(run, record))
         + f'<div class="reader-prose">{_markdown(record.output or "")}</div>'
         + "</article>"
         + pager
@@ -220,10 +220,10 @@ def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
     return _page(location, body)
 
 
-def _story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
+def story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
     s = run.settings
-    chapters = _chapters(steps)
-    words = sum(_words(r.output) for r in chapters)
+    chapters = written_chapters(steps)
+    words = sum(word_count(r.output) for r in chapters)
     models = (
         [("Model", run.writer_model)]
         if run.planner_model == run.writer_model
@@ -240,20 +240,20 @@ def _story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str
         ),
         ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
         ("Mode", run.mode),
-        ("Written", _date(written(run))),
-        ("Updated", _date(updated(run))),
+        ("Written", date_label(written(run))),
+        ("Updated", date_label(updated(run))),
     ]
     if run.published_at:
-        params.append(("Published", _date(run.published_at)))
+        params.append(("Published", date_label(run.published_at)))
     return params
 
 
-def _chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]:
+def chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]:
     s = record.step.settings
     asked = s.words_per_chapter or run.settings.words_per_chapter
     params = [
         ("Model", record.step.model_id),
-        ("Length", f"{_words(record.output):,} words (~{asked:,} asked)"),
+        ("Length", f"{word_count(record.output):,} words (~{asked:,} asked)"),
         ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
     ]
     made_by = _made_by(record.versions)
@@ -307,7 +307,7 @@ def _missing(location: str, message: str) -> str:
     )
 
 
-def _chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
+def written_chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
     return [r for r in steps if r.step.kind == "chapter" and r.output]
 
 
@@ -334,17 +334,17 @@ def _markdown(text: str) -> str:
     return _MARKDOWN.render(text)
 
 
-def _words(text: str | None) -> int:
+def word_count(text: str | None) -> int:
     return len((text or "").split())
 
 
-def _date(value: datetime) -> str:
+def date_label(value: datetime) -> str:
     local = value.astimezone()
     return f"{local.day} {local:%B %Y}"
 
 
 def _time(value: datetime) -> str:
-    return f'<time datetime="{value.astimezone().date().isoformat()}">{_date(value)}</time>'
+    return f'<time datetime="{value.astimezone().date().isoformat()}">{date_label(value)}</time>'
 
 
 def _e(text: str) -> str:
