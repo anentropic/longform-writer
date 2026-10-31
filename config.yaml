@@ -23,7 +23,7 @@ ui:
 #   LIBRARY_CREDENTIALS    who may read it: user:password pairs, comma separated
 # and Node.js (npx, to run wrangler).
 publish:
-  project: longform-library   # the site is https://<project>.pages.dev
+  project: longform-writer   # the site is https://<project>.pages.dev
   site_name: Library
 
 # Model presets for the UI dropdowns, keyed by OpenRouter model code. Any other code can
