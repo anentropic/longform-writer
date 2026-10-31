@@ -186,8 +186,8 @@ sequel:
 generation:
   n_chapters: 8
   words_per_chapter: 1000
-  temperature: 0.7
-  min_p: 0.1
+  temperature: 0.85   # the chapters' and editor's; the planning and lore steps set their own
+  min_p: 0.1          # keep it at 0.05 or above when raising temperature
   # max_tokens: 8000        # optional cap per response, including any reasoning tokens
                             # (unset: no limit but the model's own); chapters get at least
                             # 5 per word of words_per_chapter
@@ -216,27 +216,41 @@ retries:
 # An optional `type: setting_lore` step (after the chapters) is only run for a story set in a
 # setting (the Lore tab): it writes what the story adds to the setting's canon, which the
 # setting's later stories read with the rest of its lore.
+#
+# Temperatures: warm for brainstorming, moderate for planning, the run's own (generation's)
+# for the chapters, cool for the lore and Finalise steps, which summarise and extract. Only
+# models that take min_p (mostly open-weight ones) can run warm safely; Anthropic and Google
+# ignore it, and OpenAI ignores both while reasoning.
 pipeline:
   brainstorm:
+    temperature: 1.0
   plan:
+    temperature: 0.7
   critique:
+    temperature: 0.7
   final_plan:
     label: Final plan
+    temperature: 0.7
   characters:
+    temperature: 0.7
   lore_brief:
     type: lore
     label: Lore brief
+    temperature: 0.4
   chapters:
     type: chapters
   title:      # title, teaser, synopsis and author's notes for the finished story
     type: title   # reply must give `Title:`, `Teaser:` (<= 280 chars), `Synopsis:`, `Author's notes:`
     label: Finalise
+    temperature: 0.4
   story_lore:   # what the chapters established about the world, carried to a sequel
     type: story_lore
     label: Story lore
+    temperature: 0.4
   setting_lore:   # what the story adds to its setting's canon, for its other stories
     type: setting_lore
     label: Setting lore
+    temperature: 0.4
   # To add a step, create prompts/<name>.md and list it here, e.g.:
   # titles:
   #   label: Chapter titles
