@@ -210,8 +210,9 @@ Private Python application (not a published library). Docs live in README.md onl
   swaps pages by calling `reader_page`, a server function, with a link's `data-nav`. A
   sequel finds the story before it by `PreviousStory.run_id` (or a published copy of it). The
   index lists only genres with published stories (`shelves`: a `Shelf` per genre, keyed by
-  `runs.genre_id`, named as the catalogue now names it; a run from before genre ids goes with
-  the catalogue genre of its name, else `name:<name>`), and a genre's page its stories. The
+  `runs.genre_id`, named as the catalogue now names it; a run whose genre isn't in the catalogue
+  (from before genre ids, or deleted) goes with the catalogue genre of its name, else
+  `name:<name>`), and a genre's page its stories. The
   published site (`write_markdown`) does the same: `genres/<slug>/index.md` per genre, stories'
   folders where they were, nested under their genre in the nav
 - Publishing (`publish.py`: `just publish`/`--publish` and the Library's Publish button, both

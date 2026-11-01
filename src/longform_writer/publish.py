@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import yaml
 
-from longform_writer.export import file_stem, story_title
+from longform_writer.export import file_stem, slug, story_title
 from longform_writer.reader import (
     chapter_params,
     date_label,
@@ -158,11 +158,11 @@ def write_markdown(repo: Repository, docs: Path) -> list[dict[str, Any]]:
             folder.mkdir()
             steps = repo.get_steps(run.id)
             chapters = written_chapters(steps)
-            home = f"../genres/{genre_folders[genre.key]}/index.md"
-            cover = _cover(run, steps, runs, folders, genre_home=home)
+            home = f"[{_text(genre.name)}](../genres/{genre_folders[genre.key]}/index.md)"
+            cover = _cover(run, steps, runs, folders, genre_link=home)
             (folder / "index.md").write_text(cover, encoding="utf-8")
             for record in chapters:
-                page = _chapter(run, record)
+                page = _chapter(run, record, genre_link=home)
                 (folder / f"{record.step.chapter_number}.md").write_text(page, encoding="utf-8")
             section.append(
                 {
@@ -184,11 +184,10 @@ def _genre_folders(found: Sequence[Shelf]) -> dict[str, str]:
     """Each genre's folder name under `genres/`: its name as a slug, made unique."""
     folders: dict[str, str] = {}
     for genre in found:
-        slug = re.sub(r"[^a-z0-9]+", "-", genre.name.lower()).strip("-")[:40].strip("-")
-        slug = slug or "genre"
-        unique, n = slug, 2
+        name = slug(genre.name) or "genre"
+        unique, n = name, 2
         while unique in folders.values():
-            unique, n = f"{slug}-{n}", n + 1
+            unique, n = f"{name}-{n}", n + 1
         folders[genre.key] = unique
     return folders
 
@@ -413,9 +412,10 @@ def _cover(
     runs: Sequence[RunRecord],
     folders: Mapping[str, str],
     *,
-    genre_home: str | None = None,
+    genre_link: str | None = None,
 ) -> str:
-    genre = f"[{_text(run.genre_name)}]({genre_home})" if genre_home else _text(run.genre_name)
+    """A story's cover; `genre_link` is a markdown link to its genre's page."""
+    genre = genre_link or _text(run.genre_name)
     parts = [
         _front_matter(story_title(run)),
         f"{genre}\n{{: .library-meta }}",
@@ -454,10 +454,12 @@ def _cover(
     return "\n\n".join(parts) + "\n"
 
 
-def _chapter(run: RunRecord, record: StepRecord) -> str:
+def _chapter(run: RunRecord, record: StepRecord, *, genre_link: str | None = None) -> str:
+    """A chapter's page; `genre_link` is a markdown link to its story's genre's page."""
+    back = f"[{_text(story_title(run))}](index.md)"
     parts = [
         _front_matter(record.step.label),
-        f"[{_text(story_title(run))}](index.md)\n{{: .library-meta }}",
+        f"{genre_link + ' · ' if genre_link else ''}{back}\n{{: .library-meta }}",
         f"# {_text(record.step.label)}",
         _params(chapter_params(run, record)),
         (record.output or "").strip(),

@@ -58,14 +58,15 @@ def shelves(runs: Sequence[RunRecord], genres: Sequence[Genre]) -> list[Shelf]:
     The published stories by genre, the genres by name; only genres with stories.
 
     A genre is named as the catalogue now names it, else (a deleted genre) as its latest
-    written story does. A story from before genre ids goes with the catalogue's genre of its
-    genre's name, if there is one, so the same genre isn't listed twice.
+    written story does. A story whose genre isn't in the catalogue (from before genre ids, or
+    a deleted genre) goes with the catalogue's genre of its genre's name, else with the other
+    such stories of that name, so the same name isn't listed twice.
     """
     names = {g.id: g.name for g in genres}
     by_name = {g.name.casefold(): g.id for g in genres}
     grouped: dict[str, list[RunRecord]] = {}
     for run in sorted(published(runs), key=written, reverse=True):
-        grouped.setdefault(_genre_key(run, by_name), []).append(run)
+        grouped.setdefault(_genre_key(run, names, by_name), []).append(run)
     found = [
         Shelf(key, names.get(key, stories[0].genre_name), stories)
         for key, stories in grouped.items()
@@ -77,8 +78,8 @@ def shelf_of(run: RunRecord, found: Sequence[Shelf]) -> Shelf | None:
     return next((s for s in found if any(r.id == run.id for r in s.stories)), None)
 
 
-def _genre_key(run: RunRecord, by_name: Mapping[str, str]) -> str:
-    if run.genre_id:
+def _genre_key(run: RunRecord, names: Mapping[str, str], by_name: Mapping[str, str]) -> str:
+    if run.genre_id is not None and run.genre_id in names:
         return run.genre_id
     name = run.genre_name.casefold()
     return by_name.get(name) or f"name:{urllib.parse.quote(name, safe='')}"
@@ -251,7 +252,7 @@ def _cover(
 ) -> str:
     location = f"story/{run.id}"
     chapters = written_chapters(steps)
-    kicker = _link(shelf.location, _e(run.genre_name)) if shelf else _e(run.genre_name)
+    kicker = _link(shelf.location, _e(shelf.name)) if shelf else _e(run.genre_name)
     parts = [
         _nav(*_back(shelf)),
         '<article class="reader-cover">',
