@@ -3439,11 +3439,14 @@ class TestPublished:
         table = view["runs"]
         assert view["published"].value is True
         assert table["data"][0][5] == "📖 run1"
-        assert 'data-nav="story/run1"' in handler(app, "refresh_library")("")
+        genre = f"genre/{NOIR.id}"
+        assert f'data-nav="{genre}"' in handler(app, "refresh_library")("")
+        shelf = f'<div class="reader" data-location="{genre}"></div>'
+        assert 'data-nav="story/run1"' in handler(app, "refresh_library")(shelf)
 
         set_published("run1", False)
         assert rendered(app)["published"].value is False
-        assert 'data-nav="story/run1"' not in handler(app, "refresh_library")("")
+        assert f'data-nav="{genre}"' not in handler(app, "refresh_library")("")
 
     def test_the_library_refreshes_where_it_is(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
