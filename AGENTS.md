@@ -206,9 +206,14 @@ Private Python application (not a published library). Docs live in README.md onl
   Library (published runs, `runs.published_at`). Genre and setting choices are read afresh on
   load (`load_genres`, `load_settings`) and after their tab saves or deletes one
 - The Library tab's reader (`reader.py`) is one `gr.HTML`: `page_html` builds a page from its
-  location (`library`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
+  location (`library`, `genre/<key>`, `story/<id>`, `story/<id>/<n>`), and `reader.js` (its `js_on_load`)
   swaps pages by calling `reader_page`, a server function, with a link's `data-nav`. A
-  sequel finds the story before it by `PreviousStory.run_id` (or a published copy of it)
+  sequel finds the story before it by `PreviousStory.run_id` (or a published copy of it). The
+  index lists only genres with published stories (`shelves`: a `Shelf` per genre, keyed by
+  `runs.genre_id`, named as the catalogue now names it; a run from before genre ids goes with
+  the catalogue genre of its name, else `name:<name>`), and a genre's page its stories. The
+  published site (`write_markdown`) does the same: `genres/<slug>/index.md` per genre, stories'
+  folders where they were, nested under their genre in the nav
 - Publishing (`publish.py`: `just publish`/`--publish` and the Library's Publish button, both
   `publish_library`) writes the published stories as markdown to a temp folder, builds them with
   MkDocs Material and deploys with wrangler to Cloudflare Pages (`config.publish`), behind
