@@ -10,6 +10,7 @@ import pytest
 
 from longform_writer import publish
 from longform_writer.config import PublishSettings
+from longform_writer.domain import Genre
 from longform_writer.publish import (
     CREDENTIALS_ENV,
     Published,
@@ -104,6 +105,8 @@ class TestMarkdown:
         assert cover.count("[Noir](../genres/noir/index.md)") == 1
         assert "A sequel to [The Last Witness](../the-last-witness-first/index.md)" in cover
         assert "[Chapter 1](1.md)" in cover
+        chapter = (docs / folder / "1.md").read_text()
+        assert "[Noir](../genres/noir/index.md) · [Salt & Iron](index.md)" in chapter
         assert "Chapter 2 of Salt & Iron." in (docs / folder / "2.md").read_text()
 
     def test_a_teaser_like_a_list_item_stays_text(
@@ -122,6 +125,18 @@ class TestMarkdown:
         index = (site / "index.html").read_text()
         assert "<p>1984. Again</p>" in index
         assert "- Dystopia</a>" in index
+
+    def test_a_renamed_genre_goes_by_its_new_name(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
+        repo.save_genre(Genre("Hardboiled", context_name="Noir", id=NOIR.id))
+
+        write_markdown(repo, tmp_path)
+
+        cover = (tmp_path / "the-last-witness-first" / "index.md").read_text()
+        assert "[Hardboiled](../genres/hardboiled/index.md)" in cover
+        assert "Noir](" not in cover
 
     def test_genres_named_alike_get_folders_of_their_own(
         self, repo: Repository, workspace: Workspace, tmp_path: Path

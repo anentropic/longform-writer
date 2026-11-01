@@ -461,9 +461,13 @@ def metadata(
     }
 
 
+def slug(text: str) -> str:
+    """`text` for a file or folder name: lower case letters and digits, dashed, at most 40."""
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].strip("-")
+
+
 def file_stem(run: RunRecord) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", story_title(run).lower()).strip("-")[:40].strip("-")
-    return f"{slug or 'story'}-{run.id[:8]}"
+    return f"{slug(story_title(run)) or 'story'}-{run.id[:8]}"
 
 
 def delete_exports(run_id: str, exports_dir: Path) -> None:

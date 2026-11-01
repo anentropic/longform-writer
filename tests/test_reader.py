@@ -94,6 +94,22 @@ class TestIndex:
 
         page = page_html(repo, LIBRARY)
         assert '<span class="reader-card-title">Hardboiled</span>' in page
+        cover = page_html(repo, "story/first")
+        assert (
+            f'<p class="reader-kicker"><a href="#" data-nav="genre/{NOIR.id}">Hardboiled' in cover
+        )
+        assert ">Noir<" not in cover.split("<dl", 1)[0]
+
+    def test_a_deleted_genre_shares_a_shelf_with_others_of_its_name(
+        self, repo: Repository, workspace: Workspace
+    ):
+        gone = Genre("Fantasy", context_name="Fantasy")
+        write_story(repo, workspace, "first", "Dragons", genre=gone)  # never in the catalogue
+        write_story(repo, workspace, "second", "Wyverns", genre="Fantasy")  # from before ids
+
+        page = page_html(repo, LIBRARY)
+        assert "2 stories in 1 genre" in page
+        assert page.count('class="reader-card"') == 1
 
     def test_says_how_to_publish_when_empty(self, repo: Repository, workspace: Workspace):
         write_story(repo, workspace, "draft", "Not Yet", publish=False)
@@ -156,6 +172,17 @@ class TestGenre:
         write_story(repo, workspace, "run1", "The Last Witness")
         page = page_html(repo, f"genre/{NOIR.id}")
         assert "Written <time" in page and "updated" not in page
+
+    def test_a_genre_known_only_by_its_name(self, repo: Repository, workspace: Workspace):
+        write_story(repo, workspace, "first", "Dragons", genre="Science / Fiction")
+
+        index = page_html(repo, LIBRARY)
+        location = index.split('data-nav="', 2)[1].split('"', 1)[0]
+        assert location == "genre/name:science%20%2F%20fiction"
+        page = page_html(repo, location)
+        assert location_of(page) == location
+        assert "<h1>Science / Fiction</h1>" in page
+        assert 'data-nav="story/first"' in page
 
     def test_a_genre_without_published_stories(self, repo: Repository, workspace: Workspace):
         write_story(repo, workspace, "run1", "The Last Witness", publish=False)
