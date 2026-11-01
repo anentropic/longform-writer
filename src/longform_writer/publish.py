@@ -28,9 +28,13 @@ from longform_writer.export import file_stem, story_title
 from longform_writer.reader import (
     chapter_params,
     date_label,
+    latest_titles,
+    library_count,
     prequel,
     published,
     sequels,
+    shelves,
+    story_count,
     story_params,
     updated,
     word_count,
@@ -44,6 +48,7 @@ if TYPE_CHECKING:
     from longform_writer.config import PublishSettings
     from longform_writer.db import Repository
     from longform_writer.domain import RunRecord, StepRecord
+    from longform_writer.reader import Shelf
 
     type Log = Callable[[str], None]
     type Runner = Callable[..., subprocess.CompletedProcess[str]]
@@ -132,36 +137,60 @@ def write_markdown(repo: Repository, docs: Path) -> list[dict[str, Any]]:
     """
     Write the published stories to `docs` as markdown; returns the site's nav for MkDocs.
 
-    `index.md` lists the stories, the latest written first, as the Library does; each story
-    has a folder (`file_stem`) with its cover (`index.md`) and a page per chapter.
+    As the Library does, `index.md` lists the genres with published stories, and each genre's
+    page (`genres/<slug>/index.md`) its stories, the latest written first. Each story has a
+    folder (`file_stem`) with its cover (`index.md`) and a page per chapter; the nav puts the
+    stories in their genre's section.
     """
     runs = repo.list_runs()
-    shelf = sorted(published(runs), key=written, reverse=True)
-    folders = {r.id: file_stem(r) for r in shelf}
+    found = shelves(runs, repo.list_genres())
+    folders = {r.id: file_stem(r) for genre in found for r in genre.stories}
+    genre_folders = _genre_folders(found)
     docs.mkdir(parents=True, exist_ok=True)
     nav: list[dict[str, Any]] = [{"Library": "index.md"}]
-    for run in shelf:
-        folder = docs / folders[run.id]
-        folder.mkdir()
-        steps = repo.get_steps(run.id)
-        chapters = written_chapters(steps)
-        (folder / "index.md").write_text(_cover(run, steps, runs, folders), encoding="utf-8")
-        for record in chapters:
-            page = _chapter(run, record)
-            (folder / f"{record.step.chapter_number}.md").write_text(page, encoding="utf-8")
-        nav.append(
-            {
-                story_title(run): [
-                    f"{folders[run.id]}/index.md",
-                    *(
-                        {r.step.label: f"{folders[run.id]}/{r.step.chapter_number}.md"}
-                        for r in chapters
-                    ),
-                ]
-            }
-        )
-    (docs / "index.md").write_text(_index(shelf, folders), encoding="utf-8")
+    for genre in found:
+        genre_folder = docs / "genres" / genre_folders[genre.key]
+        genre_folder.mkdir(parents=True)
+        (genre_folder / "index.md").write_text(_genre(genre, folders), encoding="utf-8")
+        section: list[Any] = [f"genres/{genre_folders[genre.key]}/index.md"]
+        for run in genre.stories:
+            folder = docs / folders[run.id]
+            folder.mkdir()
+            steps = repo.get_steps(run.id)
+            chapters = written_chapters(steps)
+            home = f"../genres/{genre_folders[genre.key]}/index.md"
+            cover = _cover(run, steps, runs, folders, genre_home=home)
+            (folder / "index.md").write_text(cover, encoding="utf-8")
+            for record in chapters:
+                page = _chapter(run, record)
+                (folder / f"{record.step.chapter_number}.md").write_text(page, encoding="utf-8")
+            section.append(
+                {
+                    story_title(run): [
+                        f"{folders[run.id]}/index.md",
+                        *(
+                            {r.step.label: f"{folders[run.id]}/{r.step.chapter_number}.md"}
+                            for r in chapters
+                        ),
+                    ]
+                }
+            )
+        nav.append({genre.name: section})
+    (docs / "index.md").write_text(_index(found, genre_folders), encoding="utf-8")
     return nav
+
+
+def _genre_folders(found: Sequence[Shelf]) -> dict[str, str]:
+    """Each genre's folder name under `genres/`: its name as a slug, made unique."""
+    folders: dict[str, str] = {}
+    for genre in found:
+        slug = re.sub(r"[^a-z0-9]+", "-", genre.name.lower()).strip("-")[:40].strip("-")
+        slug = slug or "genre"
+        unique, n = slug, 2
+        while unique in folders.values():
+            unique, n = f"{slug}-{n}", n + 1
+        folders[genre.key] = unique
+    return folders
 
 
 def build_site(
@@ -348,18 +377,31 @@ def _run(run: Runner, args: Sequence[str], step: str, **kwargs: Any) -> None:
         )
 
 
-def _index(shelf: Sequence[RunRecord], folders: Mapping[str, str]) -> str:
-    count = f"{len(shelf)} {'story' if len(shelf) == 1 else 'stories'}"
-    parts = ["# Library", _meta(count)]
-    if not shelf:
+def _index(found: Sequence[Shelf], genre_folders: Mapping[str, str]) -> str:
+    parts = ["# Library", _meta(library_count(found))]
+    if not found:
         parts.append("No stories are published yet.")
-    for run in shelf:
+    for genre in found:
+        parts.append(f"## [{_text(genre.name)}](genres/{genre_folders[genre.key]}/index.md)")
+        parts.append(_meta(story_count(len(genre.stories))))
+        parts.append(_text(latest_titles(genre)))
+    return "\n\n".join(parts) + "\n"
+
+
+def _genre(genre: Shelf, folders: Mapping[str, str]) -> str:
+    parts = [
+        _front_matter(genre.name),
+        "[Library](../../index.md)\n{: .library-meta }",
+        f"# {_text(genre.name)}",
+        _meta(story_count(len(genre.stories))),
+    ]
+    for run in genre.stories:
         started, changed = written(run), updated(run)
         dates = f"Written {date_label(started)}"
         if date_label(changed) != date_label(started):
             dates += f" · updated {date_label(changed)}"
-        parts.append(f"## [{_text(story_title(run))}]({folders[run.id]}/index.md)")
-        parts.append(_meta(f"{dates} · {run.genre_name}"))
+        parts.append(f"## [{_text(story_title(run))}](../../{folders[run.id]}/index.md)")
+        parts.append(_meta(dates))
         if run.teaser:
             parts.append(_text(run.teaser))
     return "\n\n".join(parts) + "\n"
@@ -370,10 +412,13 @@ def _cover(
     steps: Sequence[StepRecord],
     runs: Sequence[RunRecord],
     folders: Mapping[str, str],
+    *,
+    genre_home: str | None = None,
 ) -> str:
+    genre = f"[{_text(run.genre_name)}]({genre_home})" if genre_home else _text(run.genre_name)
     parts = [
         _front_matter(story_title(run)),
-        _meta(run.genre_name),
+        f"{genre}\n{{: .library-meta }}",
         f"# {_text(story_title(run))}",
     ]
     if run.teaser:

@@ -1,7 +1,8 @@
 """
 The Library tab's reader: published stories as linked HTML pages.
 
-A page is named by its location: `library` (the index), `story/<run id>` (a story's cover) or
+A page is named by its location: `library` (the index: the genres with published stories),
+`genre/<key>` (a genre's stories, `Shelf.key`), `story/<run id>` (a story's cover) or
 `story/<run id>/<chapter number>`. Links carry the location they lead to in `data-nav`, and
 reader.js asks the server for that page when one is clicked. Each page records its own
 location on its root element (`data-location`), so the tab can be refreshed in place.
@@ -9,6 +10,8 @@ location on its root element (`data-location`), so the tab can be refreshed in p
 
 import html
 import re
+import urllib.parse
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from markdown_it import MarkdownIt
@@ -20,7 +23,7 @@ if TYPE_CHECKING:
     from datetime import datetime
 
     from longform_writer.db import Repository
-    from longform_writer.domain import RunRecord, StepRecord, StepVersion
+    from longform_writer.domain import Genre, RunRecord, StepRecord, StepVersion
 
 LIBRARY = "library"
 
@@ -35,21 +38,74 @@ _REWORKED = {
 }
 
 
+@dataclass(frozen=True)
+class Shelf:
+    """A genre with published stories: one of the Library's index entries."""
+
+    key: str
+    """Its genre's id; for stories from before genre ids, `name:` and their genre's name."""
+    name: str
+    stories: list[RunRecord]
+    """The latest written first."""
+
+    @property
+    def location(self) -> str:
+        return f"genre/{self.key}"
+
+
+def shelves(runs: Sequence[RunRecord], genres: Sequence[Genre]) -> list[Shelf]:
+    """
+    The published stories by genre, the genres by name; only genres with stories.
+
+    A genre is named as the catalogue now names it, else (a deleted genre) as its latest
+    written story does. A story from before genre ids goes with the catalogue's genre of its
+    genre's name, if there is one, so the same genre isn't listed twice.
+    """
+    names = {g.id: g.name for g in genres}
+    by_name = {g.name.casefold(): g.id for g in genres}
+    grouped: dict[str, list[RunRecord]] = {}
+    for run in sorted(published(runs), key=written, reverse=True):
+        grouped.setdefault(_genre_key(run, by_name), []).append(run)
+    found = [
+        Shelf(key, names.get(key, stories[0].genre_name), stories)
+        for key, stories in grouped.items()
+    ]
+    return sorted(found, key=lambda s: (s.name.casefold(), s.key))
+
+
+def shelf_of(run: RunRecord, found: Sequence[Shelf]) -> Shelf | None:
+    return next((s for s in found if any(r.id == run.id for r in s.stories)), None)
+
+
+def _genre_key(run: RunRecord, by_name: Mapping[str, str]) -> str:
+    if run.genre_id:
+        return run.genre_id
+    name = run.genre_name.casefold()
+    return by_name.get(name) or f"name:{urllib.parse.quote(name, safe='')}"
+
+
 def page_html(repo: Repository, location: str | None) -> str:
-    """The page at `location`; the index for anything that isn't a published story's."""
+    """The page at `location`; the index for anything that isn't a genre's or a story's."""
     kind, _, rest = (location or "").partition("/")
     runs = repo.list_runs()
+    found = shelves(runs, repo.list_genres())
+    if kind == "genre" and rest:
+        shelf = next((s for s in found if s.key == rest), None)
+        if shelf is None:
+            return _missing(location or "", "No stories in this genre are in the Library now.")
+        return _genre(shelf)
     if kind != "story" or not rest:
-        return _index(runs)
+        return _index(found)
     run_id, _, chapter = rest.partition("/")
     run = next((r for r in runs if r.id == run_id and r.published_at), None)
     if run is None:
         return _missing(location or "", "This story isn't in the Library any more.")
     steps = repo.get_steps(run.id)
+    shelf = shelf_of(run, found)
     if not chapter:
-        return _cover(run, steps, runs)
+        return _cover(run, steps, runs, shelf)
     if chapter.isdecimal():
-        return _chapter(run, steps, int(chapter))
+        return _chapter(run, steps, int(chapter), shelf)
     return _missing(location or "", "There's no such chapter.")
 
 
@@ -110,19 +166,61 @@ def _lineage(run: RunRecord, by_id: Mapping[str, RunRecord]) -> set[str]:
     return ids
 
 
-def _index(runs: Sequence[RunRecord]) -> str:
-    """The published stories, the latest written first."""
-    shelf = sorted(published(runs), key=written, reverse=True)
-    count = f"{len(shelf)} {'story' if len(shelf) == 1 else 'stories'}"
-    head = f'<header class="reader-masthead"><h1>Library</h1><p>{count}</p></header>'
-    if not shelf:
+def story_count(n: int) -> str:
+    return f"{n} {'story' if n == 1 else 'stories'}"
+
+
+def library_count(found: Sequence[Shelf]) -> str:
+    """How many stories the Library has, in how many genres."""
+    stories = sum(len(s.stories) for s in found)
+    genres = f"{len(found)} {'genre' if len(found) == 1 else 'genres'}"
+    return f"{story_count(stories)} in {genres}" if found else story_count(0)
+
+
+def latest_titles(shelf: Shelf, most: int = 3) -> str:
+    """The titles of a genre's latest written stories, for its index entry."""
+    titles = [story_title(r) for r in shelf.stories[:most]]
+    more = " · …" if len(shelf.stories) > most else ""
+    return " · ".join(titles) + more
+
+
+def _index(found: Sequence[Shelf]) -> str:
+    """The genres with published stories, by name."""
+    head = f'<header class="reader-masthead"><h1>Library</h1><p>{library_count(found)}</p></header>'
+    if not found:
         return _page(
             LIBRARY,
             head + '<p class="reader-empty">No stories are published yet. Tick '
             "<strong>Published</strong> on a story in the Workspace tab to add it here.</p>",
         )
-    cards = "".join(f"<li>{_link(f'story/{r.id}', _card(r), 'reader-card')}</li>" for r in shelf)
+    cards = "".join(
+        "<li>"
+        + _link(
+            s.location,
+            f'<span class="reader-card-meta">{story_count(len(s.stories))}</span>'
+            f'<span class="reader-card-title">{_e(s.name)}</span>'
+            f'<span class="reader-card-teaser">{_e(latest_titles(s))}</span>',
+            "reader-card",
+        )
+        + "</li>"
+        for s in found
+    )
     return _page(LIBRARY, f'{head}<ul class="reader-shelf">{cards}</ul>')
+
+
+def _genre(shelf: Shelf) -> str:
+    """A genre's published stories, the latest written first."""
+    head = (
+        f'<header class="reader-masthead"><h1>{_e(shelf.name)}</h1>'
+        f"<p>{story_count(len(shelf.stories))}</p></header>"
+    )
+    cards = "".join(
+        f"<li>{_link(f'story/{r.id}', _card(r), 'reader-card')}</li>" for r in shelf.stories
+    )
+    return _page(
+        shelf.location,
+        _nav(_link(LIBRARY, "← Library")) + f'{head}<ul class="reader-shelf">{cards}</ul>',
+    )
 
 
 def _card(run: RunRecord) -> str:
@@ -132,18 +230,32 @@ def _card(run: RunRecord) -> str:
         dates += f" · updated {_time(changed)}"
     teaser = f'<span class="reader-card-teaser">{_e(run.teaser)}</span>' if run.teaser else ""
     return (
-        f'<span class="reader-card-meta">{dates} · {_e(run.genre_name)}</span>'
+        f'<span class="reader-card-meta">{dates}</span>'
         f'<span class="reader-card-title">{_e(story_title(run))}</span>{teaser}'
     )
 
 
-def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord]) -> str:
+def _back(shelf: Shelf | None) -> list[str]:
+    """The links back up: to the Library, and the story's genre."""
+    up = [_link(LIBRARY, "← Library")]
+    if shelf is not None:
+        up.append(_link(shelf.location, _e(shelf.name)))
+    return up
+
+
+def _cover(
+    run: RunRecord,
+    steps: Sequence[StepRecord],
+    runs: Sequence[RunRecord],
+    shelf: Shelf | None = None,
+) -> str:
     location = f"story/{run.id}"
     chapters = written_chapters(steps)
+    kicker = _link(shelf.location, _e(run.genre_name)) if shelf else _e(run.genre_name)
     parts = [
-        _nav(_link(LIBRARY, "← Library")),
+        _nav(*_back(shelf)),
         '<article class="reader-cover">',
-        f'<p class="reader-kicker">{_e(run.genre_name)}</p>',
+        f'<p class="reader-kicker">{kicker}</p>',
         f'<h1 class="reader-title">{_e(story_title(run))}</h1>',
     ]
     if run.teaser:
@@ -185,7 +297,9 @@ def _cover(run: RunRecord, steps: Sequence[StepRecord], runs: Sequence[RunRecord
     return _page(location, "".join(parts))
 
 
-def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
+def _chapter(
+    run: RunRecord, steps: Sequence[StepRecord], number: int, shelf: Shelf | None = None
+) -> str:
     location = f"story/{run.id}/{number}"
     chapters = written_chapters(steps)
     at = next((i for i, r in enumerate(chapters) if r.step.chapter_number == number), None)
@@ -208,7 +322,7 @@ def _chapter(run: RunRecord, steps: Sequence[StepRecord], number: int) -> str:
         f"{_link(cover, 'Contents', 'reader-contents')}{neighbour(at + 1, 'reader-next')}</nav>"
     )
     body = (
-        _nav(_link(LIBRARY, "← Library"), _link(cover, title))
+        _nav(*_back(shelf), _link(cover, title))
         + '<article class="reader-chapter">'
         + f'<h1 class="reader-title">{_link(cover, title)}</h1>'
         + f'<h2 class="reader-chapter-title">{_e(record.step.label)}</h2>'
