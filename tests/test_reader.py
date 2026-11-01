@@ -4,10 +4,10 @@ import sqlite3
 from datetime import datetime
 from typing import TYPE_CHECKING
 
-from longform_writer.domain import Finalise, NewRun, PreviousStory
+from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory
 from longform_writer.reader import LIBRARY, location_of, page_html
 
-from .conftest import make_steps
+from .conftest import NOIR, PLAIN, make_steps
 
 if TYPE_CHECKING:
     from longform_writer.config import Workspace
@@ -23,19 +23,26 @@ def write_story(
     teaser: str = "A teaser.",
     previous: PreviousStory | None = None,
     publish: bool = True,
+    genre: Genre | str = "Noir",
 ) -> None:
-    """A finished story with three chapters (the minimal pipeline's), titled."""
+    """
+    A finished story with three chapters (the minimal pipeline's), titled.
+
+    Its genre is a catalogue genre, or a name: a story from before genre ids.
+    """
+    genre_id, genre_name = (genre.id, genre.name) if isinstance(genre, Genre) else (None, genre)
     repo.create_run(
         NewRun(
             id=run_id,
             planner_model="plan/model",
             writer_model="write/model",
-            genre_name="Noir",
-            genre_context_name="Noir",
+            genre_name=genre_name,
+            genre_context_name=genre_name,
             genre_guidance={},
             story_prompt="A detective who is also the victim.",
             settings=workspace.config.run_defaults,
             previous_story=previous,
+            genre_id=genre_id,
         ),
         make_steps(workspace),
     )
@@ -62,7 +69,59 @@ def _noon(month: int, day: int) -> str:
 
 
 class TestIndex:
-    def test_lists_published_stories_latest_written_first(
+    def test_lists_the_genres_with_published_stories_by_name(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
+        write_story(repo, workspace, "draft", "Not Yet", genre=PLAIN, publish=False)
+        write_story(repo, workspace, "second", "Salt & Iron", genre="Noir")  # from before ids
+        write_story(repo, workspace, "third", "Dragons", genre="Fantasy")  # a deleted genre
+
+        page = page_html(repo, LIBRARY)
+        assert page.startswith('<div class="reader" data-location="library">')
+        assert "3 stories in 2 genres" in page
+        assert "Plain" not in page and "Not Yet" not in page  # no published stories
+        # by name, each card a link to its genre's page, naming its latest stories
+        assert page.index("Fantasy") < page.index("Noir")
+        assert f'<a href="#" data-nav="genre/{NOIR.id}" class="reader-card">' in page
+        assert 'data-nav="genre/name:fantasy"' in page
+        assert "2 stories" in page
+        assert "Salt &amp; Iron · The Last Witness" in page
+
+    def test_names_a_genre_as_the_catalogue_does(self, repo: Repository, workspace: Workspace):
+        write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
+        repo.save_genre(Genre("Hardboiled", context_name="Noir", id=NOIR.id))
+
+        page = page_html(repo, LIBRARY)
+        assert '<span class="reader-card-title">Hardboiled</span>' in page
+        cover = page_html(repo, "story/first")
+        assert (
+            f'<p class="reader-kicker"><a href="#" data-nav="genre/{NOIR.id}">Hardboiled' in cover
+        )
+        assert ">Noir<" not in cover.split("<dl", 1)[0]
+
+    def test_a_deleted_genre_shares_a_shelf_with_others_of_its_name(
+        self, repo: Repository, workspace: Workspace
+    ):
+        gone = Genre("Fantasy", context_name="Fantasy")
+        write_story(repo, workspace, "first", "Dragons", genre=gone)  # never in the catalogue
+        write_story(repo, workspace, "second", "Wyverns", genre="Fantasy")  # from before ids
+
+        page = page_html(repo, LIBRARY)
+        assert "2 stories in 1 genre" in page
+        assert page.count('class="reader-card"') == 1
+
+    def test_says_how_to_publish_when_empty(self, repo: Repository, workspace: Workspace):
+        write_story(repo, workspace, "draft", "Not Yet", publish=False)
+        assert "No stories are published yet" in page_html(repo, LIBRARY)
+
+    def test_anything_else_is_the_index(self, repo: Repository, workspace: Workspace):
+        for location in (None, "", "nonsense", "story/", "story"):
+            assert location_of(page_html(repo, location)) == LIBRARY
+
+
+class TestGenre:
+    def test_lists_its_published_stories_latest_written_first(
         self, repo: Repository, workspace: Workspace
     ):
         write_story(
@@ -75,17 +134,18 @@ class TestIndex:
         )
         write_story(repo, workspace, "draft", "Not Yet", publish=False)
         write_story(repo, workspace, "second", "Salt & Iron")
+        write_story(repo, workspace, "other", "Dragons", genre="Fantasy")
         repo.set_published("first", True)  # published last, but written first
 
-        page = page_html(repo, LIBRARY)
-        assert page.startswith('<div class="reader" data-location="library">')
-        assert "2 stories" in page
-        assert "Not Yet" not in page
+        page = page_html(repo, f"genre/{NOIR.id}")
+        assert location_of(page) == f"genre/{NOIR.id}"
+        assert '<a href="#" data-nav="library">← Library</a>' in page
+        assert "<h1>Noir</h1>" in page and "2 stories" in page
+        assert "Not Yet" not in page and "Dragons" not in page
         # escaped, newest first, each card a link to its cover
         assert page.index("Salt &amp; Iron") < page.index("The Last Witness")
         assert '<a href="#" data-nav="story/first" class="reader-card">' in page
         assert "She solved every case." in page
-        assert "Noir" in page
 
     def test_cards_date_the_story_from_its_original_to_its_latest_text(
         self, repo: Repository, workspace: Workspace
@@ -99,9 +159,9 @@ class TestIndex:
         with sqlite3.connect(repo.path) as conn:
             conn.execute("UPDATE step_versions SET text_at = ?", (_noon(3, 4),))
 
-        page = page_html(repo, LIBRARY)
+        page = page_html(repo, f"genre/{NOIR.id}")
         assert '<time datetime="2026-01-02">2 January 2026</time>' in page  # the original's
-        assert 'updated <time datetime="2026-03-04">4 March 2026</time> · Noir' in page
+        assert 'updated <time datetime="2026-03-04">4 March 2026</time></span>' in page
         cover = page_html(repo, "story/copy")
         assert "<dt>Written</dt><dd>2 January 2026</dd>" in cover
         assert "<dt>Updated</dt><dd>4 March 2026</dd>" in cover
@@ -110,16 +170,26 @@ class TestIndex:
         self, repo: Repository, workspace: Workspace
     ):
         write_story(repo, workspace, "run1", "The Last Witness")
-        page = page_html(repo, LIBRARY)
+        page = page_html(repo, f"genre/{NOIR.id}")
         assert "Written <time" in page and "updated" not in page
 
-    def test_says_how_to_publish_when_empty(self, repo: Repository, workspace: Workspace):
-        write_story(repo, workspace, "draft", "Not Yet", publish=False)
-        assert "No stories are published yet" in page_html(repo, LIBRARY)
+    def test_a_genre_known_only_by_its_name(self, repo: Repository, workspace: Workspace):
+        write_story(repo, workspace, "first", "Dragons", genre="Science / Fiction")
 
-    def test_anything_else_is_the_index(self, repo: Repository, workspace: Workspace):
-        for location in (None, "", "nonsense", "story/", "story"):
-            assert location_of(page_html(repo, location)) == LIBRARY
+        index = page_html(repo, LIBRARY)
+        location = index.split('data-nav="', 2)[1].split('"', 1)[0]
+        assert location == "genre/name:science%20%2F%20fiction"
+        page = page_html(repo, location)
+        assert location_of(page) == location
+        assert "<h1>Science / Fiction</h1>" in page
+        assert 'data-nav="story/first"' in page
+
+    def test_a_genre_without_published_stories(self, repo: Repository, workspace: Workspace):
+        write_story(repo, workspace, "run1", "The Last Witness", publish=False)
+        for location in (f"genre/{NOIR.id}", "genre/gone"):
+            page = page_html(repo, location)
+            assert "No stories in this genre" in page
+            assert 'data-nav="library"' in page
 
 
 class TestCover:
@@ -131,6 +201,7 @@ class TestCover:
         page = page_html(repo, "story/run1")
         assert location_of(page) == "story/run1"
         assert '<a href="#" data-nav="library">← Library</a>' in page
+        assert f'<p class="reader-kicker"><a href="#" data-nav="genre/{NOIR.id}">Noir</a>' in page
         assert '<h1 class="reader-title">The Last Witness</h1>' in page
         assert "She solved every case." in page
         for name, value in (
@@ -197,6 +268,7 @@ class TestChapter:
         page = page_html(repo, "story/run1/2")
         assert location_of(page) == "story/run1/2"
         assert '<a href="#" data-nav="library">← Library</a>' in page
+        assert f'<a href="#" data-nav="genre/{NOIR.id}">Noir</a>' in page
         # the story's title heads the page, the chapter's under it
         assert (
             '<h1 class="reader-title"><a href="#" data-nav="story/run1">The Last Witness</a>'

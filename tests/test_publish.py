@@ -10,6 +10,7 @@ import pytest
 
 from longform_writer import publish
 from longform_writer.config import PublishSettings
+from longform_writer.domain import Genre
 from longform_writer.publish import (
     CREDENTIALS_ENV,
     Published,
@@ -22,6 +23,7 @@ from longform_writer.publish import (
     write_markdown,
 )
 
+from .conftest import NOIR
 from .test_reader import sequel_of, write_story
 
 if TYPE_CHECKING:
@@ -74,22 +76,37 @@ class TestMarkdown:
         write_story(repo, workspace, "first", "The Last Witness", teaser="She *solved* it.")
         write_story(repo, workspace, "draft", "Not Yet", publish=False)
         write_story(repo, workspace, "second", "Salt & Iron", previous=sequel_of("first", "x"))
+        write_story(repo, workspace, "other", "Dragons", genre="Fantasy")
 
         docs = tmp_path / "docs"
         nav = write_markdown(repo, docs)
 
+        # the index lists the genres, by name; each genre's page its stories
         index = (docs / "index.md").read_text()
-        assert "2 stories" in index
+        assert "3 stories in 2 genres" in index
         assert "Not Yet" not in index
-        assert r"She \*solved\* it." in index
-        titles = [next(iter(entry)) for entry in nav]
-        assert titles[0] == "Library"
-        assert set(titles[1:]) == {"The Last Witness", "Salt & Iron"}
-        (sequel_entry,) = [e["Salt & Iron"] for e in nav if "Salt & Iron" in e]
+        assert index.index("[Fantasy](genres/fantasy/index.md)") < index.index(
+            "[Noir](genres/noir/index.md)"
+        )
+        assert r"Salt & Iron · The Last Witness" in index
+        genre = (docs / "genres" / "noir" / "index.md").read_text()
+        assert "# Noir" in genre and "Dragons" not in genre
+        assert r"She \*solved\* it." in genre
+        assert genre.index("[Salt & Iron](../../salt-iron-second/index.md)") < genre.index(
+            "[The Last Witness](../../the-last-witness-first/index.md)"
+        )
+        assert [next(iter(entry)) for entry in nav] == ["Library", "Fantasy", "Noir"]
+        noir = nav[2]["Noir"]
+        assert noir[0] == "genres/noir/index.md"
+        assert [next(iter(e)) for e in noir[1:]] == ["Salt & Iron", "The Last Witness"]
+        sequel_entry = noir[1]["Salt & Iron"]
         folder = sequel_entry[0].removesuffix("/index.md")
         cover = (docs / folder / "index.md").read_text()
+        assert cover.count("[Noir](../genres/noir/index.md)") == 1
         assert "A sequel to [The Last Witness](../the-last-witness-first/index.md)" in cover
         assert "[Chapter 1](1.md)" in cover
+        chapter = (docs / folder / "1.md").read_text()
+        assert "[Noir](../genres/noir/index.md) · [Salt & Iron](index.md)" in chapter
         assert "Chapter 2 of Salt & Iron." in (docs / folder / "2.md").read_text()
 
     def test_a_teaser_like_a_list_item_stays_text(
@@ -98,11 +115,38 @@ class TestMarkdown:
         write_story(repo, workspace, "first", "Year Zero", teaser="2049. The last city falls.")
         write_story(repo, workspace, "second", "Dash", teaser="- and then nothing.")
 
+        write_story(repo, workspace, "third", "1984. Again", genre="- Dystopia")
+
         site = build_site(repo, tmp_path, "Library")
 
+        genre = (site / "genres" / "noir" / "index.html").read_text()
+        assert "<p>2049. The last city falls.</p>" in genre
+        assert "<p>- and then nothing.</p>" in genre
         index = (site / "index.html").read_text()
-        assert "<p>2049. The last city falls.</p>" in index
-        assert "<p>- and then nothing.</p>" in index
+        assert "<p>1984. Again</p>" in index
+        assert "- Dystopia</a>" in index
+
+    def test_a_renamed_genre_goes_by_its_new_name(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
+        repo.save_genre(Genre("Hardboiled", context_name="Noir", id=NOIR.id))
+
+        write_markdown(repo, tmp_path)
+
+        cover = (tmp_path / "the-last-witness-first" / "index.md").read_text()
+        assert "[Hardboiled](../genres/hardboiled/index.md)" in cover
+        assert "Noir](" not in cover
+
+    def test_genres_named_alike_get_folders_of_their_own(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
+        write_story(repo, workspace, "second", "Salt & Iron", genre="NOIR!")  # not the same
+
+        write_markdown(repo, tmp_path)
+
+        assert {p.name for p in (tmp_path / "genres").iterdir()} == {"noir", "noir-2"}
 
     @pytest.mark.parametrize(
         ("text", "shown"),
