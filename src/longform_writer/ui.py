@@ -29,6 +29,7 @@ from longform_writer.domain import (
     Setting,
     new_genre_id,
     new_setting_id,
+    sampling_label,
     version_lineage,
 )
 from longform_writer.export import (
@@ -148,6 +149,7 @@ WORK_ACTIONS = [SUGGEST_EDITS, EDITOR, REWRITE, REGENERATE]
 WORK_KINDS = [SUGGEST_EDITS, REWRITE]
 # reasoning dropdowns: the effort levels, after DEFAULT_CHOICE (each model's own, config.yaml's)
 REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
+SAMPLING_INFO = "Empty or 0: each model's own (config.yaml), else its provider's default"
 REASONING_INFO = (
     f"{DEFAULT_CHOICE} = the model's own (config.yaml). none: off, where the model allows it. "
     "A model takes only the efforts listed for it in config.yaml. Reasoning tokens count "
@@ -437,10 +439,22 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             info="0: no limit but the model's. The editor's own, not the story's",
                         )
                     with gr.Accordion("Advanced", open=False):
-                        temperature = gr.Slider(
-                            0, 2, value=gen.temperature, step=0.05, label="Temperature"
+                        temperature = gr.Number(
+                            gen.temperature,
+                            minimum=0,
+                            maximum=2,
+                            step=0.05,
+                            label="Temperature",
+                            info=SAMPLING_INFO,
                         )
-                        min_p = gr.Slider(0, 1, value=gen.min_p, step=0.01, label="min_p")
+                        min_p = gr.Number(
+                            gen.min_p,
+                            minimum=0,
+                            maximum=1,
+                            step=0.01,
+                            label="min_p",
+                            info=SAMPLING_INFO,
+                        )
                     mode = gr.Radio(
                         MODE_CHOICES,
                         value="one-shot",
@@ -1043,8 +1057,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             prompt: str | None,
             chapters: float,
             words: float | None,
-            temp: float,
-            minp: float,
+            temp: float | None,
+            minp: float | None,
             tokens: float | None,
             run_mode: RunMode | None,
             edit_chapters: bool,
@@ -1082,8 +1096,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         **gen.model_dump(),
                         "n_chapters": int(chapters),
                         "words_per_chapter": int(words or gen.words_per_chapter),
-                        "temperature": temp,
-                        "min_p": minp,
+                        # an untouched empty box comes as 0: each model's own, as when empty
+                        "temperature": temp or None,
+                        "min_p": minp or None,
                         # the browser sends an empty box as 0
                         "max_tokens": int(tokens) if tokens else None,
                         "planner_reasoning": _effort(planner_effort),
@@ -4078,8 +4093,7 @@ def _settings_note(run: RunRecord, records: Sequence[StepRecord], *, story: bool
     return (
         (
             f"*{_settings_label(records)}* now: {values(lambda r: r.step.model_id)} · {words}"
-            f"temperature {values(lambda r: r.step.settings.temperature)} · "
-            f"min_p {values(lambda r: r.step.settings.min_p)} · "
+            f"{values(lambda r: r.step.settings.sampling)} · "
             f"max_tokens {values(lambda r: _limit(r.step.settings.max_tokens))} · "
             f"reasoning {values(lambda r: reasoning_label(r.step.settings))}"
         )
@@ -4090,7 +4104,7 @@ def _settings_note(run: RunRecord, records: Sequence[StepRecord], *, story: bool
             else ""
         )
         + (
-            f". The story's: temperature {run.settings.temperature} · min_p {run.settings.min_p} · "
+            f". The story's: {sampling_label(run.settings.temperature, run.settings.min_p)} · "
             f"max_tokens {_limit(run.settings.max_tokens)}"
             if story
             else ""
@@ -4659,7 +4673,7 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     copied = f" · copy of `{run.copied_from[:8]}`" if run.copied_from else ""
     lines.append(
         f"<small>{run.mode} · {s.n_chapters} chapters × ~{s.words_per_chapter} words · "
-        f"temperature {s.temperature} · min_p {s.min_p} · "
+        f"{sampling_label(s.temperature, s.min_p)} · "
         f"max_tokens {_limit(s.max_tokens)}{reasoning}{editor} · "
         f"created {run.created_at.astimezone():%Y-%m-%d %H:%M} · id `{run.id[:8]}`{copied}"
         "</small>"

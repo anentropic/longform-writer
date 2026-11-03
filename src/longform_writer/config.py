@@ -68,8 +68,9 @@ class GenerationSettings(_Strict):
 
     n_chapters: int = Field(default=8, ge=2)
     words_per_chapter: int = Field(default=1000, gt=0)
-    temperature: float = Field(default=0.7, ge=0)
-    min_p: float = Field(default=0.1, ge=0, le=1)
+    temperature: float | None = Field(default=None, ge=0)
+    """None: the model's (its `models` entry), else the provider's."""
+    min_p: float | None = Field(default=None, ge=0, le=1)
     max_tokens: int | None = Field(default=None, gt=0)
     """Per response, reasoning included; None leaves it to the model's own output limit."""
     planner_reasoning: ReasoningEffort | None = None
@@ -87,8 +88,9 @@ class GenerationDefaults(_Strict):
 
     n_chapters: int = Field(default=8, ge=2)
     words_per_chapter: int = Field(default=1000, gt=0)
-    temperature: float = Field(default=0.7, ge=0)
-    min_p: float = Field(default=0.1, ge=0, le=1)
+    temperature: float | None = Field(default=None, ge=0)
+    """None: the model's (its `models` entry), else the provider's."""
+    min_p: float | None = Field(default=None, ge=0, le=1)
     max_tokens: int | None = Field(default=None, gt=0)
     """Per response, reasoning included; None leaves it to the model's own output limit."""
     min_response_chars: int = Field(default=500, ge=0)
