@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from markdown_it import MarkdownIt
 
+from longform_writer.domain import sampling_label
 from longform_writer.export import story_title
 
 if TYPE_CHECKING:
@@ -353,7 +354,7 @@ def story_params(run: RunRecord, steps: Sequence[StepRecord]) -> list[tuple[str,
             f"{len(chapters)} chapters · {words:,} words "
             f"(~{s.words_per_chapter:,} per chapter asked)",
         ),
-        ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
+        ("Sampling", sampling_label(s.temperature, s.min_p)),
         ("Mode", run.mode),
         ("Written", date_label(written(run))),
         ("Updated", date_label(updated(run))),
@@ -369,7 +370,7 @@ def chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]:
     params = [
         ("Model", record.step.model_id),
         ("Length", f"{word_count(record.output):,} words (~{asked:,} asked)"),
-        ("Sampling", f"temperature {s.temperature} · min_p {s.min_p}"),
+        ("Sampling", s.sampling),
     ]
     made_by = _made_by(record.versions)
     editors = list(dict.fromkeys(v.model_id for v in made_by if v.source == "editor"))

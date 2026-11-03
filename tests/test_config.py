@@ -38,6 +38,11 @@ def test_shipped_workspace_loads():
     ]
     assert workspace.config.planner_model in workspace.config.models
     assert workspace.config.writer_model in workspace.config.models
+    # temperature and min_p are left to each model, else its provider
+    assert (workspace.config.generation.temperature, workspace.config.generation.min_p) == (
+        None,
+        None,
+    )
 
 
 def test_undecodable_prompt_is_a_config_error(tmp_path: Path):

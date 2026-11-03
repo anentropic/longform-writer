@@ -556,6 +556,24 @@ def test_the_model_gets_the_genres_context_name(
     assert form["story_genre"][1:3] == ("My thrillers", "psychological thriller")
 
 
+def test_empty_or_zero_sampling_boxes_leave_it_to_each_model(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    repo.save_genre(NOIR)
+    app = build_app(workspace, repo, jobs)
+    gen = workspace.config.run_defaults
+    # the browser sends an untouched empty box as 0, a cleared one as None
+    _tabs, run_id, _ = handler(app, "start_run")(
+        "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
+        0, None, 0, "one-shot", False, "(default)", None, False, NO_SETTING,
+        *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+    )  # fmt: skip
+    jobs.wait(run_id, timeout=10)
+    run = repo.get_run(run_id)
+    assert run is not None
+    assert (run.settings.temperature, run.settings.min_p) == (None, None)
+
+
 def test_generate_uses_edited_guidance_and_background(
     repo: Repository, workspace: Workspace, jobs: JobManager
 ):
@@ -2222,7 +2240,8 @@ class TestReview:
         jobs.wait("run1", timeout=10)  # brainstorm done, plan in review
         before = repo.get_steps("run1")
 
-        handler(app, "save_settings")("run1", ALL_AHEAD, "test/other", 1200, None, None, 0)
+        # a temperature and min_p of 0 (an untouched empty box) keep each step's own
+        handler(app, "save_settings")("run1", ALL_AHEAD, "test/other", 1200, 0, 0, 0)
         run = repo.get_run("run1")
         assert run is not None and run.settings.max_tokens is None  # the story's default
         assert run.settings.words_per_chapter == 1000  # each chapter's own
@@ -2875,9 +2894,11 @@ class TestRevise:
             send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model", "high", 0, 0.3, 0.2)
             jobs.wait("run1", timeout=10)
             handler(app, "reject_all")("run1", "run1:1")
-            send(app, EDITOR, CHAPTERS, "", "ed/model", "(default)", 5000.0)
+            # a temperature and min_p of 0 (an untouched empty box) keep the default's
+            send(app, EDITOR, CHAPTERS, "", "ed/model", "(default)", 5000.0, 0, 0)
             jobs.wait("run1", timeout=10)
             chat, editor = repo.get_rounds("run1")
+            assert (editor.temperature, editor.min_p) == (None, None)
             assert (chat.reasoning, chat.max_tokens, chat.temperature, chat.min_p) == (
                 "high",
                 0,
