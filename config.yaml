@@ -57,6 +57,14 @@ publish:
 # and the provider: each request names its conversation (session_id), so OpenRouter keeps it
 # on the provider holding its cache (a provider.order turns that off).
 #
+# Temperature and min_p are left to each provider's default (about 1.0, and min_p off), which
+# is what the model makers tune for and recommend, with reasoning on or off: Google warns that
+# lowering Gemini's can make it loop. A model's entry can set its own `temperature` and
+# `min_p`; a story's or step's own (`generation`, `pipeline`, the UI) replaces them.
+# min_p is set for the open-weight models, whose providers honour it: at the default
+# temperature it trims the unlikely tail that makes long prose drift, and costs nothing.
+# Anthropic and Google ignore min_p, and Anthropic takes only temperature 1 while reasoning.
+#
 # OpenAI models don't accept temperature while they reason (and ignore min_p), so with
 # reasoning on, as it must be for the gpt-6.1 models, those settings don't apply to them.
 #
@@ -115,40 +123,49 @@ models:
     efforts: [low, high, max]
     openrouter_reasoning: {effort: low}
     openrouter_provider: {require_parameters: true}
+    min_p: 0.1
   z-ai/glm-5.3:
     efforts: [low, high, max]
     openrouter_reasoning: {effort: low}   # mandatory, default max
     openrouter_provider: {require_parameters: true}
+    min_p: 0.1
   z-ai/glm-5.3-flash:                     # cheap
     efforts: [low, high, max]
     openrouter_reasoning: {effort: low}   # mandatory, default max
     openrouter_provider: {require_parameters: true}
+    min_p: 0.1
   deepseek/deepseek-v4-pro:
     efforts: [none, high, xhigh]          # no low: OpenRouter would make it high
     openrouter_reasoning: {enabled: false}
     openrouter_provider: {require_parameters: true}
+    min_p: 0.1
   deepseek/deepseek-v4.1-flash:           # very cheap; handy for trial runs
     efforts: [none, low, high, max]
     openrouter_reasoning: {enabled: false} # on by default, at high effort
     openrouter_provider: {require_parameters: true}
+    min_p: 0.1
   mistralai/mistral-large-4-0:
     efforts: [none, high]
     openrouter_reasoning: {enabled: false} # on by default, at high effort
   google/gemma-4-31b-it:                  # open weights, very cheap; 256K context
     efforts: [none, high]                 # thinking is only on or off
     openrouter_reasoning: {enabled: false} # off by default
+    min_p: 0.1
   google/gemma-4-26b-a4b-it:              # MoE, faster and cheaper than gemma-4-31b-it
     efforts: [none, high]                 # thinking is only on or off
     openrouter_reasoning: {enabled: false} # off by default
+    min_p: 0.1
   inception/mercury-3:                    # diffusion LLM, very fast and cheap; 1M context
     efforts: [none, low, medium, high]    # none is Inception's instant mode
     openrouter_reasoning: {effort: low}   # its default; instant may not take tool calls
   nvidia/nemotron-3-ultra-550b-a55b:free: # free; the largest free model, 1M context
     efforts: [none, medium, high]
     openrouter_reasoning: {enabled: false}
+    min_p: 0.1
   nvidia/nemotron-3-super-120b-a12b:free: # free; faster, sticks to small edits
     efforts: [none, low, medium]
     openrouter_reasoning: {enabled: false}
+    min_p: 0.1
 
 # Defaults for new runs, each changeable in the New story form. The planner writes the
 # planning steps (brainstorm, plan, ...), the writer the chapters, Finalise and the lore
@@ -186,8 +203,8 @@ sequel:
 generation:
   n_chapters: 8
   words_per_chapter: 1000
-  temperature: 0.85   # the chapters' and editor's; the planning and lore steps set their own
-  min_p: 0.1          # keep it at 0.05 or above when raising temperature
+  # temperature: 0.8       # unset (the default): each model's own (from `models`), else
+  # min_p: 0.1              # its provider's. Set, they replace every model's
   # max_tokens: 8000        # optional cap per response, including any reasoning tokens
                             # (unset: no limit but the model's own); chapters get at least
                             # 5 per word of words_per_chapter
@@ -216,41 +233,27 @@ retries:
 # An optional `type: setting_lore` step (after the chapters) is only run for a story set in a
 # setting (the Lore tab): it writes what the story adds to the setting's canon, which the
 # setting's later stories read with the rest of its lore.
-#
-# Temperatures: warm for brainstorming, moderate for planning, the run's own (generation's)
-# for the chapters, cool for the lore and Finalise steps, which summarise and extract. Only
-# models that take min_p (mostly open-weight ones) can run warm safely; Anthropic and Google
-# ignore it, and OpenAI ignores both while reasoning.
 pipeline:
   brainstorm:
-    temperature: 1.0
   plan:
-    temperature: 0.7
   critique:
-    temperature: 0.7
   final_plan:
     label: Final plan
-    temperature: 0.7
   characters:
-    temperature: 0.7
   lore_brief:
     type: lore
     label: Lore brief
-    temperature: 0.4
   chapters:
     type: chapters
   title:      # title, teaser, synopsis and author's notes for the finished story
     type: title   # reply must give `Title:`, `Teaser:` (<= 280 chars), `Synopsis:`, `Author's notes:`
     label: Finalise
-    temperature: 0.4
   story_lore:   # what the chapters established about the world, carried to a sequel
     type: story_lore
     label: Story lore
-    temperature: 0.4
   setting_lore:   # what the story adds to its setting's canon, for its other stories
     type: setting_lore
     label: Setting lore
-    temperature: 0.4
   # To add a step, create prompts/<name>.md and list it here, e.g.:
   # titles:
   #   label: Chapter titles

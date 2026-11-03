@@ -27,6 +27,10 @@ Private Python application (not a published library). Docs live in README.md onl
   model's `efforts` in `config.models` are taken out into `AppConfig.model_efforts` (not sent);
   the UI refuses an effort a model doesn't list (`effort_problem`) when a run starts, on Step
   settings, and on every request
+- Sampling: `StepSettings.temperature`/`min_p` None sends neither, so a model's own from
+  `config.models` (`temperature`, `min_p`, in `extras`; `llm.make_model_settings` moves
+  `min_p` into `extra_body`) or else the provider's default applies; `generation` leaves both
+  unset. `StepSettings.sampling` labels what is sent
 - Config (`config.AppConfig`) mirrors `config.yaml`: `planner`/`writer` (`RoleConfig`:
   model, reasoning), `editor` (its `max_tokens` is the editor's own, not the story's),
   `generation` (story defaults), `retries`. A run's settings

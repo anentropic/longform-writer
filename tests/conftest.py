@@ -44,6 +44,8 @@ writer:
   model: test/default
 generation:
   n_chapters: 3
+  temperature: 0.7
+  min_p: 0.1
   min_response_chars: 5
 retries:
   content: 3
