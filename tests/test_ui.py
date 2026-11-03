@@ -2240,7 +2240,8 @@ class TestReview:
         jobs.wait("run1", timeout=10)  # brainstorm done, plan in review
         before = repo.get_steps("run1")
 
-        handler(app, "save_settings")("run1", ALL_AHEAD, "test/other", 1200, None, None, 0)
+        # a temperature and min_p of 0 (an untouched empty box) keep each step's own
+        handler(app, "save_settings")("run1", ALL_AHEAD, "test/other", 1200, 0, 0, 0)
         run = repo.get_run("run1")
         assert run is not None and run.settings.max_tokens is None  # the story's default
         assert run.settings.words_per_chapter == 1000  # each chapter's own
@@ -2893,9 +2894,11 @@ class TestRevise:
             send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model", "high", 0, 0.3, 0.2)
             jobs.wait("run1", timeout=10)
             handler(app, "reject_all")("run1", "run1:1")
-            send(app, EDITOR, CHAPTERS, "", "ed/model", "(default)", 5000.0)
+            # a temperature and min_p of 0 (an untouched empty box) keep the default's
+            send(app, EDITOR, CHAPTERS, "", "ed/model", "(default)", 5000.0, 0, 0)
             jobs.wait("run1", timeout=10)
             chat, editor = repo.get_rounds("run1")
+            assert (editor.temperature, editor.min_p) == (None, None)
             assert (chat.reasoning, chat.max_tokens, chat.temperature, chat.min_p) == (
                 "high",
                 0,
