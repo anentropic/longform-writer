@@ -150,6 +150,7 @@ WORK_KINDS = [SUGGEST_EDITS, REWRITE]
 # reasoning dropdowns: the effort levels, after DEFAULT_CHOICE (each model's own, config.yaml's)
 REASONING_CHOICES = [DEFAULT_CHOICE, *REASONING_EFFORTS]
 SAMPLING_INFO = "Empty or 0: each model's own (config.yaml), else its provider's default"
+KEEP_SAMPLING_INFO = "Empty or 0: each step's own"
 REASONING_INFO = (
     f"{DEFAULT_CHOICE} = the model's own (config.yaml). none: off, where the model allows it. "
     "A model takes only the efforts listed for it in config.yaml. Reasoning tokens count "
@@ -686,10 +687,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         "hint to the model, not enforced",
                                     )
                                     settings_temperature = gr.Number(
-                                        None, minimum=0, maximum=2, step=0.05, label="Temperature"
+                                        None,
+                                        minimum=0,
+                                        maximum=2,
+                                        step=0.05,
+                                        label="Temperature",
+                                        info=KEEP_SAMPLING_INFO,
                                     )
                                     settings_min_p = gr.Number(
-                                        None, minimum=0, maximum=1, step=0.01, label="min_p"
+                                        None,
+                                        minimum=0,
+                                        maximum=1,
+                                        step=0.01,
+                                        label="min_p",
+                                        info=KEEP_SAMPLING_INFO,
                                     )
                                     settings_max_tokens = gr.Number(
                                         None,
@@ -1775,6 +1786,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             Reasoning's DEFAULT_CHOICE is the model's own.
             """
             chosen = (model_id or "").strip() or default.model_id
+            # 0 is as empty (an untouched empty box comes as 0): the default's
+            temperature, min_p = temperature or None, min_p or None
             effort = default.reasoning if not reasoning else _effort(reasoning)
             check_efforts([(chosen, effort)])
             if temperature is not None and not 0 <= temperature <= 2:
@@ -2102,6 +2115,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if it has one, for every step not written yet). Resets the choices.
             """
             chosen = (model_id or "").strip()
+            # 0 is as empty (an untouched empty box comes as 0): each step's own
+            temperature, min_p = temperature or None, min_p or None
             editor_chosen = (editor_model or "").strip()
             values = (words, temperature, min_p, max_tokens)
             if not target:
