@@ -172,17 +172,17 @@ def make_model_settings(
     """
     extras = dict(settings.extras)
     extra_body = cast("dict[str, Any]", extras.pop("extra_body", None) or {})
+    # the step's min_p, else the model's own (its `models` entry); neither: the provider's
+    model_min_p = extras.pop("min_p", None)
+    if (min_p := model_min_p if settings.min_p is None else settings.min_p) is not None:
+        # min_p isn't a standard OpenAI param; OpenRouter accepts it in the body
+        extra_body = {**extra_body, "min_p": min_p}
     merged: dict[str, Any] = {
         # OpenRouter's usage accounting: each reply's cost (kept in `model_requests`)
         "openrouter_usage": {"include": True},
-        **extras,
-        "temperature": settings.temperature,
-        # min_p isn't a standard OpenAI param; OpenRouter accepts it in the body
-        "extra_body": {
-            **extra_body,
-            "min_p": settings.min_p,
-            **({"session_id": session_id} if session_id else {}),
-        },
+        **extras,  # may give the model's own temperature
+        **({} if settings.temperature is None else {"temperature": settings.temperature}),
+        "extra_body": {**extra_body, **({"session_id": session_id} if session_id else {})},
     }
     if settings.max_tokens is not None:  # else the model's own output limit
         merged["max_tokens"] = settings.max_tokens

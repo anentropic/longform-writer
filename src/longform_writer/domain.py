@@ -2,7 +2,7 @@
 
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -44,8 +44,8 @@ class Usage(NamedTuple):
 class StepSettings:
     """Effective settings for one step, snapshotted at run creation."""
 
-    temperature: float
-    min_p: float
+    temperature: float | None  # None: the model's (from `extras`), else the provider's
+    min_p: float | None
     max_tokens: int | None  # None: no limit but the model's own
     min_response_chars: int
     extras: dict[str, Any] = field(default_factory=dict[str, Any])
@@ -53,6 +53,24 @@ class StepSettings:
     words_per_chapter: int | None = None
     # replaces the model's own reasoning setting (from `extras`), and stays on another model
     reasoning: ReasoningEffort | None = None
+
+    @property
+    def sampling(self) -> str:
+        """Its temperature and min_p as sent: its own, else the model's, else the provider's."""
+        extra_body = cast("dict[str, Any]", self.extras.get("extra_body") or {})
+        model_min_p = self.extras.get("min_p", extra_body.get("min_p"))
+        return sampling_label(
+            self.extras.get("temperature") if self.temperature is None else self.temperature,
+            model_min_p if self.min_p is None else self.min_p,
+        )
+
+
+def sampling_label(temperature: object, min_p: object) -> str:
+    """Temperature and min_p, None for the default (the model's, else the provider's)."""
+    return (
+        f"temperature {'default' if temperature is None else temperature} · "
+        f"min_p {'default' if min_p is None else min_p}"
+    )
 
 
 @dataclass(frozen=True)

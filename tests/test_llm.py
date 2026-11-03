@@ -222,6 +222,38 @@ def test_a_session_is_sent_with_min_p_and_any_extra_body():
     )
 
 
+class TestSampling:
+    def unset(self, extras: Mapping[str, Any] | None = None) -> StepSettings:
+        return StepSettings(
+            temperature=None,
+            min_p=None,
+            max_tokens=None,
+            min_response_chars=0,
+            extras=dict(extras or {}),
+        )
+
+    def test_unset_leaves_them_to_the_provider(self):
+        sent = cast("dict[str, Any]", make_model_settings(self.unset()))
+        assert "temperature" not in sent
+        assert "min_p" not in sent["extra_body"]
+
+    def test_unset_takes_the_models_own(self):
+        own = self.unset({"temperature": 1.0, "min_p": 0.05})
+        sent = cast("dict[str, Any]", make_model_settings(own))
+        assert (sent["temperature"], sent["extra_body"]["min_p"]) == (1.0, 0.05)
+        assert "min_p" not in sent  # only in the body
+        assert own.sampling == "temperature 1.0 · min_p 0.05"
+
+    def test_a_steps_own_replace_the_models(self):
+        own = replace(self.unset({"temperature": 1.0, "min_p": 0.05}), temperature=0.6, min_p=0.2)
+        sent = cast("dict[str, Any]", make_model_settings(own))
+        assert (sent["temperature"], sent["extra_body"]["min_p"]) == (0.6, 0.2)
+        assert "min_p" not in sent
+
+    def test_label_says_default_when_unset(self):
+        assert self.unset().sampling == "temperature default · min_p default"
+
+
 def test_provider_of_a_response():
     routed = ModelResponse(parts=[], provider_details={"downstream_provider": "Google"})
     assert (provider_of(routed), provider_of(ModelResponse(parts=[]))) == ("Google", None)
