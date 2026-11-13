@@ -102,6 +102,12 @@ models:
   google/gemini-4-argon:                  # Google's flagship, ~2.7x gemini-3.8-flash's price
     efforts: [low, medium, high]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
+  google/gemini-4-carbon:                 # Google's strongest reasoner, at argon's price
+    efforts: [low, medium, high]
+    openrouter_reasoning: {effort: low}   # mandatory, default medium
+  google/gemini-4-hydrogen:               # faster and cheaper than argon
+    efforts: [low, medium, high, xhigh]
+    openrouter_reasoning: {effort: low}   # mandatory, default high
   x-ai/grok-4.7:
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
