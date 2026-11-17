@@ -171,7 +171,9 @@ Private Python application (not a published library). Docs live in README.md onl
   take the `editor` genre guidance), run by `editor.run_editor` as `deslop_editor_agent`:
   `editor_message` puts deslop's scan (`deslop.report`, under `SCAN_HEADING`, not for a redo)
   after the chapter, and its validator sends the edits' `deslop.regressions` back once
-  (`DeslopCheck.rechecked`). Keep `prompts/editor_deslop.md`'s mentions of the report, its
+  (`DeslopCheck.rechecked`; the chapter scanned once, `DeslopCheck.scanned`). The scans are
+  CPU-bound: async callers run `editor_message` and the regressions with `asyncio.to_thread`.
+  The writer's family is the text's author's (`editor.text_author`), not the step's model. Keep `prompts/editor_deslop.md`'s mentions of the report, its
   metric names and the edits rules in sync with them. `deslop_vendor/` is deslop's scanner
   copied as upstream has it (excluded from ruff and basedpyright; `slop_scan.pyi` types what
   `deslop.py` uses; its README has the commit): use it only through `deslop.py`. An editor

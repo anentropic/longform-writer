@@ -3695,7 +3695,10 @@ _EDIT_STATUS_LABELS = {
 def _round_title(r: RevisionRound) -> str:
     if r.reopened_from is not None:
         return f"Reopened round #{r.reopened_from}"
-    return "Chat" if r.kind == "chat" else "Editor pass"
+    if r.kind == "chat":
+        return "Chat"
+    # a pass in a chosen style says which, to tell two passes on the same model apart
+    return f"Editor pass ({r.editor_style})" if r.editor_style else "Editor pass"
 
 
 def _round_choices(rounds: Sequence[RevisionRound]) -> list[tuple[str, int]]:

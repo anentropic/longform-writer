@@ -1,12 +1,13 @@
 """The chapter editor: an agent that returns targeted find/replace edits, applied by us."""
 
-from dataclasses import dataclass
+import asyncio
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 
-from longform_writer.deslop import model_family, regressions, report
+from longform_writer.deslop import Scan, model_family, regressions, report, scan
 from longform_writer.domain import StepEdit
 from longform_writer.lore import terms_in
 from longform_writer.prompts import glossary_block
@@ -58,11 +59,19 @@ class DeslopCheck:
     The deslop editor's deps: the chapter, and whose tells to look for in its edits.
 
     `rechecked` is set once its edits' regressions have been sent back, so they're sent once.
+    `scanned` is the chapter's scan, made once, when the first edits are checked.
     """
 
     chapter: str
     families: tuple[Family | None, ...]
     rechecked: bool = False
+    scanned: Scan | None = field(default=None, repr=False)
+
+    def regressions(self, edited: str) -> list[str]:
+        """What `edited` (the chapter with edits applied) flags anew (CPU-bound: off the loop)."""
+        if self.scanned is None:
+            self.scanned = scan(self.chapter)
+        return regressions(self.scanned, edited, self.families)
 
 
 # the deslop style's editor: the same edits, whose regressions are sent back once
@@ -72,7 +81,7 @@ deslop_editor_agent = Agent(
 
 
 @deslop_editor_agent.output_validator
-def _check_deslop_edits(ctx: RunContext[DeslopCheck], reply: EditorReply) -> EditorReply:
+async def _check_deslop_edits(ctx: RunContext[DeslopCheck], reply: EditorReply) -> EditorReply:
     check = ctx.deps
     problems = check_edits(check.chapter, reply.edits)
     if problems:
@@ -81,7 +90,8 @@ def _check_deslop_edits(ctx: RunContext[DeslopCheck], reply: EditorReply) -> Edi
         )
     if not check.rechecked and reply.edits:
         edited = apply_edits(check.chapter, step_edits(reply))
-        if found := regressions(check.chapter, edited, check.families):
+        # the scans take a while on a long chapter: not on the event loop other runs share
+        if found := await asyncio.to_thread(check.regressions, edited):
             check.rechecked = True
             raise ModelRetry(regression_message(found))
     return reply
@@ -122,6 +132,19 @@ def run_editor(
         deps=chapter,
         instructions=editor.instructions,
         model_settings=model_settings,
+    )
+
+
+def text_author(record: StepRecord) -> str:
+    """
+    The model that wrote a chapter's text: its latest writer or feedback version's.
+
+    Not the step's model, which Step settings may have switched since. Else (text from before
+    versions, or only edits and restores) the step's.
+    """
+    return next(
+        (v.model_id for v in reversed(record.lineage) if v.source in ("writer", "feedback")),
+        record.step.model_id,
     )
 
 
@@ -189,7 +212,8 @@ def editor_message(
     entries of a setting's `glossary` for the terms the chapter uses come just before it.
     `redo` (a `redo_request`) asks for some of its edits again, and for no others. `note` is
     the author's, on what to look for. A deslop editor gets the scanner's report on the
-    chapter after it (but for a redo), with the tells of `writer_model`'s family.
+    chapter after it (but for a redo), with the tells of `writer_model`'s family: from async
+    code, call it with `asyncio.to_thread`, as the scan takes a while on a long chapter.
     """
     parts = [
         f"## {r.step.label}\n\n{r.output}"

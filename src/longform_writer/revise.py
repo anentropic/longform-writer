@@ -36,6 +36,7 @@ from longform_writer.editor import (
     editor_message,
     run_editor,
     step_edits,
+    text_author,
 )
 from longform_writer.editor import redo_request as editor_redo_request
 from longform_writer.export import COPY_MARK, marked_title, parts_label
@@ -496,7 +497,8 @@ async def editor_pass(
                 current.editor_style,
             )
             again = redo.get(record.step.index) if redo is not None else None
-            message = editor_message(
+            message = await asyncio.to_thread(
+                editor_message,
                 steps,
                 record,
                 chapter,
@@ -504,7 +506,7 @@ async def editor_pass(
                 redo=editor_redo_request(again) if again else None,
                 note=None if redo is not None else current.request,
                 glossary=run.lore.glossary if run.lore else (),
-                writer_model=record.step.model_id,
+                writer_model=text_author(record),
             )
             settings = make_model_settings(
                 editor.settings, session_id=session_id(run_id, "editor", editor.model_id)
@@ -530,7 +532,7 @@ async def editor_pass(
                             editor,
                             message,
                             chapter,
-                            writer_model=record.step.model_id,
+                            writer_model=text_author(record),
                             model=model_factory(editor.model_id),
                             model_settings=settings,
                         ),

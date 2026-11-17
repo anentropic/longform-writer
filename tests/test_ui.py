@@ -40,6 +40,7 @@ from longform_writer.ui import (
     _fingerprint,
     _guidance_slots,
     _redo_box,
+    _round_title,
     _settings_label,
     build_app,
     edit_diff_html,
@@ -2957,6 +2958,9 @@ class TestRevise:
             send(app, EDITOR, [3], "", "ed/model", editor_style="deslop")
             jobs.wait("run1", timeout=10)
             assert repo.get_rounds("run1")[-1].editor_style == "deslop"
+            # Past rounds tells it from a pass in the chapters' own style
+            assert _round_title(repo.get_rounds("run1")[-1]) == "Editor pass (deslop)"
+            assert _round_title(current) == "Editor pass"
         finally:
             jobs.shutdown()
 

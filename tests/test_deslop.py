@@ -2,7 +2,7 @@
 
 import pytest
 
-from longform_writer.deslop import model_family, regressions, report
+from longform_writer.deslop import model_family, regressions, report, scan
 
 # deslop's own fiction example (examples/fiction_before.md), as a model writes it
 SLOP = (
@@ -38,6 +38,7 @@ PLAIN = (
         ("google/gemini-4-pro", "gemini"),
         ("some-host/claude-distill", "claude"),
         ("moonshotai/kimi-k3", None),
+        ("google/gemma-4-27b-it", None),  # by name: Google's, but not Gemini
     ],
 )
 def test_model_family(model_id: str, family: str | None):
@@ -63,7 +64,7 @@ def test_plain_prose_flags_little():
 
 
 def test_edits_that_add_slop_are_regressions():
-    problems = regressions(PLAIN, SLOP, ["gpt"])
+    problems = regressions(scan(PLAIN), SLOP, ["gpt"])
     assert any(p.startswith("newly flagged participial_clauses") for p in problems)
     assert any(p.startswith("gpt tells added: ") and "'a testament to'" in p for p in problems)
     # the sentence behind a flag is quoted
@@ -71,4 +72,4 @@ def test_edits_that_add_slop_are_regressions():
 
 
 def test_edits_that_take_slop_out_arent():
-    assert regressions(SLOP, PLAIN, ["claude", None]) == []
+    assert regressions(scan(SLOP), PLAIN, ["claude", None]) == []

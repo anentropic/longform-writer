@@ -32,7 +32,13 @@ from longform_writer.domain import (
     StepSettings,
     Usage,
 )
-from longform_writer.editor import apply_edits, editor_message, run_editor, step_edits
+from longform_writer.editor import (
+    apply_edits,
+    editor_message,
+    run_editor,
+    step_edits,
+    text_author,
+)
 from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
     EDITOR_DESLOP_PROMPT,
@@ -1022,13 +1028,14 @@ async def _run_editor(
     sleep: Sleep,
 ) -> tuple[list[StepEdit], Usage, str | None]:
     """The editor's edits to `chapter` (validated against it), its usage and provider."""
-    message = editor_message(
+    message = await asyncio.to_thread(
+        editor_message,
         steps,
         record,
         chapter,
         editor,
         glossary=run.lore.glossary if run.lore else (),
-        writer_model=record.step.model_id,
+        writer_model=text_author(record),
     )
     model = model_factory(editor.model_id)
     model_settings = make_model_settings(
@@ -1047,7 +1054,7 @@ async def _run_editor(
             editor,
             message,
             chapter,
-            writer_model=record.step.model_id,
+            writer_model=text_author(record),
             model=model,
             model_settings=model_settings,
         ),

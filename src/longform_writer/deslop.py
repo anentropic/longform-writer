@@ -8,6 +8,7 @@ sent back to it once (`regressions`).
 """
 
 import re
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 from longform_writer.deslop_vendor import slop_scan
@@ -41,19 +42,18 @@ _REGRESSIONS = frozenset(
         "mannered_frames",
     }
 )
-# OpenRouter model ids by vendor, and the family whose tells the scanner knows
-_FAMILIES: dict[str, Family] = {"anthropic": "claude", "openai": "gpt", "google": "gemini"}
+# the families whose tells the scanner knows, as their models' names have them
+_FAMILIES: tuple[Family, ...] = ("claude", "gpt", "gemini")
 
 
 def model_family(model_id: str) -> Family | None:
-    """The scanner's family for a model (whose tells it lists), if it knows one."""
-    vendor, _, name = model_id.lower().partition("/")
-    if vendor in _FAMILIES:
-        return _FAMILIES[vendor]
-    return next(
-        (f for f in ("claude", "gpt", "gemini") if f in (name or vendor)),
-        None,
-    )
+    """
+    The scanner's family for a model (whose tells it lists), from its name, if it has one.
+
+    By name, not vendor: `google/gemma-*` isn't Gemini, nor are a vendor's other open models.
+    """
+    name = model_id.lower().rpartition("/")[2]
+    return next((f for f in _FAMILIES if f in name), None)
 
 
 def _metrics() -> list[str]:
@@ -79,6 +79,21 @@ def _tells(doc: slop_scan.Doc, family: Family | None, top: int = 12) -> list[dic
     return slop_scan.own_family_tells(doc, family, top=top)
 
 
+@dataclass(frozen=True)
+class Scan:
+    """A text as the scanner measured it: its metrics' results and flags."""
+
+    doc: slop_scan.Doc
+    results: dict[str, dict[str, Any]]
+    flags: dict[str, str]
+
+
+def scan(text: str) -> Scan:
+    doc = slop_scan.Doc(text)
+    results = _results(doc)
+    return Scan(doc, results, _flags(results))
+
+
 def report(text: str, family: Family | None) -> str:
     """
     The scanner's report on a chapter: each flag, with the sentences behind it.
@@ -102,15 +117,17 @@ def report(text: str, family: Family | None) -> str:
     return "\n".join(lines)
 
 
-def regressions(before: str, after: str, families: Sequence[Family | None]) -> list[str]:
+def regressions(before: Scan, after: str, families: Sequence[Family | None]) -> list[str]:
     """
     What edits made worse: checks newly flagged (`_REGRESSIONS`), echo fragments, tells added.
 
+    `before` is the text as it was, scanned once for every reply checked against it.
     `families`: those whose tells to look for (the writer's, the editor's).
     """
-    doc_before, doc_after = slop_scan.Doc(before), slop_scan.Doc(after)
-    results_before, results_after = _results(doc_before), _results(doc_after)
-    flags_before, flags_after = _flags(results_before), _flags(results_after)
+    after_scan = scan(after)
+    doc_before, doc_after = before.doc, after_scan.doc
+    results_before, results_after = before.results, after_scan.results
+    flags_before, flags_after = before.flags, after_scan.flags
     problems: list[str] = []
     for name, why in flags_after.items():
         if name in flags_before or name not in _REGRESSIONS:

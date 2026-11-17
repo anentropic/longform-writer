@@ -27,6 +27,8 @@ What the flags mean, and the fix:
 - **nominalizations**, **word_length**, **copula_avoidance**: nouns doing a verb's work ("a mix of fear and determination coursing through her"), long Latinate words, "served as" for "was". Prefer verbs with real agents and the short word.
 - **triads**, **coordination**: lists of three by reflex (three adjectives, three images, three beats). Keep the one or two that matter.
 - **contrast_frames**, **staged_reveals**, **concessive_frames**, **importance_flags**: "It wasn't X. It was Y.", "not just X, but Y", a short closing line that sums the paragraph up, telling the reader a moment matters. State the thing directly.
+- **tradeoff_dodges**: a gain claimed with no cost ("without sacrificing", "while still keeping", "the best of both worlds"). In fiction, let the cost show, or cut the clause.
+- **meta_reference**: the text talking about itself or its telling ("as mentioned", "let's", "in this story"). Cut it, unless it's a character speaking.
 - **sentence_length**, **sentence_shape**, **paragraph_rhythm**, **sentence_openers**: flat rhythm, every sentence 12–20 words, every paragraph the same size. Human prose has a long tail: let an occasional sentence run long and well built by joining two that belong together. Don't fake variety by adding short punchy sentences.
 - **echo_fragments**: short sentences that only echo or judge the one before ("That mattered." "He didn't." "Nothing changed."). Fold them into the neighbouring sentence. A short sentence must add something new: an event, a fact, a name.
 - **punctuation**: too many em dashes; only commas and full stops. Use a comma, colon, semicolon or parentheses where they read naturally, but don't remove every dash.

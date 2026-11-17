@@ -1,5 +1,7 @@
 """Tests for the chapter editor: edit validation, application and its context."""
 
+from dataclasses import replace
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
@@ -7,7 +9,7 @@ from pydantic_ai import ModelMessage, ModelResponse, RetryPromptPart, ToolCallPa
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import StepEdit, StepRecord
+from longform_writer.domain import StepEdit, StepRecord, StepVersion
 from longform_writer.editor import (
     SCAN_HEADING,
     DeslopCheck,
@@ -17,6 +19,7 @@ from longform_writer.editor import (
     deslop_editor_agent,
     editor_agent,
     editor_message,
+    text_author,
 )
 
 from .conftest import MINIMAL_CONFIG, make_editor, make_steps, write_workspace
@@ -27,6 +30,7 @@ if TYPE_CHECKING:
 
     from longform_writer.config import Workspace
 
+NOW = datetime(2026, 1, 1, tzinfo=UTC)
 CHAPTER = "Rain fell. She waited. Rain fell again, harder."
 
 
@@ -191,3 +195,15 @@ class TestDeslop:
         check = DeslopCheck(PLAIN, ("claude", "claude"))
         result = await deslop_editor_agent.run("Edit it.", model=FunctionModel(respond), deps=check)
         assert len(result.output.edits) == 1 and not check.rechecked
+
+
+def test_a_chapters_author_is_the_model_that_wrote_its_text(workspace: Workspace):
+    record = records(workspace)[2]
+    assert text_author(record) == record.step.model_id  # no versions: the step's
+    versions = [
+        StepVersion(1, "writer", "a/writer", "Draft.", NOW),
+        StepVersion(2, "editor", "ed/model", "Edited.", NOW),
+    ]
+    # Step settings switched the step's model since: the text is still a/writer's
+    moved = replace(record, step=replace(record.step, model_id="b/other"), versions=versions)
+    assert text_author(moved) == "a/writer"
