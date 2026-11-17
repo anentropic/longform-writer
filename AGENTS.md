@@ -166,6 +166,17 @@ Private Python application (not a published library). Docs live in README.md onl
 - The editor (`editor.py`) replies with find/replace edits; its output validator rejects edits
   that don't match exactly once or overlap. Keep `prompts/editor.md`'s instructions on edits, and
   its mention of the author's note (`NOTE_HEADING`, an editor round's `request`), in sync with it
+- Editor styles (`EditorSettings.style`, `config.EDITOR_STYLES`): `standard` is
+  `prompts/editor.md`; `deslop` is `prompts/editor_deslop.md` (`pipeline.editor_prompt`; both
+  take the `editor` genre guidance), run by `editor.run_editor` as `deslop_editor_agent`:
+  `editor_message` puts deslop's scan (`deslop.report`, under `SCAN_HEADING`, not for a redo)
+  after the chapter, and its validator sends the edits' `deslop.regressions` back once
+  (`DeslopCheck.rechecked`). Keep `prompts/editor_deslop.md`'s mentions of the report, its
+  metric names and the edits rules in sync with them. `deslop_vendor/` is deslop's scanner
+  copied as upstream has it (excluded from ruff and basedpyright; `slop_scan.pyi` types what
+  `deslop.py` uses; its README has the commit): use it only through `deslop.py`. An editor
+  round's `editor_style` (None: each chapter's editor's own) restyles its editors
+  (`pipeline.editor_in_style`); a redo or reopened round keeps it
 - Reworking a story with edits (`revise.py`) works in rounds (`revision_rounds`/`revision_edits`),
   the one store for proposed edits, on a run finished or paused (`REVISABLE_STATUSES`: also
   `awaiting_review`, `cancelled`, `interrupted`, `failed`), while no job runs for it: a Suggest

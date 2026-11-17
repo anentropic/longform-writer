@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from datetime import datetime
 
-    from longform_writer.config import GenerationSettings, ReasoningEffort
+    from longform_writer.config import EditorStyle, GenerationSettings, ReasoningEffort
 
 type RunStatus = Literal[
     "pending", "running", "awaiting_review", "completed", "failed", "cancelled", "interrupted"
@@ -112,6 +112,8 @@ class EditorSettings:
     context_steps: list[str]
     recent_chapters: int
     settings: StepSettings
+    # standard: prompts/editor.md; deslop: prompts/editor_deslop.md, with deslop's scanner
+    style: EditorStyle = "standard"
 
 
 @dataclass(frozen=True)
@@ -288,6 +290,8 @@ class RevisionRound:
     # the round whose edits sent back to redo this one asks for again (an editor pass's: each
     # chapter's editor is asked for its own)
     redo_of: int | None = None
+    # an editor pass's style (None: each chapter's editor's own)
+    editor_style: EditorStyle | None = None
 
 
 @dataclass(frozen=True)

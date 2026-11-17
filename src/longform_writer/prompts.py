@@ -30,6 +30,7 @@ REVISE_PLACEHOLDERS = frozenset({"feedback"})
 # the chapter editor's and the Revise chat's instructions (rendered with COMMON_PLACEHOLDERS),
 # and the prompt sent with feedback in interactive runs
 EDITOR_PROMPT = "editor"
+EDITOR_DESLOP_PROMPT = "editor_deslop"  # the deslop editor style's (its guidance: `editor`'s)
 REVISE_STORY_PROMPT = "revise_story"
 REVISE_PROMPT = "revise"
 

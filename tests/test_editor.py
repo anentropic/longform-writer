@@ -9,14 +9,18 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from longform_writer.config import load_workspace
 from longform_writer.domain import StepEdit, StepRecord
 from longform_writer.editor import (
+    SCAN_HEADING,
+    DeslopCheck,
     Edit,
     apply_edits,
     check_edits,
+    deslop_editor_agent,
     editor_agent,
     editor_message,
 )
 
 from .conftest import MINIMAL_CONFIG, make_editor, make_steps, write_workspace
+from .test_deslop import PLAIN
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -124,3 +128,66 @@ def test_editor_message_without_context(workspace: Workspace):
     message = editor_message(steps, steps[-1], "Draft.", editor)
     assert message.startswith("## Chapter 1 (already edited, for context)")
     assert "Brainstorm" not in message and "Plan" not in message
+
+
+class TestDeslop:
+    """The deslop style: the scanner's report with the chapter, its edits scanned again."""
+
+    def test_message_has_the_scanners_report_after_the_chapter(self, workspace: Workspace):
+        steps = records(workspace)
+        editor = make_editor(workspace, style="deslop")
+        message = editor_message(
+            steps, steps[-1], PLAIN, editor, note="Mind the bar.", writer_model="openai/gpt-6"
+        )
+        chapter, scan = message.split(f"# {SCAN_HEADING}\n\n")
+        assert chapter.endswith(f"# Chapter 3: edit this chapter\n\n{PLAIN}\n\n")
+        assert scan.startswith("```text\n") and "Sentences are numbered s0.." in scan
+        assert scan.endswith("```\n\n# The author's note\n\nMind the bar.")
+        assert editor.instructions == "De-slop this Noir chapter."
+
+    def test_a_redo_gets_no_report(self, workspace: Workspace):
+        steps = records(workspace)
+        editor = make_editor(workspace, style="deslop")
+        message = editor_message(steps, steps[-1], PLAIN, editor, redo="Again, please.")
+        assert SCAN_HEADING not in message
+
+    def test_the_standard_style_gets_no_report(self, workspace: Workspace):
+        steps = records(workspace)
+        message = editor_message(steps, steps[-1], PLAIN, make_editor(workspace))
+        assert SCAN_HEADING not in message
+
+    @pytest.mark.anyio
+    async def test_regressions_are_sent_back_once(self):
+        slop = {
+            "find": "He didn't stand.",
+            "replace": "He didn't stand, leaning back, a testament to the unspoken bond.",
+            "reason": "R.",
+        }
+        replies = iter([[slop], [slop]])
+        retries: list[str] = []
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            last = messages[-1].parts[-1]
+            if isinstance(last, RetryPromptPart):
+                retries.append(last.model_response())
+            return ModelResponse(
+                parts=[ToolCallPart(info.output_tools[0].name, {"edits": next(replies)})]
+            )
+
+        check = DeslopCheck(PLAIN, ("gpt", None))
+        result = await deslop_editor_agent.run("Edit it.", model=FunctionModel(respond), deps=check)
+        # sent the same edits again: kept, as meant
+        assert [e.replace for e in result.output.edits] == [slop["replace"]]
+        assert len(retries) == 1 and check.rechecked
+        assert "new problems" in retries[0]
+        assert "gpt tells added: " in retries[0] and "'a testament to'" in retries[0]
+
+    @pytest.mark.anyio
+    async def test_edits_that_add_nothing_flagged_go_through(self):
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            edit = {"find": "He didn't stand.", "replace": "He stayed sitting.", "reason": "R."}
+            return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"edits": [edit]})])
+
+        check = DeslopCheck(PLAIN, ("claude", "claude"))
+        result = await deslop_editor_agent.run("Edit it.", model=FunctionModel(respond), deps=check)
+        assert len(result.output.edits) == 1 and not check.rechecked

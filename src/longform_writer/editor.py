@@ -1,17 +1,25 @@
 """The chapter editor: an agent that returns targeted find/replace edits, applied by us."""
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 
+from longform_writer.deslop import model_family, regressions, report
 from longform_writer.domain import StepEdit
 from longform_writer.lore import terms_in
 from longform_writer.prompts import glossary_block
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Coroutine, Iterable, Sequence
+    from typing import Any
 
+    from pydantic_ai.agent import AgentRunResult
+    from pydantic_ai.models import Model
+    from pydantic_ai.settings import ModelSettings
+
+    from longform_writer.deslop import Family
     from longform_writer.domain import EditorSettings, GlossaryTerm, StepRecord
 
 
@@ -42,6 +50,79 @@ def _check_edits(ctx: RunContext[str], reply: EditorReply) -> EditorReply:
             retry_message(f"edit {i + 1} {problem}" for i, problem in problems.items())
         )
     return reply
+
+
+@dataclass
+class DeslopCheck:
+    """
+    The deslop editor's deps: the chapter, and whose tells to look for in its edits.
+
+    `rechecked` is set once its edits' regressions have been sent back, so they're sent once.
+    """
+
+    chapter: str
+    families: tuple[Family | None, ...]
+    rechecked: bool = False
+
+
+# the deslop style's editor: the same edits, whose regressions are sent back once
+deslop_editor_agent = Agent(
+    output_type=EditorReply, deps_type=DeslopCheck, name="longform-editor-deslop", retries=3
+)
+
+
+@deslop_editor_agent.output_validator
+def _check_deslop_edits(ctx: RunContext[DeslopCheck], reply: EditorReply) -> EditorReply:
+    check = ctx.deps
+    problems = check_edits(check.chapter, reply.edits)
+    if problems:
+        raise ModelRetry(
+            retry_message(f"edit {i + 1} {problem}" for i, problem in problems.items())
+        )
+    if not check.rechecked and reply.edits:
+        edited = apply_edits(check.chapter, step_edits(reply))
+        if found := regressions(check.chapter, edited, check.families):
+            check.rechecked = True
+            raise ModelRetry(regression_message(found))
+    return reply
+
+
+def regression_message(problems: Iterable[str]) -> str:
+    return (
+        "The scanner, run again on the chapter with your edits applied, finds these new "
+        "problems (sentences quoted as the scanner normalises them):\n"
+        + "\n".join(f"- {p}" for p in problems)
+        + "\n\nRevise the edits that caused them, then send the full list of edits again. If "
+        "a flagged change is right for this chapter, keep it: send it again unchanged."
+    )
+
+
+def run_editor(
+    editor: EditorSettings,
+    message: str,
+    chapter: str,
+    *,
+    writer_model: str,
+    model: Model,
+    model_settings: ModelSettings,
+) -> Coroutine[Any, Any, AgentRunResult[EditorReply]]:
+    """The editor's run on `chapter`, as its style has it (`writer_model` wrote the chapter)."""
+    if editor.style == "deslop":
+        families = (model_family(writer_model), model_family(editor.model_id))
+        return deslop_editor_agent.run(
+            message,
+            model=model,
+            deps=DeslopCheck(chapter, families),
+            instructions=editor.instructions,
+            model_settings=model_settings,
+        )
+    return editor_agent.run(
+        message,
+        model=model,
+        deps=chapter,
+        instructions=editor.instructions,
+        model_settings=model_settings,
+    )
 
 
 def retry_message(problems: Iterable[str]) -> str:
@@ -99,6 +180,7 @@ def editor_message(
     redo: str | None = None,
     note: str | None = None,
     glossary: Sequence[GlossaryTerm] = (),
+    writer_model: str = "",
 ) -> str:
     """
     The editor's user turn: the context steps' outputs, recent chapters, then the chapter.
@@ -106,7 +188,8 @@ def editor_message(
     Planning comes first, so consecutive chapters' messages share a cacheable prefix. The
     entries of a setting's `glossary` for the terms the chapter uses come just before it.
     `redo` (a `redo_request`) asks for some of its edits again, and for no others. `note` is
-    the author's, on what to look for.
+    the author's, on what to look for. A deslop editor gets the scanner's report on the
+    chapter after it (but for a redo), with the tells of `writer_model`'s family.
     """
     parts = [
         f"## {r.step.label}\n\n{r.output}"
@@ -126,12 +209,18 @@ def editor_message(
     if used := terms_in(chapter, glossary):
         parts.append(glossary_block(used))
     parts.append(f"# {record.step.label}: edit this chapter\n\n{chapter}")
+    if editor.style == "deslop" and redo is None:
+        scan = report(chapter, model_family(writer_model))
+        parts.append(f"# {SCAN_HEADING}\n\n```text\n{scan}\n```")
     if note:
         parts.append(f"# {NOTE_HEADING}\n\n{note.strip()}")
     if redo is not None:
         parts.append(f"# Edits to redo\n\n{redo}\n\n{REDO_ONLY}")
     return "\n\n".join(parts)
 
+
+# heads deslop's scan of the chapter (keep prompts/editor_deslop.md's mention of it in sync)
+SCAN_HEADING = "The scanner's report"
 
 # heads the author's note on an editor pass (keep prompts/editor.md's mention of it in sync)
 NOTE_HEADING = "The author's note"

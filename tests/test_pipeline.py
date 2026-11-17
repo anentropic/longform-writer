@@ -31,6 +31,7 @@ from longform_writer.domain import (
     StepVersion,
     version_lineage,
 )
+from longform_writer.editor import SCAN_HEADING
 from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
     FEEDBACK_ACK,
@@ -820,6 +821,27 @@ class TestEditor:
         repo.set_step_settings(run_id, [], editors={4: replace(editor, model_id="own/ed")})
         await generate_run(run_id, repo, llm)
         assert [model for model, _ in llm.editor_calls] == ["ed/model", "own/ed", "ed/model"]
+
+    async def test_a_deslop_editor_gets_the_scan_of_each_chapter(
+        self, repo: Repository, editor_workspace: Workspace
+    ):
+        llm = FakeLLM(edits=shout)
+        run_id = create_run(
+            repo, editor_workspace, editor=make_editor(editor_workspace, style="deslop")
+        )
+        await generate_run(run_id, repo, llm)
+        assert [model for model, _ in llm.editor_calls] == ["ed/model"] * 3
+        _, messages = llm.editor_calls[1]
+        first = messages[0]
+        assert isinstance(first, ModelRequest)
+        assert first.instructions == "De-slop this Noir chapter."
+        assert (
+            "# Chapter 2: edit this chapter\n\n[run/model] Write chapter 2.\n\n"
+            + (f"# {SCAN_HEADING}\n\n```text\n")
+            in user_prompts(messages)[-1]
+        )
+        steps = repo.get_steps(run_id)
+        assert steps[2].output == "[run/model] Write CHAPTER 1."
 
     async def test_a_chapters_own_editor_doesnt_edit_a_story_without_one(
         self, repo: Repository, editor_workspace: Workspace

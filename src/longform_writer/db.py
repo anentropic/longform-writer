@@ -44,12 +44,12 @@ if TYPE_CHECKING:
     from collections.abc import Generator, Mapping, Sequence
     from pathlib import Path
 
-    from longform_writer.config import ReasoningEffort
+    from longform_writer.config import EditorStyle, ReasoningEffort
     from longform_writer.telemetry import RequestTelemetry
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 27
+SCHEMA_VERSION = 28
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     temperature REAL,
     min_p REAL,
     redo_of INTEGER,
+    editor_style TEXT,
     PRIMARY KEY (run_id, round)
 );
 CREATE TABLE IF NOT EXISTS revision_edits (
@@ -549,6 +550,8 @@ _MIGRATIONS = {
                 AND s.kind = 'chapter'
         ) WHERE conversation = 'story'""",
     ],
+    # an editor pass's style (NULL: each chapter's editor's own)
+    28: ["ALTER TABLE revision_rounds ADD COLUMN editor_style TEXT"],
 }
 
 _RUN_SELECT = """
@@ -1291,6 +1294,7 @@ class Repository:
         temperature: float | None = None,
         min_p: float | None = None,
         redo_of: int | None = None,
+        editor_style: EditorStyle | None = None,
     ) -> int:
         """
         Open a `working` revision round; returns its number.
@@ -1298,6 +1302,7 @@ class Repository:
         `targets`: the steps it may edit, by index (None: every chapter). `reasoning`,
         `max_tokens`, `temperature`, `min_p`: the round's own (None: the default; a max_tokens
         of 0: no limit). `redo_of`: the round whose edits sent back it asks for again.
+        `editor_style`: an editor pass's (None: each chapter's editor's own).
         """
         now = _ts(_now())
         with self._connect() as conn:
@@ -1308,8 +1313,8 @@ class Repository:
             conn.execute(
                 """INSERT INTO revision_rounds (run_id, round, kind, model_id, request, status,
                     created_at, reopened_from, targets, reasoning, max_tokens, temperature, min_p,
-                    redo_of)
-                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    redo_of, editor_style)
+                VALUES (?, ?, ?, ?, ?, 'working', ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     run_id,
                     number,
@@ -1324,6 +1329,7 @@ class Repository:
                     temperature,
                     min_p,
                     redo_of,
+                    editor_style,
                 ),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1954,6 +1960,7 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         temperature=row["temperature"],
         min_p=row["min_p"],
         redo_of=row["redo_of"],
+        editor_style=cast("EditorStyle | None", row["editor_style"]),
     )
 
 
@@ -1967,6 +1974,7 @@ def _editor_from_json(value: str | None) -> EditorSettings | None:
         context_steps=data["context_steps"],
         recent_chapters=data["recent_chapters"],
         settings=StepSettings(**data["settings"]),
+        style=data.get("style", "standard"),  # editors from before styles: the standard one
     )
 
 

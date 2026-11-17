@@ -11,7 +11,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
 from longform_writer.domain import RevisionEdit, StepEdit
-from longform_writer.editor import REDO_ONLY
+from longform_writer.editor import REDO_ONLY, SCAN_HEADING
 from longform_writer.export import story_title
 from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
@@ -502,6 +502,30 @@ class TestEditorPass:
         assert [(s["max_tokens"], s["openrouter_reasoning"]) for s in settings] == [
             (5000, {"effort": "low"})
         ] * 3  # each chapter
+
+    async def test_a_deslop_pass_on_a_story_with_the_standard_editor(
+        self, repo: Repository, workspace: Workspace
+    ):
+        run_id = await finished(repo, workspace)
+        number = repo.start_round(run_id, "editor", "ed/model", editor_style="deslop")
+        assert repo.get_rounds(run_id)[0].editor_style == "deslop"
+        llm = FakeLLM(edits=shout)
+        await editor_pass(repo, workspace, run_id, number, llm)
+
+        for _model_id, messages in llm.editor_calls:  # each chapter's
+            first = messages[0]
+            assert isinstance(first, ModelRequest)
+            assert first.instructions == "De-slop this Noir chapter."
+            assert f"# {SCAN_HEADING}\n\n```text\n" in user_prompts(messages)[-1]
+        # sent back, or offered again, it's asked of the same style
+        apply_decisions(repo, run_id, number, {1}, {3: "Again."})
+        again = start_redo(repo, run_id, number)
+        reopened = reopen_round(repo, run_id, number)
+        assert [r.editor_style for r in repo.get_rounds(run_id)[1:]] == ["deslop", "deslop"]
+        assert again is not None and reopened is not None
+        # the story's own editor is left as it was
+        run = repo.get_run(run_id)
+        assert run is not None and run.editor is None
 
     async def test_proposes_per_chapter_and_changes_nothing_until_applied(
         self, repo: Repository, workspace: Workspace

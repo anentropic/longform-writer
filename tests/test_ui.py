@@ -24,6 +24,7 @@ from longform_writer.publish import Published, PublishError
 from longform_writer.reader import page_html
 from longform_writer.ui import (
     ALL_AHEAD,
+    DEFAULT_CHOICE,
     EDITOR,
     NO_SETTING,
     REGENERATE,
@@ -283,7 +284,7 @@ def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
             handler(app, "start_run")(
                 "run/model", "run/model", None, None, "", "A prompt.", 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False,
-                NO_SETTING, *["(default)"] * 3, None, *["(default)"] * 3, *NO_GUIDANCE,
+                NO_SETTING, *["(default)"] * 3, None, "standard", *["(default)"] * 3, *NO_GUIDANCE,
             )  # fmt: skip
     finally:
         jobs.shutdown()
@@ -536,7 +537,7 @@ def test_the_model_gets_the_genres_context_name(
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", thriller.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, 0, "one-shot", False, "(default)", None, False, NO_SETTING,
-        *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+        *["(default)"] * 3, None, "standard", *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -566,7 +567,7 @@ def test_empty_or_zero_sampling_boxes_leave_it_to_each_model(
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         0, None, 0, "one-shot", False, "(default)", None, False, NO_SETTING,
-        *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+        *["(default)"] * 3, None, "standard", *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
     run = repo.get_run(run_id)
@@ -599,6 +600,7 @@ def test_generate_uses_edited_guidance_and_background(
         "",  # no lore
         *["(default)"] * 3,  # reasoning: planner, writer, editor
         0,  # editor max tokens: an empty box
+        "standard",  # editor style
         *["(default)"] * 3,  # per-step models: brainstorm, plan, chapters
         "Fog, not rain.",  # edited brainstorm guidance
         "  ",  # blank: no plan guidance
@@ -674,7 +676,7 @@ def test_separate_planner_and_writer_models(
     _tabs, run_id, _ = handler(app, "start_run")(
         "planner/model", "writer/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, "", *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "", *["(default)"] * 3, None, "standard", *["(default)"] * 3, *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -713,7 +715,7 @@ def start_with_lore(app: gr.Blocks, workspace: Workspace, setting_id: str) -> st
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-        None, False, setting_id, *["(default)"] * 3, None,
+        None, False, setting_id, *["(default)"] * 3, None, "standard",
         *["(default)"] * len(workspace.config.steps),  # each step's model
         *NOIR_GUIDANCE,
     )  # fmt: skip
@@ -883,11 +885,13 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
     selected, tabs, planner, writer, genre, story_genre, background, prompt, *rest = values
     n_chapters, _words, temp, *rest = rest
     _min_p, _max_tokens, mode, use_editor, editor_model, previous, sees_all, lore, *rest = rest
-    planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *per_step = rest
+    planner_reasoning, writer_reasoning, editor_reasoning, editor_max_tokens, *rest = rest
+    editor_style, *per_step = rest
     *per_step, stories, _listed, stories_for = per_step
     return {
         "reasoning": (planner_reasoning, writer_reasoning, editor_reasoning),
         "editor_max_tokens": editor_max_tokens,
+        "editor_style": editor_style,
         "mode": mode,
         "use_editor": use_editor,
         "editor_model": editor_model,
@@ -1280,7 +1284,7 @@ def test_generate_with_interactive_mode_and_editor(
             "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, editor_choice,
             None, False, "",
-            *["(default)"] * 3, None, *["(default)"] * 3, *NOIR_GUIDANCE,
+            *["(default)"] * 3, None, "standard", *["(default)"] * 3, *NOIR_GUIDANCE,
         )  # fmt: skip
         jobs.wait(run_id, timeout=10)
         ids.append(run_id)
@@ -1311,7 +1315,8 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     _tabs, run_id, _ = handler(app, "start_run")(
         "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
         gen.temperature, gen.min_p, gen.max_tokens, "interactive", True, "ed/model",
-        None, False, "", "high", "(default)", "none", 3000, *["(default)"] * 3, *NOIR_GUIDANCE,
+        None, False, "", "high", "(default)", "none", 3000, "deslop", *["(default)"] * 3,
+        *NOIR_GUIDANCE,
     )  # fmt: skip
     jobs.wait(run_id, timeout=10)
 
@@ -1320,6 +1325,8 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     assert (run.settings.planner_reasoning, run.settings.writer_reasoning) == ("high", None)
     assert run.editor.settings.reasoning == "none"
     assert run.editor.settings.max_tokens == 3000  # its own, not the story's
+    assert run.editor.style == "deslop"
+    assert run.editor.instructions == "De-slop this Noir chapter."
     assert {(r.step.kind, r.step.settings.reasoning) for r in repo.get_steps(run_id)} == {
         ("prompt", "high"),
         ("chapter", None),
@@ -1330,12 +1337,14 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
     form = unpack_form(handler(app, "select_in_table")([run_id], select(0, 0)))
     assert form["reasoning"] == ("high", "(default)", "none")
     assert form["editor_max_tokens"] == 3000
+    assert form["editor_style"] == "deslop"
 
     with pytest.raises(gr.Error, match="Unknown reasoning effort"):
         handler(app, "start_run")(
             "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
             gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-            None, False, "", "extreme", "(default)", "(default)", None, *["(default)"] * 3,
+            None, False, "", "extreme", "(default)", "(default)", None, "standard",
+            *["(default)"] * 3,
             *NOIR_GUIDANCE,
         )  # fmt: skip
 
@@ -1352,7 +1361,8 @@ def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Pa
             handler(app, "start_run")(
                 "run/model", "run/model", NOIR.id, None, "", NOIR_PROMPT, 3, gen.words_per_chapter,
                 gen.temperature, gen.min_p, gen.max_tokens, "one-shot", False, "(default)",
-                None, False, "", "high", "(default)", "(default)", None, *["(default)"] * 3,
+                None, False, "", "high", "(default)", "(default)", None, "standard",
+            *["(default)"] * 3,
                 *NOIR_GUIDANCE,
             )  # fmt: skip
         assert repo.list_runs() == []
@@ -1477,10 +1487,20 @@ def send(
     temperature: float | None = None,
     min_p: float | None = None,
     run_id: str = "run1",
+    editor_style: str = DEFAULT_CHOICE,
 ) -> str:
     """Send a request from the Write tab: its boxes empty (each the default) unless given."""
     return handler(app, "send_work")(
-        run_id, action, steps, message, model_id, reasoning, max_tokens, temperature, min_p
+        run_id,
+        action,
+        steps,
+        message,
+        model_id,
+        reasoning,
+        max_tokens,
+        temperature,
+        min_p,
+        editor_style,
     )
 
 
@@ -2931,7 +2951,12 @@ class TestRevise:
             handler(app, "reject_all")("run1", "run1:1")
             (current,) = repo.get_rounds("run1")
             assert [e.status for e in current.edits] == ["rejected"] * 2
+            assert current.editor_style is None  # each chapter's editor's own
             assert "CHAPTER" not in rendered(app)["story"]
+
+            send(app, EDITOR, [3], "", "ed/model", editor_style="deslop")
+            jobs.wait("run1", timeout=10)
+            assert repo.get_rounds("run1")[-1].editor_style == "deslop"
         finally:
             jobs.shutdown()
 

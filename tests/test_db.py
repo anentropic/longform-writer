@@ -22,7 +22,7 @@ from longform_writer.domain import (
 )
 from longform_writer.telemetry import RequestTag, RequestTelemetry
 
-from .conftest import NOIR, create_run, finish_run, make_steps
+from .conftest import NOIR, create_run, finish_run, make_editor, make_steps
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -189,8 +189,16 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_28(conn: sqlite3.Connection) -> None:
+    """Store rounds as a version 27 database did: without an editor pass's style."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(revision_rounds)")}
+    if "editor_style" in columns:  # else undone already, to an older version
+        conn.execute("ALTER TABLE revision_rounds DROP COLUMN editor_style")
+
+
 def _undo_schema_27(conn: sqlite3.Connection) -> None:
     """Store requests as a version 26 database did: without a chapter's word count."""
+    _undo_schema_28(conn)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(model_requests)")}
     if "words" in columns:  # else undone already, to an older version
         conn.execute("ALTER TABLE model_requests DROP COLUMN words")
@@ -741,6 +749,16 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
     create_run(repo, workspace, "plain")
     plain = repo.get_run("plain")
     assert plain is not None and (plain.mode, plain.editor) == ("one-shot", None)
+
+
+def test_an_editor_from_before_styles_is_the_standard_one(repo: Repository, workspace: Workspace):
+    create_run(repo, workspace, editor=make_editor(workspace, style="deslop"))
+    run = repo.get_run("run1")
+    assert run is not None and run.editor is not None and run.editor.style == "deslop"
+    with sqlite3.connect(repo.path) as conn:
+        conn.execute("UPDATE runs SET editor_json = json_remove(editor_json, '$.style')")
+    run = repo.get_run("run1")
+    assert run is not None and run.editor is not None and run.editor.style == "standard"
 
 
 def test_revision_rounds_round_trip(repo: Repository, workspace: Workspace):

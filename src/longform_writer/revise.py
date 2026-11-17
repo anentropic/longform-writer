@@ -33,8 +33,8 @@ from longform_writer.editor import (
     Edit,
     apply_edits,
     check_edits,
-    editor_agent,
     editor_message,
+    run_editor,
     step_edits,
 )
 from longform_writer.editor import redo_request as editor_redo_request
@@ -46,6 +46,7 @@ from longform_writer.pipeline import (
     call_with_http_retries,
     chapter_editor,
     describe_model_failure,
+    editor_in_style,
     http_refusal_reason,
     is_refusal_error,
     last_native_reason,
@@ -488,7 +489,12 @@ async def editor_pass(
         proposed = 0
 
         async def edit(record: StepRecord, chapter: str) -> None:
-            editor = requested_editor(chapter_editor(workspace, run, record), request, models)
+            editor = editor_in_style(
+                workspace,
+                run,
+                requested_editor(chapter_editor(workspace, run, record), request, models),
+                current.editor_style,
+            )
             again = redo.get(record.step.index) if redo is not None else None
             message = editor_message(
                 steps,
@@ -498,6 +504,7 @@ async def editor_pass(
                 redo=editor_redo_request(again) if again else None,
                 note=None if redo is not None else current.request,
                 glossary=run.lore.glossary if run.lore else (),
+                writer_model=record.step.model_id,
             )
             settings = make_model_settings(
                 editor.settings, session_id=session_id(run_id, "editor", editor.model_id)
@@ -519,11 +526,12 @@ async def editor_pass(
             with capture_run_messages() as messages, tagged(tag):
                 try:
                     result = await call_with_http_retries(
-                        lambda: editor_agent.run(
+                        lambda: run_editor(
+                            editor,
                             message,
+                            chapter,
+                            writer_model=record.step.model_id,
                             model=model_factory(editor.model_id),
-                            deps=chapter,
-                            instructions=editor.instructions,
                             model_settings=settings,
                         ),
                         run.settings,
@@ -754,6 +762,7 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
         temperature=source.temperature,
         min_p=source.min_p,
         redo_of=round_number,
+        editor_style=source.editor_style,
     )
 
 
@@ -854,6 +863,7 @@ def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
         max_tokens=source.max_tokens,
         temperature=source.temperature,
         min_p=source.min_p,
+        editor_style=source.editor_style,
     )
     repo.add_round_edits(run_id, number, [(e.step_index, e.edit) for e in unapplied])
     repo.finish_round(run_id, number, status="ready")
