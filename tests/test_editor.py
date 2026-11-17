@@ -207,3 +207,14 @@ def test_a_chapters_author_is_the_model_that_wrote_its_text(workspace: Workspace
     # Step settings switched the step's model since: the text is still a/writer's
     moved = replace(record, step=replace(record.step, model_id="b/other"), versions=versions)
     assert text_author(moved) == "a/writer"
+
+
+def test_a_cancelled_drafts_model_isnt_the_authors(workspace: Workspace):
+    # Cancel review saves the text from before review again, as a restore with no origin
+    versions = [
+        StepVersion(1, "writer", "a/writer", "Draft.", NOW),
+        StepVersion(2, "feedback", "c/rewriter", "Rewritten.", NOW, feedback="Darker."),
+        StepVersion(3, "restore", "a/writer", "Draft.", NOW),
+    ]
+    record = replace(records(workspace)[2], versions=versions)
+    assert text_author(record) == "a/writer"

@@ -139,13 +139,27 @@ def text_author(record: StepRecord) -> str:
     """
     The model that wrote a chapter's text: its latest writer or feedback version's.
 
-    Not the step's model, which Step settings may have switched since. Else (text from before
-    versions, or only edits and restores) the step's.
+    Not the step's model, which Step settings may have switched since. A restore with no
+    origin in the lineage (Cancel review's, Restore to before a round's) puts back an earlier
+    text, so it's credited to whoever wrote that, not to the drafts it undid. Else (text from
+    before versions, or only edits and restores) the step's.
     """
-    return next(
-        (v.model_id for v in reversed(record.lineage) if v.source in ("writer", "feedback")),
-        record.step.model_id,
-    )
+    lineage = record.lineage
+    i = len(lineage) - 1
+    while i >= 0:
+        version = lineage[i]
+        if version.source in ("writer", "feedback"):
+            return version.model_id
+        if version.source == "restore" and version.output is not None:
+            # the latest earlier version with the text it put back
+            origin = next(
+                (j for j in range(i - 1, -1, -1) if lineage[j].output == version.output), None
+            )
+            if origin is not None:
+                i = origin
+                continue
+        i -= 1
+    return record.step.model_id
 
 
 def retry_message(problems: Iterable[str]) -> str:
