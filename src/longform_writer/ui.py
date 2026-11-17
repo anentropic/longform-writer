@@ -17,7 +17,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
-from longform_writer.config import REASONING_EFFORTS, GenerationSettings
+from longform_writer.config import EDITOR_STYLES, REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import (
     ACTIVE_STATUSES,
     Finalise,
@@ -85,6 +85,7 @@ from longform_writer.pipeline import (
     with_attached_lore,
 )
 from longform_writer.prompts import (
+    EDITOR_DESLOP_PROMPT,
     EDITOR_PROMPT,
     GUIDANCE_SLOT,
     REVISE_STORY_PROMPT,
@@ -117,7 +118,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
     from datetime import datetime
 
-    from longform_writer.config import PipelineStep, ReasoningEffort, Workspace
+    from longform_writer.config import EditorStyle, PipelineStep, ReasoningEffort, Workspace
     from longform_writer.db import Repository
     from longform_writer.domain import (
         EditorSettings,
@@ -155,6 +156,10 @@ REASONING_INFO = (
     f"{DEFAULT_CHOICE} = the model's own (config.yaml). none: off, where the model allows it. "
     "A model takes only the efforts listed for it in config.yaml. Reasoning tokens count "
     "towards max tokens"
+)
+EDITOR_STYLE_INFO = (
+    "standard: prompts/editor.md. deslop: prompts/editor_deslop.md, given a scan of each "
+    "chapter for the fingerprints of model prose (deslop's scanner), its edits scanned again"
 )
 REFRESH_SECONDS = 3
 # when the review chat changes, scroll its latest reply's top into view (not the chat's
@@ -439,6 +444,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             label="Editor max tokens per reply",
                             info="0: no limit but the model's. The editor's own, not the story's",
                         )
+                        editor_style = gr.Radio(
+                            list(EDITOR_STYLES),
+                            value=config.editor.style,
+                            label="Editor style",
+                            info=EDITOR_STYLE_INFO,
+                        )
                     with gr.Accordion("Advanced", open=False):
                         temperature = gr.Number(
                             gen.temperature,
@@ -604,6 +615,15 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         info="prompts/editor.md, on chapters only. Your "
                                         "message becomes an optional note",
                                         scale=2,
+                                    )
+                                    work_editor_style = gr.Dropdown(
+                                        [DEFAULT_CHOICE, *EDITOR_STYLES],
+                                        value=DEFAULT_CHOICE,
+                                        label="Editor style",
+                                        info=f"With the editor's instructions. {DEFAULT_CHOICE}: "
+                                        "each chapter's editor's own; deslop: "
+                                        "prompts/editor_deslop.md, with a scan of each chapter",
+                                        scale=1,
                                     )
                                     work_from_text = gr.Checkbox(
                                         value=True,
@@ -1081,6 +1101,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             writer_effort: str | None,
             editor_effort: str | None,
             editor_tokens: float | None,
+            editor_style_value: str | None,
             *per_step: Any,
         ) -> tuple[Any, str | None, str]:
             # each step's model, the guidance, then the setting's stories read (if sent)
@@ -1179,6 +1200,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     background=context or "",
                     reasoning=_effort(editor_effort),
                     max_tokens=int(editor_tokens) if editor_tokens else None,
+                    style=_editor_style(editor_style_value) or config.editor.style,
                 )
             check_efforts(
                 [
@@ -1460,6 +1482,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             writer_reasoning,
             editor_reasoning,
             editor_max_tokens,
+            editor_style,
             *step_models,
             *guidance_boxes,
             # last, so `start_run` can do without it
@@ -1538,6 +1561,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 s.writer_reasoning or DEFAULT_CHOICE,
                 (run.editor.settings.reasoning if run.editor else None) or DEFAULT_CHOICE,
                 run.editor.settings.max_tokens if run.editor else config.editor.max_tokens,
+                run.editor.style if run.editor else config.editor.style,
                 *_step_model_overrides(pipeline, run, steps),
                 # the guidance the run actually used, which may have been edited
                 *[run.genre_guidance.get(prompt_name, "") for prompt_name, _ in guidance_slots],
@@ -1814,6 +1838,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             max_tokens: float | None = None,
             temperature: float | None = None,
             min_p: float | None = None,
+            editor_style: str | None = None,
         ) -> str:
             """
             Send a request on the steps chosen, with its model and settings.
@@ -1821,6 +1846,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             Suggest edits and Editor propose edits (a round), to decide on; Rewrite and
             Regenerate write one step again, putting it back in review if it's done. Returns
             the Message: cleared, but for Regenerate, which doesn't use it, kept as it was.
+            `editor_style` is an Editor pass's (DEFAULT_CHOICE: each chapter's editor's own).
             """
             # Regenerate's Message is greyed out: what's in it is kept for later, not used
             text = "" if action == REGENERATE else (message or "").strip()
@@ -1838,7 +1864,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if action == SUGGEST_EDITS:
                     suggest_edits(run, steps, records, text, request)
                 elif action == EDITOR:
-                    editor_round(run, records, text, request)
+                    editor_round(run, records, text, request, _editor_style(editor_style))
                 elif action in (REWRITE, REGENERATE):
                     write_again(run, records, text, request, rewrite=action == REWRITE)
                 else:
@@ -1875,9 +1901,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             submit_round(run.id, number, lambda f: revise_story(repo, workspace, run.id, number, f))
 
         def editor_round(
-            run: RunRecord, records: Sequence[StepRecord], text: str, request: RequestSettings
+            run: RunRecord,
+            records: Sequence[StepRecord],
+            text: str,
+            request: RequestSettings,
+            style: EditorStyle | None = None,
         ) -> None:
-            """Start an editor pass over the chapters chosen; the message is a note for it."""
+            """
+            Start an editor pass over the chapters chosen; the message is a note for it.
+
+            `style`: the editors' (None: each chapter's editor's own).
+            """
             if any(r.step.kind != "chapter" for r in records):
                 raise gr.Error("The editor edits chapters: choose only chapters")
             number = repo.start_round(
@@ -1890,6 +1924,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 max_tokens=request.max_tokens,
                 temperature=request.temperature,
                 min_p=request.min_p,
+                editor_style=style,
             )
             submit_round(run.id, number, lambda f: editor_pass(repo, workspace, run.id, number, f))
 
@@ -3025,7 +3060,14 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         ]
         send_btn.click(
             send_work,
-            inputs=[selected_run, work_action, work_steps, work_box, *work_boxes],
+            inputs=[
+                selected_run,
+                work_action,
+                work_steps,
+                work_box,
+                *work_boxes,
+                work_editor_style,
+            ],
             outputs=work_box,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
         for button, review_fn in (
@@ -3337,7 +3379,11 @@ def _guidance_slots(workspace: Workspace) -> list[tuple[str, str]]:
         for name, label in labelled:
             if has_guidance_slot(workspace.prompts.get(name, "")):
                 slots.setdefault(name, label)
-    if has_guidance_slot(workspace.prompts.get(EDITOR_PROMPT, "")):
+    # both editor styles take the editor's guidance
+    if any(
+        has_guidance_slot(workspace.prompts.get(name, ""))
+        for name in (EDITOR_PROMPT, EDITOR_DESLOP_PROMPT)
+    ):
         slots.setdefault(EDITOR_PROMPT, "Editor (if on)")
     if has_guidance_slot(workspace.prompts.get(REVISE_STORY_PROMPT, "")):
         slots.setdefault(REVISE_STORY_PROMPT, "Suggest edits chat")
@@ -3519,6 +3565,11 @@ def _next_after(steps: Sequence[StepRecord], review: StepRecord | None) -> str:
     return f"Next: *{after.step.label}*" if after else "Next: the story's finished"
 
 
+def _editor_style(choice: str | None) -> EditorStyle | None:
+    """An Editor style dropdown's choice (DEFAULT_CHOICE, or none: None)."""
+    return next((style for style in EDITOR_STYLES if style == choice), None)
+
+
 def _work_action(kind: str | None, *, with_editor: bool, from_text: bool) -> str:
     """The request (one of WORK_ACTIONS) a kind (WORK_KINDS) and its switch choose."""
     if kind == REWRITE:
@@ -3644,7 +3695,10 @@ _EDIT_STATUS_LABELS = {
 def _round_title(r: RevisionRound) -> str:
     if r.reopened_from is not None:
         return f"Reopened round #{r.reopened_from}"
-    return "Chat" if r.kind == "chat" else "Editor pass"
+    if r.kind == "chat":
+        return "Chat"
+    # a pass in a chosen style says which, to tell two passes on the same model apart
+    return f"Editor pass ({r.editor_style})" if r.editor_style else "Editor pass"
 
 
 def _round_choices(rounds: Sequence[RevisionRound]) -> list[tuple[str, int]]:

@@ -42,12 +42,15 @@ dev = [
 pythonVersion = "3.14"
 typeCheckingMode = "strict"
 include = ["src", "tests"]
+# deslop's scanner, vendored as upstream has it (see its README.md)
+ignore = ["src/longform_writer/deslop_vendor"]
 reportPrivateUsage = false
 
 [tool.ruff]
 target-version = "py314"
 line-length = 100
 src = ["src"]
+extend-exclude = ["src/longform_writer/deslop_vendor"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH", "D"]

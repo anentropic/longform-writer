@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from longform_writer.prompts import (
     CHAPTER_PLACEHOLDERS,
     COMMON_PLACEHOLDERS,
+    EDITOR_DESLOP_PROMPT,
     EDITOR_PROMPT,
     REVISE_PLACEHOLDERS,
     REVISE_PROMPT,
@@ -56,6 +57,11 @@ REASONING_EFFORTS: tuple[ReasoningEffort, ...] = (
     "xhigh",
     "max",
 )
+
+# the chapter editor's instructions: prompts/editor.md, or prompts/editor_deslop.md with
+# deslop's scanner (`longform_writer.deslop`) reporting on each chapter
+type EditorStyle = Literal["standard", "deslop"]
+EDITOR_STYLES: tuple[EditorStyle, ...] = ("standard", "deslop")
 
 
 class GenerationSettings(_Strict):
@@ -162,6 +168,8 @@ class EditorConfig(_Strict):
 
     model: str | None = None
     """Default editor model for new runs; unset means the run's writer model."""
+    style: EditorStyle = "standard"
+    """Default editor style for new runs: `standard` (editor.md) or `deslop` (editor_deslop.md)."""
     reasoning: ReasoningEffort | None = None
     """Default editor reasoning for new runs; None: the model's own (`models`)."""
     max_tokens: int | None = Field(default=None, gt=0)
@@ -499,6 +507,7 @@ def validate_workspace(config: AppConfig, prompts: dict[str, str]) -> None:
             )
     for prompt_name, allowed, purpose in (
         (EDITOR_PROMPT, COMMON_PLACEHOLDERS, "the chapter editor's instructions"),
+        (EDITOR_DESLOP_PROMPT, COMMON_PLACEHOLDERS, "the deslop editor's instructions"),
         (REVISE_STORY_PROMPT, COMMON_PLACEHOLDERS, "the Revise chat's instructions"),
         (REVISE_PROMPT, REVISE_PLACEHOLDERS, "sent with feedback in interactive runs"),
     ):

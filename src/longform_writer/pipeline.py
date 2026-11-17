@@ -32,9 +32,16 @@ from longform_writer.domain import (
     StepSettings,
     Usage,
 )
-from longform_writer.editor import apply_edits, editor_agent, editor_message, step_edits
+from longform_writer.editor import (
+    apply_edits,
+    editor_message,
+    run_editor,
+    step_edits,
+    text_author,
+)
 from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
+    EDITOR_DESLOP_PROMPT,
     EDITOR_PROMPT,
     REVISE_PROMPT,
     background_block,
@@ -51,6 +58,7 @@ if TYPE_CHECKING:
     from pydantic_ai import AgentRunResult
 
     from longform_writer.config import (
+        EditorStyle,
         GenerationSettings,
         PipelineStep,
         ReasoningEffort,
@@ -420,12 +428,14 @@ def plan_editor(
     background: str = "",
     reasoning: ReasoningEffort | None = None,
     max_tokens: int | None = None,
+    style: EditorStyle = "standard",
 ) -> EditorSettings:
     """
     The chapter editor's settings for a new run, with its instructions rendered.
 
     `reasoning` replaces the model's own reasoning effort (from config.yaml); `max_tokens`
-    (None: no limit but the model's) is the editor's own, not the story's.
+    (None: no limit but the model's) is the editor's own, not the story's. `style` chooses
+    its instructions (`editor_prompt`).
     """
     config = workspace.config
     model_id = model_id.strip()
@@ -433,12 +443,13 @@ def plan_editor(
         model_id=model_id,
         instructions=render_run_prompt(
             workspace,
-            EDITOR_PROMPT,
+            editor_prompt(style),
             genre_name=genre_name,
             story_prompt=story_prompt,
             settings=settings,
             genre_guidance=genre_guidance,
             background=background,
+            guidance_name=EDITOR_PROMPT,
         ),
         context_steps=list(config.editor.context_steps),
         recent_chapters=config.editor.recent_chapters,
@@ -450,7 +461,36 @@ def plan_editor(
             extras=dict(config.models.get(model_id, {})),
             reasoning=reasoning,
         ),
+        style=style,
     )
+
+
+def editor_prompt(style: EditorStyle) -> str:
+    """The prompt with an editor style's instructions (both styles take `editor` guidance)."""
+    return EDITOR_DESLOP_PROMPT if style == "deslop" else EDITOR_PROMPT
+
+
+def editor_in_style(
+    workspace: Workspace, run: RunRecord, editor: EditorSettings, style: EditorStyle | None
+) -> EditorSettings:
+    """
+    `editor` in another style (None: its own): its instructions rendered for the run afresh.
+
+    Its model, settings and context are kept.
+    """
+    if style is None or style == editor.style:
+        return editor
+    instructions = render_run_prompt(
+        workspace,
+        editor_prompt(style),
+        genre_name=run.genre_context_name,
+        story_prompt=run.story_prompt,
+        settings=run.settings,
+        genre_guidance=run.genre_guidance,
+        background=run.background,
+        guidance_name=EDITOR_PROMPT,
+    )
+    return replace(editor, instructions=instructions, style=style)
 
 
 def chapter_editor(
@@ -475,6 +515,7 @@ def chapter_editor(
             background=run.background,
             reasoning=config.reasoning,
             max_tokens=config.max_tokens,
+            style=config.style,
         )
     )
 
@@ -519,13 +560,18 @@ def render_run_prompt(
     settings: GenerationSettings,
     genre_guidance: Mapping[str, str] | None = None,
     background: str = "",
+    guidance_name: str | None = None,
 ) -> str:
-    """Render a prompt that isn't a pipeline step (e.g. instructions) with a run's values."""
+    """
+    Render a prompt that isn't a pipeline step (e.g. instructions) with a run's values.
+
+    Its genre guidance is the prompt's, or `guidance_name`'s.
+    """
     guidance = genre_guidance or {}
     return render_prompt(
         workspace.prompts[prompt_name],
         **_common_values(genre_name, story_prompt, settings, background),
-        genre_guidance=guidance_block(genre_name, guidance.get(prompt_name)),
+        genre_guidance=guidance_block(genre_name, guidance.get(guidance_name or prompt_name)),
     )
 
 
@@ -982,8 +1028,14 @@ async def _run_editor(
     sleep: Sleep,
 ) -> tuple[list[StepEdit], Usage, str | None]:
     """The editor's edits to `chapter` (validated against it), its usage and provider."""
-    message = editor_message(
-        steps, record, chapter, editor, glossary=run.lore.glossary if run.lore else ()
+    message = await asyncio.to_thread(
+        editor_message,
+        steps,
+        record,
+        chapter,
+        editor,
+        glossary=run.lore.glossary if run.lore else (),
+        writer_model=text_author(record),
     )
     model = model_factory(editor.model_id)
     model_settings = make_model_settings(
@@ -998,11 +1050,12 @@ async def _run_editor(
         conversation="editor",
         model_id=editor.model_id,
         max_tokens=editor.settings.max_tokens,
-        call=lambda: editor_agent.run(
+        call=lambda: run_editor(
+            editor,
             message,
+            chapter,
+            writer_model=text_author(record),
             model=model,
-            deps=chapter,
-            instructions=editor.instructions,
             model_settings=model_settings,
         ),
         check=lambda result: (

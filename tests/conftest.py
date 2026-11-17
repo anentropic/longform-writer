@@ -25,7 +25,7 @@ from longform_writer.pipeline import plan_editor, plan_steps
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from longform_writer.config import Workspace
+    from longform_writer.config import EditorStyle, Workspace
     from longform_writer.domain import EditorSettings, PlannedStep, RunMode
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
@@ -68,6 +68,7 @@ MINIMAL_PROMPTS = {
     "chapter": "Write chapter {chapter_number}.\n\n{genre_guidance}",
     "chapter_last": "Finish with chapter {chapter_number}.\n\n{genre_guidance}",
     "editor": "Edit this {genre_name} chapter.",
+    "editor_deslop": "De-slop this {genre_name} chapter.",
     "revise": "Revise it: {feedback}",
     "revise_story": "Revise this {genre_name} story.",
 }
@@ -150,13 +151,16 @@ def create_run(
     return run_id
 
 
-def make_editor(workspace: Workspace, model_id: str = "ed/model") -> EditorSettings:
+def make_editor(
+    workspace: Workspace, model_id: str = "ed/model", style: EditorStyle = "standard"
+) -> EditorSettings:
     return plan_editor(
         workspace,
         model_id=model_id,
         genre_name="Noir",
         story_prompt="A detective who is also the victim.",
         settings=workspace.config.run_defaults,
+        style=style,
     )
 
 
