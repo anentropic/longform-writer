@@ -201,8 +201,12 @@ STEP_HEADERS = [
 ]
 MODE_CHOICES: list[tuple[str, RunMode]] = [("One-shot", "one-shot"), ("Interactive", "interactive")]
 
-# Gradio 6 takes custom CSS at launch(); see cli.main. Edit style.css to restyle
-CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
+# Gradio 6 takes custom CSS at launch(); see cli.main. Edit style.css to restyle, or
+# shared.css for what the published Library shares with the app (publish.site_css)
+CSS = "\n".join(
+    (Path(__file__).parent / name).read_text(encoding="utf-8")
+    for name in ("shared.css", "style.css")
+)
 # and scripts in the page head: the Story tab's chapter links
 _NAV_JS = (Path(__file__).parent / "chapter_nav.js").read_text(encoding="utf-8")
 HEAD = f"<script>{_NAV_JS}</script>"
@@ -3017,7 +3021,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
 
             def work() -> None:
                 try:
-                    published = publish_library(repo, config.publish, log=lines.put)
+                    published = publish_library(
+                        repo, config.publish, theme=config.ui.theme, log=lines.put
+                    )
                     url = published.url
                     outcome.append(
                         f"Published to [{url}]({url}), behind a password."

@@ -1,0 +1,14 @@
+/* shared by the app (ui.CSS, before style.css) and the published Library (publish.site_css,
+   after the theme's own variables and before site.css): the type scale and the serif for a
+   story's own words. The theme sets the sizes again for dark mode, on `:root.dark, :root .dark`:
+   override both */
+:root, :root.dark, :root .dark {
+  --text-xxs: 11px;
+  --text-xs: 12px;
+  --text-sm: 14px;
+  --text-md: 18px;
+  --text-lg: 22px;
+  --text-xl: 30px;
+  --text-xxl: 36px;
+  --reader-serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+}

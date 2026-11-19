@@ -3519,7 +3519,12 @@ class TestPublished:
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        def fake_publish(_repo: Repository, settings: PublishSettings, *, log: Any) -> Published:
+        themes: list[str | None] = []
+
+        def fake_publish(
+            _repo: Repository, settings: PublishSettings, *, theme: str | None, log: Any
+        ) -> Published:
+            themes.append(theme)
             log("Building the site")
             log("Deploying")
             return Published(f"https://{settings.project}.pages.dev/", confirmed=True)
@@ -3535,6 +3540,7 @@ class TestPublished:
             "Published to [https://longform-library.pages.dev/]"
             "(https://longform-library.pages.dev/), behind a password."
         )
+        assert themes == [workspace.config.ui.theme]  # the site styled as the app
 
     def test_publish_says_when_the_password_isnt_confirmed(
         self,
@@ -3543,8 +3549,10 @@ class TestPublished:
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
     ):
-        def fake_publish(_repo: Repository, settings: PublishSettings, *, log: Any) -> Published:
-            log("Couldn't confirm https://x.pages.dev/ asks for a password: it answered HTTP 403.")
+        def fake_publish(_repo: Repository, settings: PublishSettings, **kw: Any) -> Published:
+            kw["log"](
+                "Couldn't confirm https://x.pages.dev/ asks for a password: it answered HTTP 403."
+            )
             return Published("https://x.pages.dev/", confirmed=False)
 
         monkeypatch.setattr("longform_writer.ui.publish_library", fake_publish)

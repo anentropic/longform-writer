@@ -111,7 +111,7 @@ The Library shows each story as it is now, so edits and revisions show up as soo
 
 #### Publishing the Library
 
-**Publish**, at the top of the Library tab, or `just publish` (`longform-writer --publish`), puts the published stories online as a static site on Cloudflare Pages, behind a password. Each story is written out as markdown in a temporary folder (the genres, a page per genre, and per story a cover page and a page per chapter, with the same details as the Library's), built into a site with MkDocs Material, and deployed with wrangler, replacing what was there. The site is `https://<project>.pages.dev`, where `project` is `publish.project` in `config.yaml` (created on first publish). It shows the stories as they were when published: publish again after changes.
+**Publish**, at the top of the Library tab, or `just publish` (`longform-writer --publish`), puts the published stories online as a static site on Cloudflare Pages, behind a password. Each story is written out as markdown in a temporary folder (the genres, a page per genre, and per story a cover page and a page per chapter, with the same details as the Library's), built into a site with MkDocs Material, and deployed with wrangler, replacing what was there. The site is `https://<project>.pages.dev`, where `project` is `publish.project` in `config.yaml` (created on first publish). It shows the stories as they were when published: publish again after changes. The site is styled as the app is: in its `ui.theme` (its colours and fonts, light and dark), with the app's type sizes and the Library tab's serif for the stories' own words.
 
 It needs [Node.js](https://nodejs.org) (for `npx wrangler`) and, in `.env`:
 
