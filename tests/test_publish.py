@@ -19,6 +19,7 @@ from longform_writer.publish import (
     check_env,
     deploy,
     publish_library,
+    site_css,
     verify_protected,
     write_markdown,
 )
@@ -120,10 +121,10 @@ class TestMarkdown:
         site = build_site(repo, tmp_path, "Library")
 
         genre = (site / "genres" / "noir" / "index.html").read_text()
-        assert "<p>2049. The last city falls.</p>" in genre
-        assert "<p>- and then nothing.</p>" in genre
+        assert '<p class="library-blurb">2049. The last city falls.' in genre
+        assert '<p class="library-blurb">- and then nothing.' in genre
         index = (site / "index.html").read_text()
-        assert "<p>1984. Again</p>" in index
+        assert '<p class="library-blurb">1984. Again' in index
         assert "- Dystopia</a>" in index
 
     def test_a_renamed_genre_goes_by_its_new_name(
@@ -209,6 +210,73 @@ class TestBuild:
         site = build_site(repo, tmp_path, "Library")
 
         assert "No stories are published yet." in (site / "index.html").read_text()
+
+
+class TestStyle:
+    def test_styles_the_site_as_the_app_in_its_theme(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "The Last Witness")
+
+        site = build_site(repo, tmp_path, "Library", theme="glass")
+
+        css = (site / "library.css").read_text()
+        assert "--name: glass" in css
+        # the theme's dark mode, and the app's sizes for it, on Material's dark scheme
+        assert ":root.dark, :root .dark {" not in css
+        assert (
+            '[data-md-color-scheme="slate"] {\n  --body-background-fill: var(--secondary-800);'
+            in css
+        )
+        assert ':root, [data-md-color-scheme="slate"] {\n  --text-xxs: 11px;' in css
+        # the app's type scale (shared.css) after the theme's, then the site's own rules
+        assert css.index("--text-md: 13px") < css.index("--text-md: 18px")
+        assert css.index("--text-md: 18px") < css.index("--md-text-font-family: var(--font)")
+        # the fonts the theme serves itself, beside the css
+        assert (site / "static" / "fonts" / "IBMPlexMono" / "IBMPlexMono-Regular.woff2").is_file()
+        assert "fonts.googleapis.com" not in (site / "index.html").read_text()
+
+    def test_a_chapters_words_are_marked_for_the_reading_style(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ):
+        write_story(repo, workspace, "first", "The Last Witness", teaser="A city of rain.")
+
+        site = build_site(repo, tmp_path, "Library")
+
+        chapter = (site / "the-last-witness-first" / "1" / "index.html").read_text()
+        assert 'class="library-meta library-chapter"' in chapter
+        cover = (site / "the-last-witness-first" / "index.html").read_text()
+        assert '<p class="library-teaser"><em>A city of rain.</em>' in cover
+
+    def test_no_theme_is_gradios_default(self):
+        style = site_css(None)
+
+        assert "--name: default" in style.css
+        assert "static/fonts/SourceSansPro/SourceSansPro-Regular.woff2" in style.fonts
+
+    def test_a_font_outside_gradios_files_is_left_out(self, monkeypatch: pytest.MonkeyPatch):
+        import gradio.themes as gr_themes
+
+        css = "@font-face { src: url('static/fonts/../../../../../../etc/hostname'); }"
+
+        def theme_css(_self: object) -> str:
+            return css
+
+        monkeypatch.setattr(gr_themes.Glass, "_get_theme_css", theme_css)
+
+        assert site_css("glass").fonts == {}
+
+    def test_an_unknown_theme_is_refused(self):
+        with pytest.raises(PublishError, match="Couldn't load the theme 'nope'"):
+            site_css("nope")
+
+    def test_the_app_shares_the_sites_type_scale(self):
+        from longform_writer.ui import CSS
+
+        shared = (Path(publish.__file__).parent / "shared.css").read_text()
+        assert CSS.startswith(shared)
+        dark = shared.replace(":root.dark, :root .dark {", '[data-md-color-scheme="slate"] {')
+        assert dark != shared and dark in site_css("glass").css
 
 
 class TestCheckEnv:

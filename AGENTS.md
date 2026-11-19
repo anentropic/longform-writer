@@ -238,7 +238,11 @@ Private Python application (not a published library). Docs live in README.md onl
   `pages_middleware.js`'s Basic Auth (`LIBRARY_CREDENTIALS`, refused if unset), then checks the
   live site answers 401 (a 2xx fails it; anything else only warns). Raw HTML in a story is shown as text (`no_raw_html`, a Markdown
   extension, as the reader's markdown-it does). Its pages reuse the reader's `story_params`/`chapter_params`, so keep
-  them in step with the Library's
+  them in step with the Library's. The site is styled after the app (`site_css`): its Gradio theme's
+  variables (dark mode's moved onto Material's slate scheme), then `shared.css` (the type scale
+  and serif, which `ui.CSS` puts before `style.css`), then `site.css`, which sets Material's
+  variables and the pages' classes (`library-meta`, `library-chapter`, …) from them, as
+  `style.css`'s `.reader` rules do: keep the two in step
 
 ## Quality Gates (Mandatory)
 

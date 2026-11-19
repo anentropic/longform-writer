@@ -77,7 +77,7 @@ def main(argv: list[str] | None = None) -> None:
         if not path.exists():  # Repository would create it
             raise SystemExit(f"No database at {path}")
         try:
-            published = publish_library(Repository(path), config.publish)
+            published = publish_library(Repository(path), config.publish, theme=config.ui.theme)
         except PublishError as e:
             raise SystemExit(str(e)) from e
         unconfirmed = "" if published.confirmed else " (its password isn't confirmed: see above)"

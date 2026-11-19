@@ -20,7 +20,7 @@ import urllib.error
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
@@ -61,16 +61,14 @@ CREDENTIALS_ENV = "LIBRARY_CREDENTIALS"
 WRANGLER = "wrangler@4"
 _USER_AGENT = "Mozilla/5.0 (compatible; longform-writer publish check)"
 _MIDDLEWARE = Path(__file__).parent / "pages_middleware.js"
-_CSS = """\
-.md-typeset > p, .md-typeset > ul, .md-typeset > ol { font-family: Georgia, "Iowan Old Style",
-  serif; font-size: 1.05rem; line-height: 1.7; }
-.md-typeset dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.2rem 1rem;
-  font-size: 0.75rem; }
-.md-typeset dl dt { font-weight: 600; margin: 0; }
-.md-typeset dl dd { margin: 0; }
-.md-typeset > p.library-meta { color: var(--md-default-fg-color--light); font-family: inherit;
-  font-size: 0.75rem; }
-"""
+# the site's look: the app's theme (`site_css`), then what it shares with the app, then the site's
+_SHARED_CSS = Path(__file__).parent / "shared.css"
+_SITE_CSS = Path(__file__).parent / "site.css"
+# Gradio themes' dark mode selector, and Material's for its dark (slate) scheme
+_GRADIO_DARK = ":root.dark, :root .dark {"
+_MATERIAL_DARK = '[data-md-color-scheme="slate"] {'
+# a font file a Gradio theme's @font-face serves itself, relative to Gradio's frontend
+_LOCAL_URL = re.compile(r"""url\((['"]?)(?![a-z]+:|/)([^'")]+)\1\)""")
 # markdown's own characters, escaped in plain text so it reads as written
 _MARKDOWN_CHARS = re.compile(r"([\\`*_\[\]#|])")
 # what would start a list or quote at the start of a paragraph, e.g. a teaser "2049. The city…"
@@ -89,16 +87,32 @@ class PublishError(RuntimeError):
     """Publishing failed, or can't start: the message says why."""
 
 
+@dataclass(frozen=True)
+class SiteStyle:
+    """The published site's stylesheet, and what it needs beside it."""
+
+    css: str
+    fonts: Mapping[str, Path]
+    """Font files the css loads, by their path relative to it."""
+    stylesheets: Sequence[str]
+    """Other stylesheets to load first (e.g. a theme's Google Fonts), as URLs."""
+
+
 def publish_library(
     repo: Repository,
     settings: PublishSettings,
     env: Mapping[str, str] | None = None,
     *,
+    theme: str | None = None,
     log: Log = print,
     run: Runner = subprocess.run,
     status_of: StatusOf | None = None,
 ) -> Published:
-    """Build the Library's published stories into a site and deploy it."""
+    """
+    Build the Library's published stories into a site and deploy it.
+
+    `theme` is the app's (`config.ui.theme`), which the site is styled after (`site_css`).
+    """
     env = dict(os.environ if env is None else env)
     check_env(env)
     if not _publishing.acquire(blocking=False):
@@ -108,7 +122,7 @@ def publish_library(
             root = Path(tmp)
             count = len(published(repo.list_runs()))
             log(f"Building the site from {count} published {'story' if count == 1 else 'stories'}")
-            build_site(repo, root, settings.site_name, run=run)
+            build_site(repo, root, settings.site_name, theme=theme, run=run)
             return deploy(root, settings.project, env, log=log, run=run, status_of=status_of)
     finally:
         _publishing.release()
@@ -192,23 +206,85 @@ def _genre_folders(found: Sequence[Shelf]) -> dict[str, str]:
     return folders
 
 
+def site_css(theme: str | None) -> SiteStyle:
+    """
+    The published site's stylesheet: MkDocs Material styled as the app is, in `theme`.
+
+    `theme` is `config.ui.theme`, as the app takes it (`ui.resolve_theme`; None is Gradio's
+    default). The theme's own variables come first, with its dark mode's on Material's dark
+    scheme, then `shared.css` (as the app has it, after the theme, its dark mode's the same
+    way), then `site.css`, which
+    sets Material's colours, fonts and sizes from them.
+    """
+    import gradio
+    import gradio.themes as gr_themes
+
+    from longform_writer.ui import resolve_theme
+
+    try:
+        resolved = resolve_theme(theme)
+        found = (
+            gr_themes.Default()
+            if resolved is None
+            else gr_themes.Base.from_hub(resolved)
+            if isinstance(resolved, str)
+            else resolved
+        )
+    except Exception as e:  # an unknown name, or a Hub theme that couldn't be fetched
+        raise PublishError(f"Couldn't load the theme {theme!r} to style the site: {e}") from e
+    # Gradio has no public way to get a theme's css, as it puts it in its own pages
+    css = str(found._get_theme_css())
+    frontend = Path(gradio.__file__).parent / "templates" / "frontend"
+    # only Gradio's own files: a Hub theme's font name could climb out with `..`
+    fonts = {
+        m[2]: source
+        for m in _LOCAL_URL.finditer(css)
+        if (source := (frontend / m[2]).resolve()).is_file()
+        and source.is_relative_to(frontend.resolve())
+    }
+    sheets = cast("list[object]", found._stylesheets)
+    stylesheets = [sheet for sheet in sheets if isinstance(sheet, str)]
+    # dark mode on Material's scheme, in shared.css too: the theme sets its sizes again there
+    app = f"{css}\n{_SHARED_CSS.read_text(encoding='utf-8')}".replace(_GRADIO_DARK, _MATERIAL_DARK)
+    return SiteStyle(
+        css=f"{app}\n{_SITE_CSS.read_text(encoding='utf-8')}",
+        fonts=fonts,
+        stylesheets=stylesheets,
+    )
+
+
 def build_site(
-    repo: Repository, root: Path, site_name: str, *, run: Runner = subprocess.run
+    repo: Repository,
+    root: Path,
+    site_name: str,
+    *,
+    theme: str | None = None,
+    run: Runner = subprocess.run,
 ) -> Path:
     """
     Write the markdown, build it with MkDocs and add the middleware; returns the site folder.
 
     `root` is what wrangler deploys from: the site in `site/`, its middleware in `functions/`.
+    The site is styled as the app is in `theme` (`site_css`).
     """
     docs, site = root / "docs", root / "site"
     nav = write_markdown(repo, docs)
-    (docs / "library.css").write_text(_CSS, encoding="utf-8")
+    style = site_css(theme)
+    (docs / "library.css").write_text(style.css, encoding="utf-8")
+    for path, source in style.fonts.items():
+        target = (docs / path).resolve()
+        if not target.is_relative_to(docs.resolve()):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     config = {
         "site_name": site_name,
         "docs_dir": str(docs),
         "site_dir": str(site),
         "theme": {
             "name": "material",
+            # the theme's fonts, from library.css, not Material's Roboto from Google
+            "font": False,
             "features": [
                 "navigation.indexes",
                 "navigation.footer",
@@ -219,11 +295,15 @@ def build_site(
                 {
                     "media": "(prefers-color-scheme: light)",
                     "scheme": "default",
+                    "primary": "custom",
+                    "accent": "custom",
                     "toggle": {"icon": "material/weather-night", "name": "Switch to dark mode"},
                 },
                 {
                     "media": "(prefers-color-scheme: dark)",
                     "scheme": "slate",
+                    "primary": "custom",
+                    "accent": "custom",
                     "toggle": {"icon": "material/weather-sunny", "name": "Switch to light mode"},
                 },
             ],
@@ -237,7 +317,7 @@ def build_site(
             "longform_writer.no_raw_html",
             "pymdownx.details",
         ],
-        "extra_css": ["library.css"],
+        "extra_css": [*style.stylesheets, "library.css"],
         "nav": nav,
     }
     config_path = root / "mkdocs.yml"
@@ -383,7 +463,7 @@ def _index(found: Sequence[Shelf], genre_folders: Mapping[str, str]) -> str:
     for genre in found:
         parts.append(f"## [{_text(genre.name)}](genres/{genre_folders[genre.key]}/index.md)")
         parts.append(_meta(story_count(len(genre.stories))))
-        parts.append(_text(latest_titles(genre)))
+        parts.append(f"{_text(latest_titles(genre))}\n{{: .library-blurb }}")
     return "\n\n".join(parts) + "\n"
 
 
@@ -402,7 +482,7 @@ def _genre(genre: Shelf, folders: Mapping[str, str]) -> str:
         parts.append(f"## [{_text(story_title(run))}](../../{folders[run.id]}/index.md)")
         parts.append(_meta(dates))
         if run.teaser:
-            parts.append(_text(run.teaser))
+            parts.append(f"{_text(run.teaser)}\n{{: .library-blurb }}")
     return "\n\n".join(parts) + "\n"
 
 
@@ -422,7 +502,7 @@ def _cover(
         f"# {_text(story_title(run))}",
     ]
     if run.teaser:
-        parts.append(f"*{_text(run.teaser)}*")
+        parts.append(f"*{_text(run.teaser)}*\n{{: .library-teaser }}")
     if run.previous_story is not None:
         before = prequel(run, runs)
         title = (
@@ -459,7 +539,8 @@ def _chapter(run: RunRecord, record: StepRecord, *, genre_link: str | None = Non
     back = f"[{_text(story_title(run))}](index.md)"
     parts = [
         _front_matter(record.step.label),
-        f"{genre_link + ' · ' if genre_link else ''}{back}\n{{: .library-meta }}",
+        # .library-chapter: site.css sets what follows as the chapter's own words
+        f"{genre_link + ' · ' if genre_link else ''}{back}\n{{: .library-meta .library-chapter }}",
         f"# {_text(record.step.label)}",
         _params(chapter_params(run, record)),
         (record.output or "").strip(),

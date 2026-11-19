@@ -13,7 +13,7 @@ server:
 ui:
   # Gradio theme: a built-in one (base, citrus, cyberpunk, default, ember, glass, mario,
   # monochrome, neon, ocean, origin, soft), a Hugging Face Hub theme as owner/name,
-  # or null for Gradio's default.
+  # or null for Gradio's default. The published Library is styled in it too.
   theme: glass
 
 # `just publish` and the Library's Publish button build the published stories into a static

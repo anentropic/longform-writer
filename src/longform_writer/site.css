@@ -1,0 +1,104 @@
+/* the published Library (publish.site_css): MkDocs Material dressed as the app. The theme's
+   own variables (dark mode's on Material's slate scheme) and shared.css come before this, so
+   Material's colours, fonts and sizes are set from them, as the Library tab's reader
+   (style.css's .reader rules) uses them. Material sets its variables on body (its
+   [data-md-color-scheme]), so these are set there too */
+[data-md-color-scheme] {
+  --md-text-font-family: var(--font);
+  --md-code-font-family: var(--font-mono);
+  --md-default-bg-color: var(--body-background-fill);
+  --md-default-fg-color: var(--body-text-color);
+  --md-default-fg-color--light: var(--body-text-color-subdued);
+  --md-default-fg-color--lighter: var(--body-text-color-subdued);
+  --md-default-fg-color--lightest: var(--border-color-primary);
+  --md-typeset-color: var(--body-text-color);
+  --md-typeset-a-color: var(--body-text-color);
+  --md-primary-fg-color: var(--block-background-fill);
+  --md-primary-fg-color--light: var(--background-fill-secondary);
+  --md-primary-fg-color--dark: var(--block-background-fill);
+  --md-primary-bg-color: var(--body-text-color);
+  --md-primary-bg-color--light: var(--body-text-color-subdued);
+  --md-accent-fg-color: var(--color-accent);
+  --md-accent-fg-color--transparent: var(--color-accent-soft);
+  --md-accent-bg-color: var(--background-fill-primary);
+  --md-code-bg-color: var(--code-background-fill);
+  --md-code-fg-color: var(--body-text-color);
+  --md-footer-bg-color: var(--background-fill-secondary);
+  --md-footer-bg-color--dark: var(--background-fill-secondary);
+  --md-footer-fg-color: var(--body-text-color);
+  --md-footer-fg-color--light: var(--body-text-color-subdued);
+  --md-footer-fg-color--lighter: var(--body-text-color-subdued);
+}
+/* the app has no coloured bar: the header is a block, ruled off from the page */
+.md-header { border-bottom: 1px solid var(--border-color-primary); box-shadow: none; }
+.md-search__form { background-color: var(--background-fill-secondary); }
+.md-search__input::placeholder, .md-search__icon { color: var(--body-text-color-subdued); }
+.md-tabs { border-bottom: 1px solid var(--border-color-primary); }
+/* Material sizes in rem (of its 20px); the app's sizes are px, from shared.css */
+.md-header__title { font-size: var(--text-lg); }
+.md-nav { font-size: var(--text-sm); }
+.md-footer, .md-search__input { font-size: var(--text-sm); }
+/* a reading column, as the reader's (44rem of the app's 16px) */
+.md-content__inner { max-width: 704px; margin-inline: auto; }
+.md-typeset { font-size: var(--text-md); line-height: 1.5; }
+.md-typeset a { text-decoration: none; }
+.md-typeset a:hover, .md-typeset a:focus { color: var(--body-text-color); text-decoration: underline; }
+.md-typeset h1, .md-typeset h2, .md-typeset h3 {
+  color: var(--body-text-color);
+  font-family: var(--reader-serif);
+  font-weight: 700;
+  letter-spacing: normal;
+  line-height: 1.2;
+}
+.md-typeset h1 { margin: 0.5rem 0 1rem; font-size: var(--text-xxl); line-height: 1.15; }
+.md-typeset h2 { margin: 2.5rem 0 0.5rem; font-size: var(--text-xl); }
+.md-typeset h3 { font-size: var(--text-lg); }
+.md-typeset h1 a, .md-typeset h2 a, .md-typeset h3 a { color: inherit; }
+/* the kicker above a title, and a story's counts and dates (the reader's .reader-kicker) */
+.md-typeset > p.library-meta {
+  margin: 0.25rem 0;
+  font-size: var(--text-xs);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--body-text-color-subdued);
+}
+.md-typeset > p.library-meta a { color: inherit; }
+.md-typeset > p.library-blurb { margin-top: 0.25rem; color: var(--body-text-color-subdued); }
+.md-typeset > p.library-teaser {
+  margin: 0 0 1rem;
+  font-family: var(--reader-serif);
+  font-size: var(--text-lg);
+  line-height: 1.45;
+  color: var(--body-text-color-subdued);
+}
+/* how it was generated (the reader's .reader-params) */
+.md-typeset dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.2rem 1.5rem;
+  margin: 1rem 0;
+  padding: 0.75rem 0;
+  border-block: 1px solid var(--border-color-primary);
+  font-size: var(--text-sm);
+}
+.md-typeset dl dt { margin: 0; font-weight: 400; color: var(--body-text-color-subdued); }
+.md-typeset dl dd { margin: 0; overflow-wrap: anywhere; }
+.md-typeset details { font-size: var(--text-sm); }
+/* the story prompt, folded away: plain, as the reader's, not Material's blue note */
+.md-typeset details.note {
+  border: 1px solid var(--border-color-primary);
+  background: var(--block-background-fill);
+  box-shadow: none;
+}
+.md-typeset details.note > summary { background: none; color: var(--body-text-color-subdued); }
+.md-typeset details.note > summary::before { background-color: var(--body-text-color-subdued); }
+.md-typeset details p { font-family: var(--reader-serif); font-style: italic; }
+/* a chapter's own words, everything after its page's meta line (the reader's .reader-prose) */
+.md-typeset > p.library-chapter ~ :is(p, ul, ol, blockquote) {
+  font-family: var(--reader-serif);
+  font-size: calc(1.25 * var(--text-md));
+  line-height: 1.7;
+}
+.md-typeset > p.library-chapter ~ hr { margin: 2em 0; opacity: 0.2; }
+.md-typeset > p.library-chapter ~ * code,
+.md-typeset > p.library-chapter ~ pre { font-size: calc(0.85 * var(--text-md)); }
