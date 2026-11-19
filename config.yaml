@@ -108,6 +108,9 @@ models:
   google/gemini-4-hydrogen:               # faster and cheaper than argon
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory, default high
+  google/gemini-4-neon:                   # fast, mid-priced, 1.5x argon's price
+    efforts: [low, medium, high, xhigh]
+    openrouter_reasoning: {effort: low}   # mandatory, default medium
   x-ai/grok-4.7:
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory
