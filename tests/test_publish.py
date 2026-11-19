@@ -223,7 +223,11 @@ class TestStyle:
         css = (site / "library.css").read_text()
         assert "--name: glass" in css
         # the theme's dark mode, and the app's sizes for it, on Material's dark scheme
-        assert '[data-md-color-scheme="slate"] {' in css and ":root.dark, :root .dark {" not in css
+        assert ":root.dark, :root .dark {" not in css
+        assert (
+            '[data-md-color-scheme="slate"] {\n  --body-background-fill: var(--secondary-800);'
+            in css
+        )
         assert ':root, [data-md-color-scheme="slate"] {\n  --text-xxs: 11px;' in css
         # the app's type scale (shared.css) after the theme's, then the site's own rules
         assert css.index("--text-md: 13px") < css.index("--text-md: 18px")
@@ -249,6 +253,18 @@ class TestStyle:
 
         assert "--name: default" in style.css
         assert "static/fonts/SourceSansPro/SourceSansPro-Regular.woff2" in style.fonts
+
+    def test_a_font_outside_gradios_files_is_left_out(self, monkeypatch: pytest.MonkeyPatch):
+        import gradio.themes as gr_themes
+
+        css = "@font-face { src: url('static/fonts/../../../../../../etc/hostname'); }"
+
+        def theme_css(_self: object) -> str:
+            return css
+
+        monkeypatch.setattr(gr_themes.Glass, "_get_theme_css", theme_css)
+
+        assert site_css("glass").fonts == {}
 
     def test_an_unknown_theme_is_refused(self):
         with pytest.raises(PublishError, match="Couldn't load the theme 'nope'"):

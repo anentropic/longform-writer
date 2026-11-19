@@ -235,7 +235,13 @@ def site_css(theme: str | None) -> SiteStyle:
     # Gradio has no public way to get a theme's css, as it puts it in its own pages
     css = str(found._get_theme_css())
     frontend = Path(gradio.__file__).parent / "templates" / "frontend"
-    fonts = {m[2]: frontend / m[2] for m in _LOCAL_URL.finditer(css) if (frontend / m[2]).is_file()}
+    # only Gradio's own files: a Hub theme's font name could climb out with `..`
+    fonts = {
+        m[2]: source
+        for m in _LOCAL_URL.finditer(css)
+        if (source := (frontend / m[2]).resolve()).is_file()
+        and source.is_relative_to(frontend.resolve())
+    }
     sheets = cast("list[object]", found._stylesheets)
     stylesheets = [sheet for sheet in sheets if isinstance(sheet, str)]
     # dark mode on Material's scheme, in shared.css too: the theme sets its sizes again there
@@ -266,8 +272,11 @@ def build_site(
     style = site_css(theme)
     (docs / "library.css").write_text(style.css, encoding="utf-8")
     for path, source in style.fonts.items():
-        (docs / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, docs / path)
+        target = (docs / path).resolve()
+        if not target.is_relative_to(docs.resolve()):
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source, target)
     config = {
         "site_name": site_name,
         "docs_dir": str(docs),
