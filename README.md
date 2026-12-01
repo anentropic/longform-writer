@@ -2,7 +2,7 @@
 
 A local web app for long-form creative writing with LLMs. It follows the multi-step method of [EQ-Bench's longform writing benchmark](https://eqbench.com/creative_writing_longform.html) (or the [GitHub repo](https://github.com/EQ-bench/longform-writing-bench)), without the judging. The model plans the story, critiques its own plan for "LLM-isms", revises it, builds out the characters, and then writes the story one chapter at a time. Every step happens in one growing conversation.
 
-Built with Pydantic AI (via OpenRouter), Gradio, YAML config and SQLite.
+Built on Pydantic AI, Gradio, YAML config and SQLite. Uses OpenRouter as the API for LLMs.
 
 ## Setup
 
