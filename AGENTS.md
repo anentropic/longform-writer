@@ -114,7 +114,10 @@ Private Python application (not a published library). Docs live in README.md onl
   Restore (`repo.restore_version`) adds a `restore` version recording the version it
   copies (`restored_from`), and puts the step back on the model that wrote it. Code that asks
   what led to a step's text (feedback rounds, `_base_version`, the draft time, the editor's
-  version) reads `StepRecord.lineage`, where such a restore stands for its origin's lineage. A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  version) reads `StepRecord.lineage`, where such a restore stands for its origin's lineage. Code that
+  asks who wrote its text (the editor's writer family, Restore's model, an export's saw-all)
+  reads `StepRecord.text_origin`, which also follows a restore with no origin (Cancel review's)
+  back to the version whose text it put back. A `pending` step's saved draft (e.g. a stopped run's) is written again if
   an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
