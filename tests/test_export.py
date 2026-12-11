@@ -14,8 +14,10 @@ from longform_writer.export import (
     chapter_saw_all,
     file_stem,
     metadata,
+    models_used,
     planning_markdown,
     planning_overview_markdown,
+    planning_step_markdown,
     previous_story_line,
     revisions_markdown,
     story_markdown,
@@ -220,6 +222,28 @@ def test_a_chapter_saw_what_its_texts_writer_saw_not_a_cancelled_drafts(workspac
         ],
     )
     assert not chapter_saw_all(previous, record)
+
+
+async def test_a_steps_model_is_the_one_that_wrote_its_text(repo: Repository, workspace: Workspace):
+    run, steps = await generated(repo, workspace)
+    brainstorm = steps[0]
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    # Regenerate on c/draft, then Cancel review: the text is run/model's again
+    cancelled = dataclasses.replace(
+        brainstorm,
+        step=dataclasses.replace(brainstorm.step, model_id="c/draft"),
+        versions=[
+            StepVersion(1, "writer", "run/model", brainstorm.output, at),
+            StepVersion(2, "writer", "c/draft", "Cancelled.", at),
+            StepVersion(3, "restore", "before review", brainstorm.output, at),
+        ],
+    )
+    steps = [cancelled, *steps[1:]]
+    assert planning_step_markdown(cancelled).startswith("*Model: run/model*")
+    assert "c/draft" not in models_used(steps)
+    meta = metadata(run, steps)
+    # its text's model, and the one it's written with next (as its settings)
+    assert (meta["steps"][0]["model"], meta["steps"][0]["next_model"]) == ("run/model", "c/draft")
 
 
 def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):

@@ -2123,6 +2123,22 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_cancel_puts_the_step_back_on_the_model_of_the_text_it_keeps(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+        app = build_app(workspace, repo, jobs)
+        send(app, REWRITE, [1], "Darker.", "test/other")  # v2, in review, on test/other
+        jobs.wait("run1", timeout=10)
+        assert repo.get_steps("run1")[0].step.model_id == "test/other"
+
+        handler(app, "cancel_review")("run1")
+        brainstorm = repo.get_steps("run1")[0]
+        assert brainstorm.output == brainstorm.versions[0].output
+        assert brainstorm.step.model_id == "run/model"  # v1's writer, not the cancelled draft's
+
     def test_restoring_a_cancelled_reviews_text_goes_back_to_its_writer(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
