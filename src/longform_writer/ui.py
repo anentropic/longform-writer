@@ -72,7 +72,9 @@ from longform_writer.pipeline import (
     changed_since_draft,
     chapter_editor,
     chapter_max_tokens,
+    editor_to_run,
     format_finalise,
+    needs_writing,
     parse_finalise,
     plan_completion,
     plan_editor,
@@ -4731,7 +4733,7 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         verb = "Working on" if run.status == "running" else "Queued, next"
         current = f"{verb}: *{unfinished.step.label}* ({unfinished.step.model_id})"
         if run.status == "running":
-            current += _stage(run, unfinished)
+            current += _stage(run, steps, unfinished)
         lines.append(current)
         if unfinished.notes:
             lines.append(f"⚠️ Last retry: {unfinished.notes[-1]}")
@@ -4756,19 +4758,12 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     return "\n\n".join(lines)
 
 
-def _stage(run: RunRecord, record: StepRecord) -> str:
+def _stage(run: RunRecord, steps: list[StepRecord], record: StepRecord) -> str:
     """What a running step is doing: writing (which attempt), editing or revising."""
     if record.pending_feedback is not None:
         return " · revising on your feedback"
-    if (
-        record.versions
-        and not record.rewrite
-        and run.editor is not None
-        and run.mode == "one-shot"
-        and record.status != "review"
-        and record.step.kind == "chapter"
-    ):
-        return f" · editing with {run.editor.model_id}"
+    if not needs_writing(steps, record) and (editor := editor_to_run(run, record)) is not None:
+        return f" · editing with {editor.model_id}"
     if record.started_at is None:
         return ""
     return f" · attempt {record.attempts + 1} · started {record.started_at.astimezone():%H:%M:%S}"

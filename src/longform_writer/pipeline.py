@@ -869,18 +869,11 @@ async def _process_step(
 
     steps, record = current()
     repo.start_step(run.id, index)
-    if not record.versions or record.rewrite or _stale_draft(steps, record):
+    if needs_writing(steps, record):
         await _write(repo, run, steps, record, model_factory, sleep)
         steps, record = current()
-    # in review, the editor only proposes edits, in a round (e.g. Accept's: see revise.py)
-    if (
-        run.editor is not None
-        and record.step.kind == "chapter"
-        and run.mode == "one-shot"
-        and record.status != "review"
-        and _needs_editor(record)
-    ):
-        await _edit(repo, run, record.editor or run.editor, steps, record, model_factory, sleep)
+    if (editor := editor_to_run(run, record)) is not None:
+        await _edit(repo, run, editor, steps, record, model_factory, sleep)
         steps, record = current()
     if (pending := record.pending_feedback) is not None:
         await _revise(repo, run, steps, record, pending, model_factory, sleep)
@@ -892,6 +885,29 @@ async def _process_step(
         return True
     promote(repo, run.id, record)
     return False
+
+
+def needs_writing(steps: Sequence[StepRecord], record: StepRecord) -> bool:
+    """Whether `_process_step` writes a step (again) before anything else."""
+    return not record.versions or record.rewrite or _stale_draft(steps, record)
+
+
+def editor_to_run(run: RunRecord, record: StepRecord) -> EditorSettings | None:
+    """
+    The editor `_process_step` runs on a step's written draft, if it runs one.
+
+    Only a one-shot run's chapters are edited so; in review, the editor only proposes edits,
+    in a round (e.g. Accept's: see revise.py).
+    """
+    if (
+        run.editor is None
+        or record.step.kind != "chapter"
+        or run.mode != "one-shot"
+        or record.status == "review"
+        or not _needs_editor(record)
+    ):
+        return None
+    return record.editor or run.editor
 
 
 def _needs_editor(record: StepRecord) -> bool:
