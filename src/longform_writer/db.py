@@ -1511,19 +1511,20 @@ class Repository:
 
         A change is recorded (`PreviousStory.changes`), so what each chapter saw is known.
         """
-        now = _ts(_now())
+        now = _now()
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT previous_story_json FROM runs WHERE id = ?", (run_id,)
             ).fetchone()
-            data = cast("dict[str, Any] | None", json.loads(row[0]) if row and row[0] else None)
-            if data is None or data["writer_sees_all"] == sees_all:
+            previous = _previous_story_from_json(row[0] if row else None)
+            if previous is None or previous.writer_sees_all == sees_all:
                 return
-            data["writer_sees_all"] = sees_all
-            data["changes"] = [*data.get("changes", []), [now, sees_all]]
+            changed = replace(
+                previous, writer_sees_all=sees_all, changes=(*previous.changes, (now, sees_all))
+            )
             conn.execute(
                 "UPDATE runs SET previous_story_json = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(data), now, run_id),
+                (_previous_story_json(changed), _ts(now), run_id),
             )
 
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:
