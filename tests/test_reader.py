@@ -283,6 +283,19 @@ class TestChapter:
         assert 'data-nav="story/run1" class="reader-contents">Contents</a>' in pager
         assert 'data-nav="story/run1/3" class="reader-next">Chapter 3 →</a>' in pager
 
+    def test_names_the_model_that_wrote_the_chapter_not_the_steps_next(
+        self, repo: Repository, workspace: Workspace
+    ):
+        write_story(repo, workspace, "run1", "The Last Witness")
+        chapter2 = next(r for r in repo.get_steps("run1") if r.step.chapter_number == 2)
+        # Step settings (or a cancelled Regenerate) gave it another model since
+        repo.set_step_settings("run1", [(chapter2.step.index, "b/other", chapter2.step.settings)])
+
+        page = page_html(repo, "story/run1/2")
+        assert f"<dt>Model</dt><dd>{chapter2.step.model_id}</dd>" in page
+        assert "b/other" not in page
+        assert "<dt>Sampling</dt>" not in page  # the step's is b/other's, for its next write
+
     def test_first_and_last_chapters_link_one_way(self, repo: Repository, workspace: Workspace):
         write_story(repo, workspace, "run1", "The Last Witness")
         first, last = page_html(repo, "story/run1/1"), page_html(repo, "story/run1/3")

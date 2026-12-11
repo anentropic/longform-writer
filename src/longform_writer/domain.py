@@ -40,6 +40,30 @@ class Usage(NamedTuple):
     cache_read_tokens: int = 0  # the part of input_tokens served from the provider's cache
 
 
+type TimingGroup = Literal["planning", "chapter", "other"]
+
+
+@dataclass(frozen=True)
+class TimingRow:
+    """
+    Successful writer requests' durations, for one group, model, reasoning and word count.
+
+    A row of `Repository.request_timings`, for the `--timings` report. `group` is `planning`
+    (prompt steps), `chapter` or `other` (Finalise, lore); `reasoning` is the
+    `openrouter_reasoning` setting sent, as JSON (None: none sent); `words` is a chapter's
+    target word count when it was requested (None: not known, or not a chapter).
+    """
+
+    group: TimingGroup
+    model_id: str
+    reasoning: str | None
+    words: int | None
+    requests: int
+    total_ms: int
+    min_ms: int
+    max_ms: int
+
+
 @dataclass(frozen=True)
 class StepSettings:
     """Effective settings for one step, snapshotted at run creation."""
@@ -215,6 +239,22 @@ class StepRecord:
         """Its versions leading to its latest text (see `version_lineage`)."""
         return version_lineage(self.versions)
 
+    @property
+    def text_origin(self) -> StepVersion | None:
+        """The version that wrote its latest text (see `text_origin`)."""
+        return text_origin(self.versions)
+
+    @property
+    def text_model(self) -> str:
+        """
+        The model that wrote its latest text (`text_origin`'s), else the step's own.
+
+        Not simply the step's model, which Step settings or Regenerate may have switched since;
+        the step's only for text from before versions, or only edits and restores.
+        """
+        origin = self.text_origin
+        return origin.model_id if origin is not None else self.step.model_id
+
 
 def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
     """
@@ -243,6 +283,34 @@ def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
         lineage.append(versions[end])
         end = before[end]
     return lineage[::-1]
+
+
+def text_origin(versions: Sequence[StepVersion]) -> StepVersion | None:
+    """
+    The writer or feedback version that wrote the latest text (its lineage's), if any.
+
+    Edits after it don't change who wrote it. A restore with no origin in the lineage (Cancel
+    review's, Restore to before a round's) puts back an earlier text, so it stands for the
+    latest earlier version with that text, not for the drafts it undid. None: text from before
+    versions, or only edits and restores.
+    """
+    lineage = version_lineage(versions)
+    i = len(lineage) - 1
+    while i >= 0:
+        version = lineage[i]
+        if version.output is None:  # feedback waiting for its revision: no text yet
+            pass
+        elif version.source in ("writer", "feedback"):
+            return version
+        elif version.source == "restore":
+            origin = next(
+                (j for j in range(i - 1, -1, -1) if lineage[j].output == version.output), None
+            )
+            if origin is not None:
+                i = origin
+                continue
+        i -= 1
+    return None
 
 
 @dataclass(frozen=True)

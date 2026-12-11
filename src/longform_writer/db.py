@@ -35,6 +35,7 @@ from longform_writer.domain import (
     StepSettings,
     StepStatus,
     StepVersion,
+    TimingRow,
     Usage,
     VersionSource,
 )
@@ -897,14 +898,12 @@ class Repository:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def request_timings(self) -> list[dict[str, Any]]:
+    def request_timings(self) -> list[TimingRow]:
         """
         Writer-request durations across all runs, grouped for the `--timings` report.
 
         Only successful requests of a step's own conversation (not editor passes or Revise
-        chats). `group` is `planning` (prompt steps), `chapter` or `other` (Finalise, lore);
-        `words` is a chapter's target word count when it was requested (None: not known);
-        `reasoning` is the `openrouter_reasoning` setting sent, as JSON (None: none sent).
+        chats).
         """
         sql = """
             SELECT
@@ -923,7 +922,7 @@ class Repository:
             GROUP BY "group", m.model_id, reasoning, words
         """
         with self._connect() as conn:
-            return [dict(row) for row in conn.execute(sql).fetchall()]
+            return [TimingRow(**row) for row in conn.execute(sql).fetchall()]
 
     def record_failed_attempt(
         self,
@@ -1511,19 +1510,20 @@ class Repository:
 
         A change is recorded (`PreviousStory.changes`), so what each chapter saw is known.
         """
-        now = _ts(_now())
+        now = _now()
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT previous_story_json FROM runs WHERE id = ?", (run_id,)
             ).fetchone()
-            data = cast("dict[str, Any] | None", json.loads(row[0]) if row and row[0] else None)
-            if data is None or data["writer_sees_all"] == sees_all:
+            previous = _previous_story_from_json(row[0] if row else None)
+            if previous is None or previous.writer_sees_all == sees_all:
                 return
-            data["writer_sees_all"] = sees_all
-            data["changes"] = [*data.get("changes", []), [now, sees_all]]
+            changed = replace(
+                previous, writer_sees_all=sees_all, changes=(*previous.changes, (now, sees_all))
+            )
             conn.execute(
                 "UPDATE runs SET previous_story_json = ?, updated_at = ? WHERE id = ?",
-                (json.dumps(data), now, run_id),
+                (_previous_story_json(changed), _ts(now), run_id),
             )
 
     def set_finalise(self, run_id: str, finalise: Finalise) -> None:

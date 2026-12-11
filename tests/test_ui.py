@@ -34,6 +34,7 @@ from longform_writer.ui import (
     STORY_GENRE,
     SUGGEST_EDITS,
     WORK_ACTIONS,
+    LoadedEdit,
     StoryGenre,
     _apply_box,
     _comment_box,
@@ -222,6 +223,40 @@ def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs
     assert "Working on: *Brainstorm* (run/model) · attempt 2 · started" in header
     assert "⚠️ Last retry: attempt 1: no text: max_tokens used up" in header
     assert steps["data"][0][-1] == "attempt 1: no text: max_tokens used up"
+
+
+def _render_drafted_chapter(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> tuple[int, Callable[[], str]]:
+    """A running one-shot story with an editor, its first chapter drafted: its header."""
+    create_run(repo, workspace, editor=make_editor(workspace, "run/ed"))
+    steps = repo.get_steps("run1")
+    chapter = next(r for r in steps if r.step.kind == "chapter").step.index
+    for record in steps[: chapter - 1]:
+        repo.promote_step("run1", record.step.index, output="Done.")
+    repo.set_status("run1", "running")
+    repo.start_step("run1", chapter)
+    repo.add_version("run1", chapter, source="writer", model_id="run/model", output="Draft.")
+    render = handler(build_app(workspace, repo, jobs), "force_render")
+    return chapter, lambda: render("run1")[4]
+
+
+def test_render_names_the_chapters_own_editor(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    chapter, header = _render_drafted_chapter(repo, workspace, jobs)
+    assert "· editing with run/ed" in header()
+    repo.set_step_settings("run1", [], editors={chapter: make_editor(workspace, "own/ed")})
+    assert "· editing with own/ed" in header()
+
+
+def test_render_doesnt_say_editing_once_edited(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    chapter, header = _render_drafted_chapter(repo, workspace, jobs)
+    repo.add_version("run1", chapter, source="editor", model_id="run/ed", output="Edited.")
+    assert "editing with" not in header()
+    assert "· attempt 2 · started" in header()
 
 
 def textbox(app: gr.Blocks, label: str) -> gr.Textbox:
@@ -2088,6 +2123,77 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_cancel_puts_the_step_back_on_the_model_of_the_text_it_keeps(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+        app = build_app(workspace, repo, jobs)
+        send(app, REWRITE, [1], "Darker.", "test/other")  # v2, in review, on test/other
+        jobs.wait("run1", timeout=10)
+        assert repo.get_steps("run1")[0].step.model_id == "test/other"
+
+        handler(app, "cancel_review")("run1")
+        brainstorm = repo.get_steps("run1")[0]
+        assert brainstorm.output == brainstorm.versions[0].output
+        assert brainstorm.step.model_id == "run/model"  # v1's writer, not the cancelled draft's
+
+    def test_cancel_keeps_a_model_chosen_in_review_with_nothing_written(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        handler(app, "review_again")("run1", 1)  # Brainstorm, written on run/model
+        handler(app, "save_settings")("run1", REVIEWING, "test/other", *KEEP[1:])
+
+        handler(app, "cancel_review")("run1")
+        brainstorm = repo.get_steps("run1")[0]
+        assert [v.source for v in brainstorm.versions] == ["writer"]  # nothing to undo
+        assert brainstorm.step.model_id == "test/other"  # the user's choice, kept
+
+    def test_cancel_stays_on_the_drafts_model_if_its_writers_wont_take_the_effort(
+        self, repo: Repository, tmp_path: Path
+    ):
+        config = MINIMAL_CONFIG.replace("models:\n", "models:\n  run/model:\n    efforts: [low]\n")
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+        try:
+            create_run(repo, workspace)
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+            app = build_app(workspace, repo, jobs)
+            send(app, REWRITE, [1], "Darker.", "test/other", "high")  # v2, on test/other
+            jobs.wait("run1", timeout=10)
+
+            with pytest.warns(UserWarning, match="Brainstorm stays on test/other: run/model"):
+                handler(app, "cancel_review")("run1")
+            brainstorm = repo.get_steps("run1")[0]
+            assert brainstorm.output == brainstorm.versions[0].output  # cancelled all the same
+            assert brainstorm.step.model_id == "test/other"
+        finally:
+            jobs.shutdown()
+
+    def test_restoring_a_cancelled_reviews_text_goes_back_to_its_writer(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+        app = build_app(workspace, repo, jobs)
+        send(app, REWRITE, [1], "Darker.", "test/other")  # v2, in review
+        jobs.wait("run1", timeout=10)
+        handler(app, "cancel_review")("run1")  # v3: v1's text again, no origin
+        send(app, REWRITE, [1], "Shorter.", "test/other")  # v4
+        jobs.wait("run1", timeout=10)
+
+        handler(app, "restore_version")("run1", None, 3)
+        brainstorm = repo.get_steps("run1")[0]
+        assert brainstorm.versions[-1].output == brainstorm.versions[0].output
+        assert brainstorm.step.model_id == "run/model"  # v1's writer, not the cancelled draft's
+
     def test_a_restored_editor_version_isnt_edited_again_on_accept(self, repo: Repository):
         workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
         llm = FakeLLM(edits=lambda _m: [{"find": "chapter", "replace": "CHAPTER", "reason": "R."}])
@@ -3292,7 +3398,7 @@ class TestEdit:
         assert (shown["text"].value, shown["text"].visible) == (CHAPTER_1, True)
         assert not shown["fields"].visible
         loaded = shown["loaded"]
-        assert loaded == {"index": 3, "text": CHAPTER_1, "fields": False}
+        assert loaded == LoadedEdit(step_index=3, text=CHAPTER_1, fields=False)
 
         save = handler(app, "save_edit")
         with pytest.raises(gr.Error, match="The text is empty"):
@@ -3301,7 +3407,7 @@ class TestEdit:
         assert len(repo.get_steps("run1")[2].versions) == 1
 
         saved = save("run1", loaded, " My own chapter one. ", "", "", "", "")
-        assert saved == {**loaded, "text": "My own chapter one."}
+        assert saved == loaded._replace(text="My own chapter one.")
         chapter1 = repo.get_steps("run1")[2]
         assert chapter1.output == "My own chapter one."
         assert [(v.source, v.model_id) for v in chapter1.versions] == [
@@ -3391,7 +3497,7 @@ class TestEdit:
             title, teaser, synopsis, notes = shown["finalise"]
             assert (title, teaser) == ("The Last Witness", "She solved every case but her own.")
             loaded = shown["loaded"]
-            assert loaded["fields"]
+            assert loaded.fields
 
             save = handler(app, "save_edit")
             with pytest.raises(gr.Error, match="The teaser is 281 characters"):

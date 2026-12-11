@@ -64,7 +64,18 @@ def title_of(
 
 
 def models_used(steps: Sequence[StepRecord]) -> list[str]:
-    return list(dict.fromkeys(record.step.model_id for record in steps))
+    """The models that wrote the steps' text (`shown_model`)."""
+    return list(dict.fromkeys(shown_model(record) for record in steps))
+
+
+def shown_model(record: StepRecord) -> str:
+    """
+    The model that wrote a step's text, else (not written yet) the one that will.
+
+    A step not written yet may still have drafts (e.g. after Cancel review): they're to be
+    written again, on the step's own model.
+    """
+    return record.text_model if record.output is not None else record.step.model_id
 
 
 def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: bool = True) -> str:
@@ -150,13 +161,12 @@ def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
     """
     Whether a sequel's chapter saw its previous story in full when its text was written.
 
-    That's when its writer, or a feedback revision, last wrote it (an edit doesn't change what
-    it was written from); a chapter not written yet will see what it's set to now.
+    That's when its writer, or a feedback revision, wrote its text (`StepRecord.text_origin`:
+    an edit doesn't change what it was written from); a chapter not written yet will see what
+    it's set to now.
     """
-    written = [
-        v for v in record.lineage if v.source in ("writer", "feedback") and v.output is not None
-    ]
-    return previous.sees_all_at(written[-1].created_at) if written else previous.writer_sees_all
+    origin = record.text_origin
+    return previous.sees_all_at(origin.created_at) if origin else previous.writer_sees_all
 
 
 def parts_label(steps: Sequence[PlannedStep]) -> str:
@@ -242,7 +252,7 @@ def planning_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
 def planning_step_markdown(record: StepRecord) -> str:
     """A planning step's model and text."""
     output = record.output if record.output is not None else "*(not generated yet)*"
-    return f"*Model: {record.step.model_id}*\n\n{output}"
+    return f"*Model: {shown_model(record)}*\n\n{output}"
 
 
 _SOURCE_LABELS: dict[VersionSource, str] = {
@@ -386,7 +396,8 @@ def metadata(
                 "label": r.step.label,
                 "kind": r.step.kind,
                 "prompt_name": r.step.prompt_name,
-                "model": r.step.model_id,
+                "model": r.text_model,  # the one that wrote its text
+                "next_model": r.step.model_id,  # the one it's written with next, as `settings`
                 "settings": asdict(r.step.settings),
                 "status": r.status,
                 "attempts": r.attempts,

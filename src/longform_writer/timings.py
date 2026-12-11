@@ -1,15 +1,17 @@
 """The `--timings` report: how long model requests take, by step type, model and reasoning."""
 
 import json
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, NamedTuple
 
 from longform_writer.llm import reasoning_level
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Sequence
+
+    from longform_writer.domain import TimingGroup, TimingRow
 
 _HEADERS = ("model", "reasoning", "words", "requests", "avg", "min", "max")
-_GROUP_TITLES = {
+_GROUP_TITLES: dict[TimingGroup, str] = {
     "planning": "Planning steps",
     "chapter": "Chapter steps",
     "other": "Other steps (Finalise, lore)",
@@ -27,28 +29,39 @@ def _seconds(ms: float) -> str:
     return f"{ms / 1000:.1f}s"
 
 
-def _merged(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+class _Line(NamedTuple):
+    """A line of the report: the requests of rows with the same labels, together."""
+
+    group: TimingGroup
+    model_id: str
+    reasoning: str  # as `reasoning_sent` labels it
+    words: int  # 0: not known (or not a chapter), sorted first
+    requests: int
+    total_ms: int
+    min_ms: int
+    max_ms: int
+
+
+def _merged(rows: Sequence[TimingRow]) -> list[_Line]:
     """Rows of `Repository.request_timings` with the same labels together, in report order."""
-    merged: dict[tuple[str, str, str, int], dict[str, Any]] = {}
+    merged: dict[tuple[TimingGroup, str, str, int], _Line] = {}
     for row in rows:
-        group = str(row["group"])
-        label = reasoning_sent(row["reasoning"])
-        words = row["words"] if row["words"] is not None else 0  # 0: not known, sorts first
-        found = merged.setdefault(
-            (group, str(row["model_id"]), label, words),
-            {"requests": 0, "total_ms": 0, "min_ms": row["min_ms"], "max_ms": row["max_ms"]},
+        key = (row.group, row.model_id, reasoning_sent(row.reasoning), row.words or 0)
+        line = merged.get(key)
+        merged[key] = (
+            _Line(*key, row.requests, row.total_ms, row.min_ms, row.max_ms)
+            if line is None
+            else line._replace(
+                requests=line.requests + row.requests,
+                total_ms=line.total_ms + row.total_ms,
+                min_ms=min(line.min_ms, row.min_ms),
+                max_ms=max(line.max_ms, row.max_ms),
+            )
         )
-        found["requests"] += row["requests"]
-        found["total_ms"] += row["total_ms"]
-        found["min_ms"] = min(found["min_ms"], row["min_ms"])
-        found["max_ms"] = max(found["max_ms"], row["max_ms"])
-    return [
-        {"group": g, "model_id": m, "reasoning": r, "words": w, **found}
-        for (g, m, r, w), found in sorted(merged.items())
-    ]
+    return [merged[key] for key in sorted(merged)]
 
 
-def format_timings(rows: Sequence[Mapping[str, Any]]) -> str:
+def format_timings(rows: Sequence[TimingRow]) -> str:
     """The rows of `Repository.request_timings` as one table per group."""
     if not rows:
         return "No timed requests yet."
@@ -57,16 +70,16 @@ def format_timings(rows: Sequence[Mapping[str, Any]]) -> str:
     for group, title in _GROUP_TITLES.items():
         table = [
             (
-                row["model_id"],
-                row["reasoning"],
-                str(row["words"] or "?") if group == "chapter" else "-",
-                str(row["requests"]),
-                _seconds(row["total_ms"] / row["requests"]),
-                _seconds(row["min_ms"]),
-                _seconds(row["max_ms"]),
+                line.model_id,
+                line.reasoning,
+                str(line.words or "?") if group == "chapter" else "-",
+                str(line.requests),
+                _seconds(line.total_ms / line.requests),
+                _seconds(line.min_ms),
+                _seconds(line.max_ms),
             )
-            for row in merged
-            if row["group"] == group
+            for line in merged
+            if line.group == group
         ]
         if not table:
             continue

@@ -19,7 +19,6 @@ from longform_writer.editor import (
     deslop_editor_agent,
     editor_agent,
     editor_message,
-    text_author,
 )
 
 from .conftest import MINIMAL_CONFIG, make_editor, make_steps, write_workspace
@@ -199,14 +198,14 @@ class TestDeslop:
 
 def test_a_chapters_author_is_the_model_that_wrote_its_text(workspace: Workspace):
     record = records(workspace)[2]
-    assert text_author(record) == record.step.model_id  # no versions: the step's
+    assert record.text_model == record.step.model_id  # no versions: the step's
     versions = [
         StepVersion(1, "writer", "a/writer", "Draft.", NOW),
         StepVersion(2, "editor", "ed/model", "Edited.", NOW),
     ]
     # Step settings switched the step's model since: the text is still a/writer's
     moved = replace(record, step=replace(record.step, model_id="b/other"), versions=versions)
-    assert text_author(moved) == "a/writer"
+    assert moved.text_model == "a/writer"
 
 
 def test_a_cancelled_drafts_model_isnt_the_authors(workspace: Workspace):
@@ -217,4 +216,4 @@ def test_a_cancelled_drafts_model_isnt_the_authors(workspace: Workspace):
         StepVersion(3, "restore", "a/writer", "Draft.", NOW),
     ]
     record = replace(records(workspace)[2], versions=versions)
-    assert text_author(record) == "a/writer"
+    assert record.text_model == "a/writer"

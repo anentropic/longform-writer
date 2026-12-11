@@ -30,7 +30,7 @@ from longform_writer.domain import (
     new_genre_id,
     new_setting_id,
     sampling_label,
-    version_lineage,
+    text_origin,
 )
 from longform_writer.export import (
     FORK_MARK,
@@ -72,7 +72,9 @@ from longform_writer.pipeline import (
     changed_since_draft,
     chapter_editor,
     chapter_max_tokens,
+    editor_to_run,
     format_finalise,
+    needs_writing,
     parse_finalise,
     plan_completion,
     plan_editor,
@@ -230,6 +232,14 @@ class StoryGenre(NamedTuple):
     name: str
     context_name: str
     guidance: tuple[tuple[str, str], ...]  # a tuple: it's held in a gr.State
+
+
+class LoadedEdit(NamedTuple):
+    """What the Edit tab's chosen step held when loaded, to save over (in a gr.State)."""
+
+    step_index: int
+    text: str
+    fields: bool  # Finalise's text, shown in its own fields
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
@@ -839,7 +849,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         with gr.Tab("Edit"):
                             edit_note = gr.Markdown()
                             edit_step = gr.Dropdown([], value=None, label="Step")
-                            # what the chosen step held when loaded: {"index", "text", "fields"}
+                            # what the chosen step held when loaded: a LoadedEdit
                             edit_loaded = gr.State(None)
                             edit_text = gr.Textbox(lines=20, max_lines=60, label="Text")
                             with gr.Column(visible=False) as finalise_fields:
@@ -2015,14 +2025,35 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept(run_id, finish=True)
 
         def cancel_review(run_id: str | None) -> None:
-            """Take the step out of review, keeping its drafts; the run pauses."""
+            """
+            Take the step out of review, keeping its drafts; the run pauses.
+
+            One that keeps the text it had, saved again over drafts since, goes back to the
+            model that wrote it, for its feedback and Regenerate, as Restore does: not the
+            cancelled draft's. One with nothing written since keeps the model it was given (e.g.
+            in Step settings), as does one written afresh (e.g. Regenerate's).
+            """
             with review_lock:
                 run, record = step_in_review(run_id)
-                repo.cancel_review(run.id, record.step.index)
+                step = record.step
+                repo.cancel_review(run.id, step.index)
+                model = step.model_id
+                kept = next(r for r in repo.get_steps(run.id) if r.step.index == step.index)
+                if record.output is not None and len(kept.versions) > len(record.versions):
+                    model = kept.text_model
+                if model != step.model_id:
+                    settings = with_model(step.settings, model)
+                    problem = config.effort_problem(model, settings.reasoning)
+                    if problem is None:
+                        repo.set_step_settings(run.id, [(step.index, model, settings)])
+                    else:  # it's out of review already: say why it stays on the draft's model
+                        gr.Warning(f"{step.label} stays on {step.model_id}: {problem}")
+                        model = step.model_id
             gr.Info(
-                f"Stopped reviewing {record.step.label}: Continue carries on, writing it afresh"
+                f"Stopped reviewing {step.label}: Continue carries on, writing it afresh"
                 if record.output is None
-                else f"Stopped reviewing {record.step.label}: it keeps the text it had"
+                else f"Stopped reviewing {step.label}: it keeps the text it had"
+                + (f", on {model}" if model != step.model_id else "")
             )
 
         def restore_version(
@@ -2053,14 +2084,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if origin is None:
                     raise gr.Error(f"There's no version {number} to restore")
                 step = record.step
-                model = next(
-                    (
-                        v.model_id
-                        for v in reversed(version_lineage(written[: origin + 1]))
-                        if v.source in ("writer", "feedback")
-                    ),
-                    step.model_id,
-                )
+                author = text_origin(written[: origin + 1])
+                model = author.model_id if author is not None else step.model_id
                 settings = (
                     with_model(step.settings, model) if model != step.model_id else (step.settings)
                 )
@@ -2545,14 +2570,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     *[""] * 4,
                     None,
                 ]
-            loaded = {"index": record.step.index, "text": text}
             parsed = parse_finalise(text) if record.step.kind == "title" else None
             if parsed is None or isinstance(parsed, str):
                 return [
                     gr.Textbox(value=text, visible=True),
                     gr.Column(visible=False),
                     *[""] * 4,
-                    {**loaded, "fields": False},
+                    LoadedEdit(record.step.index, text, fields=False),
                 ]
             return [
                 gr.Textbox(value="", visible=False),
@@ -2561,18 +2585,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 parsed.teaser,
                 parsed.synopsis,
                 parsed.author_notes,
-                {**loaded, "fields": True},
+                LoadedEdit(record.step.index, text, fields=True),
             ]
 
         def save_edit(
             run_id: str | None,
-            loaded: dict[str, Any] | None,
+            loaded: LoadedEdit | None,
             text: str | None,
             title: str | None,
             teaser: str | None,
             synopsis: str | None,
             notes: str | None,
-        ) -> dict[str, Any]:
+        ) -> LoadedEdit:
             """Save the edited text as the step's new version; returns what's now loaded."""
             if not loaded:
                 raise gr.Error("Choose a step to edit")
@@ -2581,18 +2605,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if run is None or run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
                     raise gr.Error("Editing is available once nothing is running for this run")
                 record = next(
-                    (r for r in repo.get_steps(run.id) if r.step.index == loaded["index"]), None
+                    (r for r in repo.get_steps(run.id) if r.step.index == loaded.step_index), None
                 )
                 current = _editable_text(record) if record is not None else None
                 if record is None or current is None:
                     raise gr.Error("This step can't be edited now")
                 label = _edit_label(record)
-                if current != loaded["text"]:
+                if current != loaded.text:
                     raise gr.Error(
                         f"{label} has changed since you opened it. Copy your changes, then "
                         "Discard changes to load the new text"
                     )
-                if loaded["fields"]:
+                if loaded.fields:
                     finalise = _finalise_from_fields(title, teaser, synopsis, notes)
                     if finalise == parse_finalise(current):
                         gr.Info("No changes to save")
@@ -2611,7 +2635,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     finalise = parsed if isinstance(parsed, Finalise) else None
                 repo.edit_step(run.id, record.step.index, output=output, finalise=finalise)
             gr.Info(f"Saved your edit to {label}")
-            return {**loaded, "text": output}
+            return loaded._replace(text=output)
 
         def clear_edit() -> None:
             """Forget the chosen step when another run is selected."""
@@ -4134,10 +4158,9 @@ def _settings_choices(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
     for record in steps:
         if record.status == "pending":
             ahead.setdefault(record.step.name, []).append(record)
-    choices.extend(
-        (f"{_settings_label(records)} · {', '.join(models_used(records))}", name)
-        for name, records in ahead.items()
-    )
+    for name, records in ahead.items():
+        models = dict.fromkeys(r.step.model_id for r in records)  # the ones they're written with
+        choices.append((f"{_settings_label(records)} · {', '.join(models)}", name))
     return choices
 
 
@@ -4731,7 +4754,7 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
         verb = "Working on" if run.status == "running" else "Queued, next"
         current = f"{verb}: *{unfinished.step.label}* ({unfinished.step.model_id})"
         if run.status == "running":
-            current += _stage(run, unfinished)
+            current += _stage(run, steps, unfinished)
         lines.append(current)
         if unfinished.notes:
             lines.append(f"⚠️ Last retry: {unfinished.notes[-1]}")
@@ -4756,19 +4779,12 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     return "\n\n".join(lines)
 
 
-def _stage(run: RunRecord, record: StepRecord) -> str:
+def _stage(run: RunRecord, steps: list[StepRecord], record: StepRecord) -> str:
     """What a running step is doing: writing (which attempt), editing or revising."""
     if record.pending_feedback is not None:
         return " · revising on your feedback"
-    if (
-        record.versions
-        and not record.rewrite
-        and run.editor is not None
-        and run.mode == "one-shot"
-        and record.status != "review"
-        and record.step.kind == "chapter"
-    ):
-        return f" · editing with {run.editor.model_id}"
+    if not needs_writing(steps, record) and (editor := editor_to_run(run, record)) is not None:
+        return f" · editing with {editor.model_id}"
     if record.started_at is None:
         return ""
     return f" · attempt {record.attempts + 1} · started {record.started_at.astimezone():%H:%M:%S}"
