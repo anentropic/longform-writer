@@ -368,7 +368,7 @@ def chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]:
     s = record.step.settings
     asked = s.words_per_chapter or run.settings.words_per_chapter
     params = [
-        ("Model", record.step.model_id),
+        ("Model", record.text_model),
         ("Length", f"{word_count(record.output):,} words (~{asked:,} asked)"),
         ("Sampling", s.sampling),
     ]

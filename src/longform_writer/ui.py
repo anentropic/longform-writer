@@ -2025,14 +2025,34 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             accept(run_id, finish=True)
 
         def cancel_review(run_id: str | None) -> None:
-            """Take the step out of review, keeping its drafts; the run pauses."""
+            """
+            Take the step out of review, keeping its drafts; the run pauses.
+
+            One that keeps the text it had goes back to the model that wrote it, for its
+            feedback and Regenerate, as Restore does: not the cancelled draft's. One written
+            afresh keeps its model, e.g. the one Regenerate was given.
+            """
             with review_lock:
                 run, record = step_in_review(run_id)
-                repo.cancel_review(run.id, record.step.index)
+                step = record.step
+                repo.cancel_review(run.id, step.index)
+                model = step.model_id
+                if record.output is not None:
+                    kept = next(r for r in repo.get_steps(run.id) if r.step.index == step.index)
+                    model = kept.text_model
+                if model != step.model_id:
+                    settings = with_model(step.settings, model)
+                    problem = config.effort_problem(model, settings.reasoning)
+                    if problem is None:
+                        repo.set_step_settings(run.id, [(step.index, model, settings)])
+                    else:  # it's out of review already: say why it stays on the draft's model
+                        gr.Warning(f"{step.label} stays on {step.model_id}: {problem}")
+                        model = step.model_id
             gr.Info(
-                f"Stopped reviewing {record.step.label}: Continue carries on, writing it afresh"
+                f"Stopped reviewing {step.label}: Continue carries on, writing it afresh"
                 if record.output is None
-                else f"Stopped reviewing {record.step.label}: it keeps the text it had"
+                else f"Stopped reviewing {step.label}: it keeps the text it had"
+                + (f", on {model}" if model != step.model_id else "")
             )
 
         def restore_version(
@@ -4137,10 +4157,9 @@ def _settings_choices(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
     for record in steps:
         if record.status == "pending":
             ahead.setdefault(record.step.name, []).append(record)
-    choices.extend(
-        (f"{_settings_label(records)} · {', '.join(models_used(records))}", name)
-        for name, records in ahead.items()
-    )
+    for name, records in ahead.items():
+        models = dict.fromkeys(r.step.model_id for r in records)  # the ones they're written with
+        choices.append((f"{_settings_label(records)} · {', '.join(models)}", name))
     return choices
 
 

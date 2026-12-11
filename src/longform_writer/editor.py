@@ -135,17 +135,6 @@ def run_editor(
     )
 
 
-def text_author(record: StepRecord) -> str:
-    """
-    The model that wrote a chapter's text (`StepRecord.text_origin`), else the step's.
-
-    Not the step's model, which Step settings may have switched since; the step's only for
-    text from before versions, or only edits and restores.
-    """
-    origin = record.text_origin
-    return origin.model_id if origin is not None else record.step.model_id
-
-
 def retry_message(problems: Iterable[str]) -> str:
     return (
         "Some edits can't be applied. Each `find` must be copied exactly from the chapter, "

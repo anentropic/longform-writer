@@ -37,7 +37,6 @@ from longform_writer.editor import (
     editor_message,
     run_editor,
     step_edits,
-    text_author,
 )
 from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
@@ -1051,7 +1050,7 @@ async def _run_editor(
         chapter,
         editor,
         glossary=run.lore.glossary if run.lore else (),
-        writer_model=text_author(record),
+        writer_model=record.text_model,
     )
     model = model_factory(editor.model_id)
     model_settings = make_model_settings(
@@ -1070,7 +1069,7 @@ async def _run_editor(
             editor,
             message,
             chapter,
-            writer_model=text_author(record),
+            writer_model=record.text_model,
             model=model,
             model_settings=model_settings,
         ),

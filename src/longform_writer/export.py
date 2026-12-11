@@ -64,7 +64,8 @@ def title_of(
 
 
 def models_used(steps: Sequence[StepRecord]) -> list[str]:
-    return list(dict.fromkeys(record.step.model_id for record in steps))
+    """The models that wrote the steps' text (else each step's own, for one not written)."""
+    return list(dict.fromkeys(record.text_model for record in steps))
 
 
 def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: bool = True) -> str:
@@ -241,7 +242,7 @@ def planning_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
 def planning_step_markdown(record: StepRecord) -> str:
     """A planning step's model and text."""
     output = record.output if record.output is not None else "*(not generated yet)*"
-    return f"*Model: {record.step.model_id}*\n\n{output}"
+    return f"*Model: {record.text_model}*\n\n{output}"
 
 
 _SOURCE_LABELS: dict[VersionSource, str] = {
@@ -385,7 +386,8 @@ def metadata(
                 "label": r.step.label,
                 "kind": r.step.kind,
                 "prompt_name": r.step.prompt_name,
-                "model": r.step.model_id,
+                "model": r.text_model,  # the one that wrote its text
+                "next_model": r.step.model_id,  # the one it's written with next, as `settings`
                 "settings": asdict(r.step.settings),
                 "status": r.status,
                 "attempts": r.attempts,

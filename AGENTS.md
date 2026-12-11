@@ -112,12 +112,15 @@ Private Python application (not a published library). Docs live in README.md onl
   versions with `proposals`/`editor_json` are from before schema 22 (migrated: undecided ones
   became rounds), kept for history.
   Restore (`repo.restore_version`) adds a `restore` version recording the version it
-  copies (`restored_from`), and puts the step back on the model that wrote it. Code that asks
+  copies (`restored_from`), and puts the step back on the model that wrote it; so does Cancel
+  review for a step that keeps its text. Code that asks
   what led to a step's text (feedback rounds, `_base_version`, the draft time, the editor's
   version) reads `StepRecord.lineage`, where such a restore stands for its origin's lineage. Code that
   asks who wrote its text (the editor's writer family, Restore's model, an export's saw-all)
   reads `StepRecord.text_origin`, which also follows a restore with no origin (Cancel review's)
-  back to the version whose text it put back. A `pending` step's saved draft (e.g. a stopped run's) is written again if
+  back to the version whose text it put back. `StepRecord.text_model` is that version's model
+  (else the step's): the Reader's and exports' Model, not `step.model_id`, which is the model
+  it's written with next. A `pending` step's saved draft (e.g. a stopped run's) is written again if
   an earlier step changed since it was drafted (`_stale_draft`), rather than resumed
 - The Edit tab saves the user's text as a `manual` version (`repo.edit_step`): a done step's
   output (and a title step's finalise) changes at once, a step in review's on Accept.
@@ -176,7 +179,7 @@ Private Python application (not a published library). Docs live in README.md onl
   after the chapter, and its validator sends the edits' `deslop.regressions` back once
   (`DeslopCheck.rechecked`; the chapter scanned once, `DeslopCheck.scanned`). The scans are
   CPU-bound: async callers run `editor_message` and the regressions with `asyncio.to_thread`.
-  The writer's family is the text's author's (`editor.text_author`), not the step's model. Keep `prompts/editor_deslop.md`'s mentions of the report, its
+  The writer's family is the text's author's (`StepRecord.text_model`), not the step's model. Keep `prompts/editor_deslop.md`'s mentions of the report, its
   metric names and the edits rules in sync with them. `deslop_vendor/` is deslop's scanner
   copied as upstream has it (excluded from ruff and basedpyright; `slop_scan.pyi` types what
   `deslop.py` uses; its README has the commit): use it only through `deslop.py`. An editor

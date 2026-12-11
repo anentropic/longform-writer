@@ -244,6 +244,17 @@ class StepRecord:
         """The version that wrote its latest text (see `text_origin`)."""
         return text_origin(self.versions)
 
+    @property
+    def text_model(self) -> str:
+        """
+        The model that wrote its latest text (`text_origin`'s), else the step's own.
+
+        Not simply the step's model, which Step settings or Regenerate may have switched since;
+        the step's only for text from before versions, or only edits and restores.
+        """
+        origin = self.text_origin
+        return origin.model_id if origin is not None else self.step.model_id
+
 
 def version_lineage(versions: Sequence[StepVersion]) -> list[StepVersion]:
     """
