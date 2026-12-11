@@ -224,6 +224,40 @@ def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs
     assert steps["data"][0][-1] == "attempt 1: no text: max_tokens used up"
 
 
+def _render_drafted_chapter(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> tuple[int, Callable[[], str]]:
+    """A running one-shot story with an editor, its first chapter drafted: its header."""
+    create_run(repo, workspace, editor=make_editor(workspace, "run/ed"))
+    steps = repo.get_steps("run1")
+    chapter = next(r for r in steps if r.step.kind == "chapter").step.index
+    for record in steps[: chapter - 1]:
+        repo.promote_step("run1", record.step.index, output="Done.")
+    repo.set_status("run1", "running")
+    repo.start_step("run1", chapter)
+    repo.add_version("run1", chapter, source="writer", model_id="run/model", output="Draft.")
+    render = handler(build_app(workspace, repo, jobs), "force_render")
+    return chapter, lambda: render("run1")[4]
+
+
+def test_render_names_the_chapters_own_editor(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    chapter, header = _render_drafted_chapter(repo, workspace, jobs)
+    assert "· editing with run/ed" in header()
+    repo.set_step_settings("run1", [], editors={chapter: make_editor(workspace, "own/ed")})
+    assert "· editing with own/ed" in header()
+
+
+def test_render_doesnt_say_editing_once_edited(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+):
+    chapter, header = _render_drafted_chapter(repo, workspace, jobs)
+    repo.add_version("run1", chapter, source="editor", model_id="run/ed", output="Edited.")
+    assert "editing with" not in header()
+    assert "· attempt 2 · started" in header()
+
+
 def textbox(app: gr.Blocks, label: str) -> gr.Textbox:
     return next(b for b in app.blocks.values() if isinstance(b, gr.Textbox) and b.label == label)
 
