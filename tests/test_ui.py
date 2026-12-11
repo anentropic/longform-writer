@@ -2123,6 +2123,24 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_restoring_a_cancelled_reviews_text_goes_back_to_its_writer(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+        app = build_app(workspace, repo, jobs)
+        send(app, REWRITE, [1], "Darker.", "test/other")  # v2, in review
+        jobs.wait("run1", timeout=10)
+        handler(app, "cancel_review")("run1")  # v3: v1's text again, no origin
+        send(app, REWRITE, [1], "Shorter.", "test/other")  # v4
+        jobs.wait("run1", timeout=10)
+
+        handler(app, "restore_version")("run1", None, 3)
+        brainstorm = repo.get_steps("run1")[0]
+        assert brainstorm.versions[-1].output == brainstorm.versions[0].output
+        assert brainstorm.step.model_id == "run/model"  # v1's writer, not the cancelled draft's
+
     def test_a_restored_editor_version_isnt_edited_again_on_accept(self, repo: Repository):
         workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
         llm = FakeLLM(edits=lambda _m: [{"find": "chapter", "replace": "CHAPTER", "reason": "R."}])
