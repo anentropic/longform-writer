@@ -3,13 +3,15 @@
 import dataclasses
 import json
 import zipfile
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import NewRun, PreviousStory, StepEdit
+from longform_writer.domain import NewRun, PreviousStory, StepEdit, StepRecord, StepVersion
 from longform_writer.export import (
+    chapter_saw_all,
     file_stem,
     metadata,
     planning_markdown,
@@ -32,6 +34,7 @@ from .conftest import (
     FakeLLM,
     create_run,
     make_editor,
+    make_steps,
     title_llm,
     write_workspace,
 )
@@ -191,6 +194,32 @@ def test_a_sequels_summary_says_which_chapters_saw_the_previous_story(
     meta = metadata(run, steps)["previous_story"]
     assert (meta["writer_sees_all"], meta["chapters_saw_all"]) == (True, [2])
     assert [change["writer_sees_all"] for change in meta["changes"]] == [True]
+
+
+def test_a_chapter_saw_what_its_texts_writer_saw_not_a_cancelled_drafts(workspace: Workspace):
+    def at(hour: int) -> datetime:
+        return datetime(2026, 1, 1, hour, tzinfo=UTC)
+
+    # set to see the previous story in full after the chapter was first written
+    previous = PreviousStory("The Last Witness", ("One.",), True, changes=((at(2), True),))
+    chapter = next(s for s in make_steps(workspace) if s.kind == "chapter")
+    record = StepRecord(
+        step=chapter,
+        status="done",
+        output="Draft.",
+        attempts=1,
+        input_tokens=None,
+        output_tokens=None,
+        started_at=None,
+        finished_at=None,
+        versions=[
+            StepVersion(1, "writer", "a/writer", "Draft.", at(1)),
+            StepVersion(2, "feedback", "a/writer", "Rewritten.", at(3), feedback="Darker."),
+            # Cancel review saves the text from before review again, as a restore with no origin
+            StepVersion(3, "restore", "a/writer", "Draft.", at(4)),
+        ],
+    )
+    assert not chapter_saw_all(previous, record)
 
 
 def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):
