@@ -40,6 +40,30 @@ class Usage(NamedTuple):
     cache_read_tokens: int = 0  # the part of input_tokens served from the provider's cache
 
 
+type TimingGroup = Literal["planning", "chapter", "other"]
+
+
+@dataclass(frozen=True)
+class TimingRow:
+    """
+    Successful writer requests' durations, for one group, model, reasoning and word count.
+
+    A row of `Repository.request_timings`, for the `--timings` report. `group` is `planning`
+    (prompt steps), `chapter` or `other` (Finalise, lore); `reasoning` is the
+    `openrouter_reasoning` setting sent, as JSON (None: none sent); `words` is a chapter's
+    target word count when it was requested (None: not known, or not a chapter).
+    """
+
+    group: TimingGroup
+    model_id: str
+    reasoning: str | None
+    words: int | None
+    requests: int
+    total_ms: int
+    min_ms: int
+    max_ms: int
+
+
 @dataclass(frozen=True)
 class StepSettings:
     """Effective settings for one step, snapshotted at run creation."""

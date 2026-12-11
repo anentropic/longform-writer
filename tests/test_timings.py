@@ -66,7 +66,7 @@ class TestRequestTimings:
 
         rows = repo.request_timings()
 
-        assert sorted((r["group"], r["words"], r["requests"], r["total_ms"]) for r in rows) == [
+        assert sorted((r.group, r.words, r.requests, r.total_ms) for r in rows) == [
             ("chapter", 1000, 1, 30000),
             ("chapter", 2000, 2, 120000),
             ("other", None, 1, 5000),

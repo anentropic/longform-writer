@@ -35,6 +35,7 @@ from longform_writer.domain import (
     StepSettings,
     StepStatus,
     StepVersion,
+    TimingRow,
     Usage,
     VersionSource,
 )
@@ -897,14 +898,12 @@ class Repository:
             ).fetchall()
         return [dict(row) for row in rows]
 
-    def request_timings(self) -> list[dict[str, Any]]:
+    def request_timings(self) -> list[TimingRow]:
         """
         Writer-request durations across all runs, grouped for the `--timings` report.
 
         Only successful requests of a step's own conversation (not editor passes or Revise
-        chats). `group` is `planning` (prompt steps), `chapter` or `other` (Finalise, lore);
-        `words` is a chapter's target word count when it was requested (None: not known);
-        `reasoning` is the `openrouter_reasoning` setting sent, as JSON (None: none sent).
+        chats).
         """
         sql = """
             SELECT
@@ -923,7 +922,7 @@ class Repository:
             GROUP BY "group", m.model_id, reasoning, words
         """
         with self._connect() as conn:
-            return [dict(row) for row in conn.execute(sql).fetchall()]
+            return [TimingRow(**row) for row in conn.execute(sql).fetchall()]
 
     def record_failed_attempt(
         self,
