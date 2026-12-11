@@ -34,6 +34,7 @@ from longform_writer.ui import (
     STORY_GENRE,
     SUGGEST_EDITS,
     WORK_ACTIONS,
+    LoadedEdit,
     StoryGenre,
     _apply_box,
     _comment_box,
@@ -3326,7 +3327,7 @@ class TestEdit:
         assert (shown["text"].value, shown["text"].visible) == (CHAPTER_1, True)
         assert not shown["fields"].visible
         loaded = shown["loaded"]
-        assert loaded == {"index": 3, "text": CHAPTER_1, "fields": False}
+        assert loaded == LoadedEdit(step_index=3, text=CHAPTER_1, fields=False)
 
         save = handler(app, "save_edit")
         with pytest.raises(gr.Error, match="The text is empty"):
@@ -3335,7 +3336,7 @@ class TestEdit:
         assert len(repo.get_steps("run1")[2].versions) == 1
 
         saved = save("run1", loaded, " My own chapter one. ", "", "", "", "")
-        assert saved == {**loaded, "text": "My own chapter one."}
+        assert saved == loaded._replace(text="My own chapter one.")
         chapter1 = repo.get_steps("run1")[2]
         assert chapter1.output == "My own chapter one."
         assert [(v.source, v.model_id) for v in chapter1.versions] == [
@@ -3425,7 +3426,7 @@ class TestEdit:
             title, teaser, synopsis, notes = shown["finalise"]
             assert (title, teaser) == ("The Last Witness", "She solved every case but her own.")
             loaded = shown["loaded"]
-            assert loaded["fields"]
+            assert loaded.fields
 
             save = handler(app, "save_edit")
             with pytest.raises(gr.Error, match="The teaser is 281 characters"):

@@ -234,6 +234,14 @@ class StoryGenre(NamedTuple):
     guidance: tuple[tuple[str, str], ...]  # a tuple: it's held in a gr.State
 
 
+class LoadedEdit(NamedTuple):
+    """What the Edit tab's chosen step held when loaded, to save over (in a gr.State)."""
+
+    step_index: int
+    text: str
+    fields: bool  # Finalise's text, shown in its own fields
+
+
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
     """Gradio's built-in themes by lowercase name (e.g. `soft`, `ocean`, `citrus`)."""
     themes: dict[str, type[gr_themes.Base]] = {}
@@ -841,7 +849,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         with gr.Tab("Edit"):
                             edit_note = gr.Markdown()
                             edit_step = gr.Dropdown([], value=None, label="Step")
-                            # what the chosen step held when loaded: {"index", "text", "fields"}
+                            # what the chosen step held when loaded: a LoadedEdit
                             edit_loaded = gr.State(None)
                             edit_text = gr.Textbox(lines=20, max_lines=60, label="Text")
                             with gr.Column(visible=False) as finalise_fields:
@@ -2547,14 +2555,13 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     *[""] * 4,
                     None,
                 ]
-            loaded = {"index": record.step.index, "text": text}
             parsed = parse_finalise(text) if record.step.kind == "title" else None
             if parsed is None or isinstance(parsed, str):
                 return [
                     gr.Textbox(value=text, visible=True),
                     gr.Column(visible=False),
                     *[""] * 4,
-                    {**loaded, "fields": False},
+                    LoadedEdit(record.step.index, text, fields=False),
                 ]
             return [
                 gr.Textbox(value="", visible=False),
@@ -2563,18 +2570,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 parsed.teaser,
                 parsed.synopsis,
                 parsed.author_notes,
-                {**loaded, "fields": True},
+                LoadedEdit(record.step.index, text, fields=True),
             ]
 
         def save_edit(
             run_id: str | None,
-            loaded: dict[str, Any] | None,
+            loaded: LoadedEdit | None,
             text: str | None,
             title: str | None,
             teaser: str | None,
             synopsis: str | None,
             notes: str | None,
-        ) -> dict[str, Any]:
+        ) -> LoadedEdit:
             """Save the edited text as the step's new version; returns what's now loaded."""
             if not loaded:
                 raise gr.Error("Choose a step to edit")
@@ -2583,18 +2590,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if run is None or run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
                     raise gr.Error("Editing is available once nothing is running for this run")
                 record = next(
-                    (r for r in repo.get_steps(run.id) if r.step.index == loaded["index"]), None
+                    (r for r in repo.get_steps(run.id) if r.step.index == loaded.step_index), None
                 )
                 current = _editable_text(record) if record is not None else None
                 if record is None or current is None:
                     raise gr.Error("This step can't be edited now")
                 label = _edit_label(record)
-                if current != loaded["text"]:
+                if current != loaded.text:
                     raise gr.Error(
                         f"{label} has changed since you opened it. Copy your changes, then "
                         "Discard changes to load the new text"
                     )
-                if loaded["fields"]:
+                if loaded.fields:
                     finalise = _finalise_from_fields(title, teaser, synopsis, notes)
                     if finalise == parse_finalise(current):
                         gr.Info("No changes to save")
@@ -2613,7 +2620,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     finalise = parsed if isinstance(parsed, Finalise) else None
                 repo.edit_step(run.id, record.step.index, output=output, finalise=finalise)
             gr.Info(f"Saved your edit to {label}")
-            return {**loaded, "text": output}
+            return loaded._replace(text=output)
 
         def clear_edit() -> None:
             """Forget the chosen step when another run is selected."""
