@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 
     from longform_writer.config import Workspace
     from longform_writer.db import Repository
-    from longform_writer.domain import RunRecord, StepRecord
+    from longform_writer.domain import RunRecord
 
 pytestmark = pytest.mark.anyio
 

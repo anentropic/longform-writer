@@ -150,13 +150,12 @@ def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
     """
     Whether a sequel's chapter saw its previous story in full when its text was written.
 
-    That's when its writer, or a feedback revision, last wrote it (an edit doesn't change what
-    it was written from); a chapter not written yet will see what it's set to now.
+    That's when its writer, or a feedback revision, wrote its text (`StepRecord.text_origin`:
+    an edit doesn't change what it was written from); a chapter not written yet will see what
+    it's set to now.
     """
-    written = [
-        v for v in record.lineage if v.source in ("writer", "feedback") and v.output is not None
-    ]
-    return previous.sees_all_at(written[-1].created_at) if written else previous.writer_sees_all
+    origin = record.text_origin
+    return previous.sees_all_at(origin.created_at) if origin else previous.writer_sees_all
 
 
 def parts_label(steps: Sequence[PlannedStep]) -> str:

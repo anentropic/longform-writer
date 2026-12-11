@@ -30,7 +30,7 @@ from longform_writer.domain import (
     new_genre_id,
     new_setting_id,
     sampling_label,
-    version_lineage,
+    text_origin,
 )
 from longform_writer.export import (
     FORK_MARK,
@@ -2063,14 +2063,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if origin is None:
                     raise gr.Error(f"There's no version {number} to restore")
                 step = record.step
-                model = next(
-                    (
-                        v.model_id
-                        for v in reversed(version_lineage(written[: origin + 1]))
-                        if v.source in ("writer", "feedback")
-                    ),
-                    step.model_id,
-                )
+                author = text_origin(written[: origin + 1])
+                model = author.model_id if author is not None else step.model_id
                 settings = (
                     with_model(step.settings, model) if model != step.model_id else (step.settings)
                 )
