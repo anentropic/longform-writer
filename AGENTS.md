@@ -113,7 +113,8 @@ Private Python application (not a published library). Docs live in README.md onl
   became rounds), kept for history.
   Restore (`repo.restore_version`) adds a `restore` version recording the version it
   copies (`restored_from`), and puts the step back on the model that wrote it; so does Cancel
-  review for a step that keeps its text. Code that asks
+  review for a step that keeps its text over drafts since (unless the step's reasoning
+  effort doesn't fit that model: it stays, with a warning). Code that asks
   what led to a step's text (feedback rounds, `_base_version`, the draft time, the editor's
   version) reads `StepRecord.lineage`, where such a restore stands for its origin's lineage. Code that
   asks who wrote its text (the editor's writer family, Restore's model, an export's saw-all)

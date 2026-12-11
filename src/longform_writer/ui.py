@@ -2028,17 +2028,18 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             Take the step out of review, keeping its drafts; the run pauses.
 
-            One that keeps the text it had goes back to the model that wrote it, for its
-            feedback and Regenerate, as Restore does: not the cancelled draft's. One written
-            afresh keeps its model, e.g. the one Regenerate was given.
+            One that keeps the text it had, saved again over drafts since, goes back to the
+            model that wrote it, for its feedback and Regenerate, as Restore does: not the
+            cancelled draft's. One with nothing written since keeps the model it was given (e.g.
+            in Step settings), as does one written afresh (e.g. Regenerate's).
             """
             with review_lock:
                 run, record = step_in_review(run_id)
                 step = record.step
                 repo.cancel_review(run.id, step.index)
                 model = step.model_id
-                if record.output is not None:
-                    kept = next(r for r in repo.get_steps(run.id) if r.step.index == step.index)
+                kept = next(r for r in repo.get_steps(run.id) if r.step.index == step.index)
+                if record.output is not None and len(kept.versions) > len(record.versions):
                     model = kept.text_model
                 if model != step.model_id:
                     settings = with_model(step.settings, model)

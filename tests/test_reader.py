@@ -294,6 +294,7 @@ class TestChapter:
         page = page_html(repo, "story/run1/2")
         assert f"<dt>Model</dt><dd>{chapter2.step.model_id}</dd>" in page
         assert "b/other" not in page
+        assert "<dt>Sampling</dt>" not in page  # the step's is b/other's, for its next write
 
     def test_first_and_last_chapters_link_one_way(self, repo: Repository, workspace: Workspace):
         write_story(repo, workspace, "run1", "The Last Witness")

@@ -370,8 +370,10 @@ def chapter_params(run: RunRecord, record: StepRecord) -> list[tuple[str, str]]:
     params = [
         ("Model", record.text_model),
         ("Length", f"{word_count(record.output):,} words (~{asked:,} asked)"),
-        ("Sampling", s.sampling),
     ]
+    # the step's sampling is for its next write: not the text's, on another model since
+    if record.text_model == record.step.model_id:
+        params.append(("Sampling", s.sampling))
     made_by = _made_by(record.versions)
     editors = list(dict.fromkeys(v.model_id for v in made_by if v.source == "editor"))
     if editors:

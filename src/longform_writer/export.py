@@ -64,8 +64,18 @@ def title_of(
 
 
 def models_used(steps: Sequence[StepRecord]) -> list[str]:
-    """The models that wrote the steps' text (else each step's own, for one not written)."""
-    return list(dict.fromkeys(record.text_model for record in steps))
+    """The models that wrote the steps' text (`shown_model`)."""
+    return list(dict.fromkeys(shown_model(record) for record in steps))
+
+
+def shown_model(record: StepRecord) -> str:
+    """
+    The model that wrote a step's text, else (not written yet) the one that will.
+
+    A step not written yet may still have drafts (e.g. after Cancel review): they're to be
+    written again, on the step's own model.
+    """
+    return record.text_model if record.output is not None else record.step.model_id
 
 
 def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: bool = True) -> str:
@@ -242,7 +252,7 @@ def planning_steps(steps: Sequence[StepRecord]) -> list[StepRecord]:
 def planning_step_markdown(record: StepRecord) -> str:
     """A planning step's model and text."""
     output = record.output if record.output is not None else "*(not generated yet)*"
-    return f"*Model: {record.text_model}*\n\n{output}"
+    return f"*Model: {shown_model(record)}*\n\n{output}"
 
 
 _SOURCE_LABELS: dict[VersionSource, str] = {

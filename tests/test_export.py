@@ -245,6 +245,11 @@ async def test_a_steps_model_is_the_one_that_wrote_its_text(repo: Repository, wo
     # its text's model, and the one it's written with next (as its settings)
     assert (meta["steps"][0]["model"], meta["steps"][0]["next_model"]) == ("run/model", "c/draft")
 
+    # cancelled before it was ever accepted: its drafts are to be written again, on c/draft
+    unwritten = dataclasses.replace(cancelled, status="pending", output=None)
+    assert models_used([unwritten]) == ["c/draft"]
+    assert planning_step_markdown(unwritten).startswith("*Model: c/draft*")
+
 
 def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):
     create_run(repo, workspace)

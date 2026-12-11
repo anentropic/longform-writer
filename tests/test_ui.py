@@ -2139,6 +2139,43 @@ class TestReview:
         assert brainstorm.output == brainstorm.versions[0].output
         assert brainstorm.step.model_id == "run/model"  # v1's writer, not the cancelled draft's
 
+    def test_cancel_keeps_a_model_chosen_in_review_with_nothing_written(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ):
+        create_run(repo, workspace)
+        jobs.submit("run1")
+        jobs.wait("run1", timeout=10)
+        app = build_app(workspace, repo, jobs)
+        handler(app, "review_again")("run1", 1)  # Brainstorm, written on run/model
+        handler(app, "save_settings")("run1", REVIEWING, "test/other", *KEEP[1:])
+
+        handler(app, "cancel_review")("run1")
+        brainstorm = repo.get_steps("run1")[0]
+        assert [v.source for v in brainstorm.versions] == ["writer"]  # nothing to undo
+        assert brainstorm.step.model_id == "test/other"  # the user's choice, kept
+
+    def test_cancel_stays_on_the_drafts_model_if_its_writers_wont_take_the_effort(
+        self, repo: Repository, tmp_path: Path
+    ):
+        config = MINIMAL_CONFIG.replace("models:\n", "models:\n  run/model:\n    efforts: [low]\n")
+        workspace = load_workspace(write_workspace(tmp_path, config=config))
+        jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
+        try:
+            create_run(repo, workspace)
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
+            app = build_app(workspace, repo, jobs)
+            send(app, REWRITE, [1], "Darker.", "test/other", "high")  # v2, on test/other
+            jobs.wait("run1", timeout=10)
+
+            with pytest.warns(UserWarning, match="Brainstorm stays on test/other: run/model"):
+                handler(app, "cancel_review")("run1")
+            brainstorm = repo.get_steps("run1")[0]
+            assert brainstorm.output == brainstorm.versions[0].output  # cancelled all the same
+            assert brainstorm.step.model_id == "test/other"
+        finally:
+            jobs.shutdown()
+
     def test_restoring_a_cancelled_reviews_text_goes_back_to_its_writer(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
     ):
