@@ -7,7 +7,7 @@ Private Python application (not a published library). Docs live in README.md onl
 - **Source**: `src/longform_writer/` (entry point: `cli.py`, script `longform-writer`)
 - **Tests**: `tests/`, fixtures in `conftest.py`
 - **Build**: uv + pyproject.toml, uv_build backend
-- **Python**: 3.14, strict type checking
+- **Python**: 3.14, type-checked with ty
 
 ## How It Works
 
