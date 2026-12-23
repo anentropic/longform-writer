@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from longform_writer.domain import RunStatus
 
 
-def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Workspace):
+def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -45,7 +45,7 @@ def test_create_run_round_trips_run_and_steps(repo: Repository, workspace: Works
     assert all(r.status == "pending" and r.output is None for r in records)
 
 
-def test_promote_step_updates_progress(repo: Repository, workspace: Workspace):
+def test_promote_step_updates_progress(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.start_step("run1", 1)
     started = repo.get_steps("run1")[0].started_at
@@ -69,7 +69,9 @@ def test_promote_step_updates_progress(repo: Repository, workspace: Workspace):
     assert run is not None and run.steps_done == 1
 
 
-def test_failed_attempts_accumulate_notes_and_tokens(repo: Repository, workspace: Workspace):
+def test_failed_attempts_accumulate_notes_and_tokens(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     repo.record_failed_attempt("run1", 1, note="attempt 1: no text", usage=Usage(0, 4000))
     repo.record_failed_attempt("run1", 1, note="attempt 2: too short", usage=Usage(5, 0))
@@ -90,7 +92,7 @@ def test_failed_attempts_accumulate_notes_and_tokens(repo: Repository, workspace
 EDITS = [StepEdit(find="Old", replace="New", reason="Fresher.")]
 
 
-def test_versions_round_trip_in_order(repo: Repository, workspace: Workspace):
+def test_versions_round_trip_in_order(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.add_version("run1", 3, source="writer", model_id="run/model", output="Old text.")
     repo.add_version(
@@ -131,7 +133,7 @@ def test_versions_round_trip_in_order(repo: Repository, workspace: Workspace):
     assert all(not r.versions for r in repo.get_steps("run1") if r.step.index != 3)
 
 
-def test_step_status_and_mode(repo: Repository, workspace: Workspace):
+def test_step_status_and_mode(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.set_step_status("run1", 1, "review")
     assert repo.get_steps("run1")[0].status == "review"
@@ -252,7 +254,7 @@ def _old_database(path: Path) -> Path:
     return path
 
 
-def test_migrated_schema_matches_fresh_schema(tmp_path: Path):
+def test_migrated_schema_matches_fresh_schema(tmp_path: Path) -> None:
     Repository(tmp_path / "fresh.db")
     migrated = _old_database(tmp_path / "old.db")
     Repository(migrated)
@@ -261,7 +263,7 @@ def test_migrated_schema_matches_fresh_schema(tmp_path: Path):
         assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
 
 
-def test_migration_keeps_existing_data(tmp_path: Path):
+def test_migration_keeps_existing_data(tmp_path: Path) -> None:
     repo = Repository(_old_database(tmp_path / "old.db"))
     run = repo.get_run("old")
     assert run is not None
@@ -272,24 +274,24 @@ def test_migration_keeps_existing_data(tmp_path: Path):
     assert (step.output, step.attempts, step.notes) == ("Ideas.", 1, [])
 
 
-def test_genres_start_empty(tmp_path: Path):
+def test_genres_start_empty(tmp_path: Path) -> None:
     assert Repository(_old_database(tmp_path / "old.db")).list_genres() == []
     assert Repository(tmp_path / "new.db").list_genres() == []
 
 
 class TestGenres:
-    def test_listed_by_name_in_any_case(self, tmp_path: Path):
+    def test_listed_by_name_in_any_case(self, tmp_path: Path) -> None:
         repo = Repository(tmp_path / "genres.db")
         for name in ("noir", "Gothic", "Western"):
             repo.save_genre(Genre(name, context_name=name))
         assert [g.name for g in repo.list_genres()] == ["Gothic", "noir", "Western"]
 
-    def test_a_new_genre_gets_a_uuid(self):
+    def test_a_new_genre_gets_a_uuid(self) -> None:
         first, second = Genre("Gothic"), Genre("Gothic")
         assert first.id != second.id
         assert uuid.UUID(first.id).version == 4
 
-    def test_saved_by_id_so_renaming_keeps_it(self, repo: Repository):
+    def test_saved_by_id_so_renaming_keeps_it(self, repo: Repository) -> None:
         gothic = Genre(
             "Gothic",
             context_name="gothic horror",
@@ -303,7 +305,7 @@ class TestGenres:
         assert repo.get_genre(gothic.id) == renamed
         assert [g.name for g in repo.list_genres()] == ["Grimdark", "Noir", "Plain"]
 
-    def test_names_are_unique_in_any_case(self, repo: Repository):
+    def test_names_are_unique_in_any_case(self, repo: Repository) -> None:
         with pytest.raises(ValueError, match="already a genre called 'Noir'"):
             repo.save_genre(Genre("NOIR", context_name="noir"))
         with pytest.raises(ValueError, match="already a genre called 'Plain'"):
@@ -315,11 +317,13 @@ class TestGenres:
         repo.save_genre(dataclasses.replace(NOIR, name="NOIR"))  # its own name, in a new case
         assert [g.name for g in repo.list_genres()] == ["NOIR", "Plain"]
 
-    def test_delete(self, repo: Repository):
+    def test_delete(self, repo: Repository) -> None:
         repo.delete_genre(NOIR.id)
         assert [g.name for g in repo.list_genres()] == ["Plain"]
 
-    def test_a_run_keeps_its_own_copy_of_its_genre(self, repo: Repository, workspace: Workspace):
+    def test_a_run_keeps_its_own_copy_of_its_genre(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         create_run(repo, workspace)
         repo.save_genre(dataclasses.replace(NOIR, name="Neo-noir", guidance={}))
         repo.copy_run("run1", "copy1")
@@ -330,19 +334,21 @@ class TestGenres:
             assert (run.genre_id, run.genre_name) == (NOIR.id, "Noir")
             assert run.genre_guidance == NOIR.guidance
 
-    def test_guidance_keeps_its_order(self, repo: Repository):
+    def test_guidance_keeps_its_order(self, repo: Repository) -> None:
         guidance = {"plan": "P.", "brainstorm": "B.", "chapter_last": "L."}
         repo.save_genre(Genre("Gothic", context_name="gothic", guidance=guidance))
         (gothic,) = [g for g in repo.list_genres() if g.name == "Gothic"]
         assert list(gothic.guidance.items()) == list(guidance.items())
 
-    def test_deleting_a_genre_deletes_its_guidance(self, repo: Repository):
+    def test_deleting_a_genre_deletes_its_guidance(self, repo: Repository) -> None:
         repo.delete_genre(NOIR.id)
         with sqlite3.connect(repo.path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM genre_guidance").fetchone() == (0,)
 
 
-def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspace: Workspace):
+def test_upgrade_moves_a_runs_guidance_into_its_table(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     with sqlite3.connect(repo.path) as conn:
         _undo_schema_25(conn)
@@ -360,7 +366,7 @@ def test_upgrade_moves_a_runs_guidance_into_its_table(repo: Repository, workspac
 
 def test_upgrade_gives_chapter_requests_their_chapters_word_count(
     repo: Repository, workspace: Workspace
-):
+) -> None:
     create_run(repo, workspace)
     chapter = next(r.step for r in repo.get_steps("run1") if r.step.kind == "chapter")
     for step_index, conversation in (
@@ -389,7 +395,7 @@ def test_upgrade_gives_chapter_requests_their_chapters_word_count(
     assert [r["words"] for r in rows] == [None, words, None]  # planning, chapter, editor
 
 
-def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = tmp_path / "current.db"
     Repository(path)
     before = _schema(path)
@@ -412,7 +418,7 @@ def test_failed_migration_changes_nothing(tmp_path: Path, monkeypatch: pytest.Mo
 class TestBackup:
     def test_an_upgrade_backs_up_the_database_first(
         self, tmp_path: Path, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
-    ):
+    ) -> None:
         path = tmp_path / "longform.db"
         create_run(Repository(path), workspace)
         monkeypatch.setattr(db, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
@@ -433,7 +439,7 @@ class TestBackup:
 
     def test_taken_holding_the_write_lock(
         self, tmp_path: Path, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
-    ):
+    ) -> None:
         path = tmp_path / "longform.db"
         create_run(Repository(path), workspace)
         monkeypatch.setattr(db, "SCHEMA_VERSION", SCHEMA_VERSION + 1)
@@ -455,19 +461,19 @@ class TestBackup:
         assert locked == [True]
         assert db.backup_path(path, SCHEMA_VERSION).exists()
 
-    def test_none_for_a_new_or_current_database(self, tmp_path: Path):
+    def test_none_for_a_new_or_current_database(self, tmp_path: Path) -> None:
         path = tmp_path / "longform.db"
         Repository(path)
         Repository(path)
         assert sorted(p.name for p in tmp_path.iterdir() if ".bak" in p.name) == []
 
-    def test_an_old_database_is_backed_up_at_its_version(self, tmp_path: Path):
+    def test_an_old_database_is_backed_up_at_its_version(self, tmp_path: Path) -> None:
         path = _old_database(tmp_path / "old.db")
         Repository(path)
         assert db.backup_path(path, 1).exists()  # V1_SCHEMA is version 1
 
 
-def test_refuses_database_from_newer_app(tmp_path: Path):
+def test_refuses_database_from_newer_app(tmp_path: Path) -> None:
     path = tmp_path / "future.db"
     Repository(path)
     with sqlite3.connect(path) as conn:
@@ -484,7 +490,7 @@ FINALISE = Finalise(
 )
 
 
-def test_set_finalise(repo: Repository, workspace: Workspace):
+def test_set_finalise(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.set_finalise("run1", FINALISE)
     run = repo.get_run("run1")
@@ -497,7 +503,7 @@ def test_set_finalise(repo: Repository, workspace: Workspace):
     )
 
 
-def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
+def test_previous_story_round_trips(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     plain = repo.get_run("run1")
     assert plain is not None and plain.previous_story is None
@@ -527,7 +533,7 @@ def test_previous_story_round_trips(repo: Repository, workspace: Workspace):
     hash(sequel.previous_story)  # Gradio hashes it in a gr.State
 
 
-def test_background_round_trips(repo: Repository, workspace: Workspace):
+def test_background_round_trips(repo: Repository, workspace: Workspace) -> None:
     repo.create_run(
         NewRun(
             id="run1",
@@ -546,7 +552,7 @@ def test_background_round_trips(repo: Repository, workspace: Workspace):
     assert run is not None and run.background == "Part one ended in fire."
 
 
-def test_status_timestamps(repo: Repository, workspace: Workspace):
+def test_status_timestamps(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.set_status("run1", "running")
     running = repo.get_run("run1")
@@ -566,13 +572,13 @@ def test_status_timestamps(repo: Repository, workspace: Workspace):
     assert resumed.started_at == running.started_at
 
 
-def test_list_runs_newest_first(repo: Repository, workspace: Workspace):
+def test_list_runs_newest_first(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace, "older")
     create_run(repo, workspace, "newer")
     assert [r.id for r in repo.list_runs()] == ["newer", "older"]
 
 
-def test_stale_active_runs_marked_interrupted(repo: Repository, workspace: Workspace):
+def test_stale_active_runs_marked_interrupted(repo: Repository, workspace: Workspace) -> None:
     statuses: list[tuple[str, RunStatus]] = [("a", "running"), ("b", "pending"), ("c", "completed")]
     for run_id, status in statuses:
         create_run(repo, workspace, run_id)
@@ -585,7 +591,7 @@ def test_stale_active_runs_marked_interrupted(repo: Repository, workspace: Works
     }
 
 
-def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
+def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     assert repo.run_exists("run1")
     repo.delete_run("run1")
@@ -594,7 +600,9 @@ def test_delete_cascades_to_steps(repo: Repository, workspace: Workspace):
     assert repo.get_steps("run1") == []
 
 
-def test_copy_run_copies_everything_and_stands_alone(repo: Repository, workspace: Workspace):
+def test_copy_run_copies_everything_and_stands_alone(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     repo.add_version("run1", 3, source="writer", model_id="run/model", output="Chapter one.")
     repo.promote_step("run1", 3, output="Chapter one.")
@@ -626,7 +634,9 @@ def test_copy_run_copies_everything_and_stands_alone(repo: Repository, workspace
     assert len(repo.get_rounds("run2")[0].edits) == 1
 
 
-def test_fork_run_keeps_a_steps_text_from_before_versions(repo: Repository, workspace: Workspace):
+def test_fork_run_keeps_a_steps_text_from_before_versions(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     finish_run(repo)  # outputs with no versions, as before versions were kept
     repo.set_finalise("run1", Finalise("Title", "Teaser.", "Synopsis.", "Notes."))
@@ -640,7 +650,9 @@ def test_fork_run_keeps_a_steps_text_from_before_versions(repo: Repository, work
     assert [(v.source, v.output) for v in chapter1.versions] == [("writer", "Done.")]
 
 
-def test_review_step_keeps_its_text_and_the_steps_after_it(repo: Repository, workspace: Workspace):
+def test_review_step_keeps_its_text_and_the_steps_after_it(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     finish_run(repo)  # outputs with no versions, as before versions were kept
     repo.set_status("run1", "completed")
@@ -655,7 +667,7 @@ def test_review_step_keeps_its_text_and_the_steps_after_it(repo: Repository, wor
     assert steps[:2] == before[:2] and steps[3:] == before[3:]
 
 
-def test_replace_steps_from(repo: Repository, workspace: Workspace):
+def test_replace_steps_from(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.promote_step("run1", 5, output="Old ending.")
     last = repo.get_steps("run1")[-1].step
@@ -673,7 +685,7 @@ def test_replace_steps_from(repo: Repository, workspace: Workspace):
     assert run is not None and (run.steps_done, run.steps_total) == (0, 6)
 
 
-def test_promote_step_saves_finalise_with_the_step(repo: Repository, workspace: Workspace):
+def test_promote_step_saves_finalise_with_the_step(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.promote_step("run1", 1, output="Title: ...", finalise=FINALISE)
     run = repo.get_run("run1")
@@ -686,7 +698,7 @@ def test_promote_step_saves_finalise_with_the_step(repo: Repository, workspace: 
     )
 
 
-def test_edit_step_saves_a_manual_version(repo: Repository, workspace: Workspace):
+def test_edit_step_saves_a_manual_version(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     # written before versions were recorded: its text is kept as the first version
     repo.promote_step("run1", 1, output="Title: ...")
@@ -708,7 +720,7 @@ def test_edit_step_saves_a_manual_version(repo: Repository, workspace: Workspace
     assert (plan.status, plan.output, plan.versions[-1].output) == ("review", None, "My plan.")
 
 
-def test_versions_go_with_their_steps(repo: Repository, workspace: Workspace):
+def test_versions_go_with_their_steps(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     for index in (4, 5):
         repo.add_version("run1", index, source="writer", model_id="m", output="Draft.")
@@ -721,7 +733,7 @@ def test_versions_go_with_their_steps(repo: Repository, workspace: Workspace):
         assert conn.execute("SELECT COUNT(*) FROM step_versions").fetchone()[0] == 0
 
 
-def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
+def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace) -> None:
     editor = EditorSettings(
         model_id="ed/model",
         instructions="Edit it.",
@@ -751,7 +763,9 @@ def test_mode_and_editor_round_trip(repo: Repository, workspace: Workspace):
     assert plain is not None and (plain.mode, plain.editor) == ("one-shot", None)
 
 
-def test_an_editor_from_before_styles_is_the_standard_one(repo: Repository, workspace: Workspace):
+def test_an_editor_from_before_styles_is_the_standard_one(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace, editor=make_editor(workspace, style="deslop"))
     run = repo.get_run("run1")
     assert run is not None and run.editor is not None and run.editor.style == "deslop"
@@ -761,7 +775,7 @@ def test_an_editor_from_before_styles_is_the_standard_one(repo: Repository, work
     assert run is not None and run.editor is not None and run.editor.style == "standard"
 
 
-def test_revision_rounds_round_trip(repo: Repository, workspace: Workspace):
+def test_revision_rounds_round_trip(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     chat = repo.start_round("run1", "chat", "rev/model", request="Shorter, please.")
     repo.add_round_edits("run1", chat, [(3, EDITS[0])])
@@ -790,7 +804,7 @@ def test_revision_rounds_round_trip(repo: Repository, workspace: Workspace):
             assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
 
 
-def test_apply_round_saves_versions_and_decisions(repo: Repository, workspace: Workspace):
+def test_apply_round_saves_versions_and_decisions(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     repo.promote_step("run1", 3, output="Old text.")
     number = repo.start_round("run1", "chat", "rev/model", request="Fix.")
@@ -818,7 +832,9 @@ def test_apply_round_saves_versions_and_decisions(repo: Repository, workspace: W
     assert current.applied_at is not None
 
 
-def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspace: Workspace):
+def test_migration_backfills_when_rounds_were_applied(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     repo.add_version("run1", 3, source="writer", model_id="m", output="Old text.")
     repo.promote_step("run1", 3, output="Old text.")
@@ -880,7 +896,7 @@ def test_migration_backfills_when_rounds_were_applied(repo: Repository, workspac
 class TestPublished:
     def test_set_published_dates_it_once_and_unpublishing_clears_it(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)
         run = repo.get_run("run1")
         assert run is not None and run.published_at is None
@@ -899,7 +915,7 @@ class TestPublished:
 
     def test_edited_at_is_the_latest_version_with_text(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)
         run = repo.get_run("run1")
         assert run is not None and run.edited_at is None
@@ -917,7 +933,9 @@ class TestPublished:
         assert revised is not None and revised.edited_at is not None
         assert revised.edited_at > written.edited_at
 
-    def test_copies_and_forks_start_unpublished(self, repo: Repository, workspace: Workspace):
+    def test_copies_and_forks_start_unpublished(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         create_run(repo, workspace)
         finish_run(repo)
         repo.set_published("run1", True)
@@ -931,7 +949,7 @@ class TestPublished:
 
     def test_migration_links_older_sequels_to_their_previous_story(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace, "older")
         repo.set_finalise("older", FINALISE)
         create_run(repo, workspace, "first")
@@ -986,7 +1004,7 @@ class TestPublished:
 
     def test_migration_dates_copies_by_their_original_and_versions_by_their_text(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)
         repo.add_version("run1", 1, source="writer", model_id="m", output="Plan.")
         repo.add_feedback("run1", 1, model_id="m", feedback="More.", prompt="More.")
@@ -1059,7 +1077,9 @@ def _pending_editor_pass(
 
 
 class TestEditorPassesInReviewBecomeRounds:
-    def test_one_awaiting_a_decision_is_a_ready_round(self, repo: Repository, workspace: Workspace):
+    def test_one_awaiting_a_decision_is_a_ready_round(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         repo.add_version("run1", 3, source="writer", model_id="m", output="One two.")
         repo.set_step_status("run1", 3, "review")
@@ -1098,7 +1118,9 @@ class TestEditorPassesInReviewBecomeRounds:
         assert [v.source for v in chapter.versions] == ["writer"]  # the pass is the round's
         assert chapter.accepting  # still accepted once it's decided
 
-    def test_one_the_editor_hadnt_finished_is_failed(self, repo: Repository, workspace: Workspace):
+    def test_one_the_editor_hadnt_finished_is_failed(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         repo.add_version("run1", 3, source="writer", model_id="m", output="One two.")
         repo.set_step_status("run1", 3, "review")

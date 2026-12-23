@@ -38,20 +38,20 @@ def edit(find: str, replace: str = "X") -> Edit:
 
 
 class TestCheckEdits:
-    def test_unique_non_overlapping_edits_are_fine(self):
+    def test_unique_non_overlapping_edits_are_fine(self) -> None:
         assert check_edits(CHAPTER, [edit("She waited."), edit("harder")]) == {}
 
-    def test_missing_and_repeated_finds(self):
+    def test_missing_and_repeated_finds(self) -> None:
         assert check_edits(CHAPTER, [edit("Snow fell."), edit("Rain fell")]) == {
             0: "('Snow fell.'): not found in the chapter",
             1: "('Rain fell'): occurs 2 times",
         }
 
-    def test_overlapping_edits_report_the_later_one(self):
+    def test_overlapping_edits_report_the_later_one(self) -> None:
         problems = check_edits(CHAPTER, [edit("She waited. Rain"), edit("waited")])
         assert problems == {1: "('waited'): overlaps edit 1"}
 
-    def test_overlaps_are_checked_against_every_earlier_edit(self):
+    def test_overlaps_are_checked_against_every_earlier_edit(self) -> None:
         # BC and EF don't overlap each other, but EF overlaps the first edit too
         edits = [edit("ABCDEFGH"), edit("BC"), edit("EF")]
         assert check_edits("ABCDEFGHIJ", edits) == {
@@ -62,7 +62,7 @@ class TestCheckEdits:
         assert apply_edits("ABCDEFGHIJ", usable) == "XIJ"
 
 
-def test_apply_edits_keeps_untouched_text():
+def test_apply_edits_keeps_untouched_text() -> None:
     edits = [
         StepEdit(find="harder", replace="hard", reason="Simpler."),
         StepEdit(find="She waited. ", replace="", reason="Cut."),
@@ -71,7 +71,7 @@ def test_apply_edits_keeps_untouched_text():
 
 
 @pytest.mark.anyio
-async def test_validator_asks_again_until_every_edit_applies():
+async def test_validator_asks_again_until_every_edit_applies() -> None:
     replies = iter(
         [
             [{"find": "Snow fell.", "replace": "X", "reason": "R."}],
@@ -112,7 +112,7 @@ def records(workspace: Workspace) -> list[StepRecord]:
     ]
 
 
-def test_editor_message_has_context_steps_and_recent_chapters(tmp_path: Path):
+def test_editor_message_has_context_steps_and_recent_chapters(tmp_path: Path) -> None:
     config = MINIMAL_CONFIG + "editor:\n  context_steps: [plan]\n  recent_chapters: 1\n"
     workspace = load_workspace(write_workspace(tmp_path, config=config))
     steps = records(workspace)
@@ -124,7 +124,7 @@ def test_editor_message_has_context_steps_and_recent_chapters(tmp_path: Path):
     )
 
 
-def test_editor_message_without_context(workspace: Workspace):
+def test_editor_message_without_context(workspace: Workspace) -> None:
     steps = records(workspace)
     editor = make_editor(workspace)
     assert (editor.context_steps, editor.recent_chapters) == ([], 2)
@@ -136,7 +136,7 @@ def test_editor_message_without_context(workspace: Workspace):
 class TestDeslop:
     """The deslop style: the scanner's report with the chapter, its edits scanned again."""
 
-    def test_message_has_the_scanners_report_after_the_chapter(self, workspace: Workspace):
+    def test_message_has_the_scanners_report_after_the_chapter(self, workspace: Workspace) -> None:
         steps = records(workspace)
         editor = make_editor(workspace, style="deslop")
         message = editor_message(
@@ -148,19 +148,19 @@ class TestDeslop:
         assert scan.endswith("```\n\n# The author's note\n\nMind the bar.")
         assert editor.instructions == "De-slop this Noir chapter."
 
-    def test_a_redo_gets_no_report(self, workspace: Workspace):
+    def test_a_redo_gets_no_report(self, workspace: Workspace) -> None:
         steps = records(workspace)
         editor = make_editor(workspace, style="deslop")
         message = editor_message(steps, steps[-1], PLAIN, editor, redo="Again, please.")
         assert SCAN_HEADING not in message
 
-    def test_the_standard_style_gets_no_report(self, workspace: Workspace):
+    def test_the_standard_style_gets_no_report(self, workspace: Workspace) -> None:
         steps = records(workspace)
         message = editor_message(steps, steps[-1], PLAIN, make_editor(workspace))
         assert SCAN_HEADING not in message
 
     @pytest.mark.anyio
-    async def test_regressions_are_sent_back_once(self):
+    async def test_regressions_are_sent_back_once(self) -> None:
         slop = {
             "find": "He didn't stand.",
             "replace": "He didn't stand, leaning back, a testament to the unspoken bond.",
@@ -186,7 +186,7 @@ class TestDeslop:
         assert "gpt tells added: " in retries[0] and "'a testament to'" in retries[0]
 
     @pytest.mark.anyio
-    async def test_edits_that_add_nothing_flagged_go_through(self):
+    async def test_edits_that_add_nothing_flagged_go_through(self) -> None:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             edit = {"find": "He didn't stand.", "replace": "He stayed sitting.", "reason": "R."}
             return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, {"edits": [edit]})])
@@ -196,7 +196,7 @@ class TestDeslop:
         assert len(result.output.edits) == 1 and not check.rechecked
 
 
-def test_a_chapters_author_is_the_model_that_wrote_its_text(workspace: Workspace):
+def test_a_chapters_author_is_the_model_that_wrote_its_text(workspace: Workspace) -> None:
     record = records(workspace)[2]
     assert record.text_model == record.step.model_id  # no versions: the step's
     versions = [
@@ -208,7 +208,7 @@ def test_a_chapters_author_is_the_model_that_wrote_its_text(workspace: Workspace
     assert moved.text_model == "a/writer"
 
 
-def test_a_cancelled_drafts_model_isnt_the_authors(workspace: Workspace):
+def test_a_cancelled_drafts_model_isnt_the_authors(workspace: Workspace) -> None:
     # Cancel review saves the text from before review again, as a restore with no origin
     versions = [
         StepVersion(1, "writer", "a/writer", "Draft.", NOW),

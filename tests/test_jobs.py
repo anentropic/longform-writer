@@ -51,7 +51,7 @@ def status(repo: Repository, run_id: str) -> str:
     return run.status
 
 
-def test_submit_runs_to_completion(repo: Repository, workspace: Workspace):
+def test_submit_runs_to_completion(repo: Repository, workspace: Workspace) -> None:
     jobs = JobManager(repo, FakeLLM(), max_concurrent=2)
     try:
         create_run(repo, workspace)
@@ -63,7 +63,7 @@ def test_submit_runs_to_completion(repo: Repository, workspace: Workspace):
         jobs.shutdown()
 
 
-def test_cancel_running_job(repo: Repository, workspace: Workspace):
+def test_cancel_running_job(repo: Repository, workspace: Workspace) -> None:
     llm = BlockingLLM()
     jobs = JobManager(repo, llm, max_concurrent=1)
     try:
@@ -80,7 +80,7 @@ def test_cancel_running_job(repo: Repository, workspace: Workspace):
         jobs.shutdown()
 
 
-def test_cancel_queued_job(repo: Repository, workspace: Workspace):
+def test_cancel_queued_job(repo: Repository, workspace: Workspace) -> None:
     llm = BlockingLLM()
     jobs = JobManager(repo, llm, max_concurrent=1)
     try:
@@ -100,7 +100,7 @@ def test_cancel_queued_job(repo: Repository, workspace: Workspace):
         jobs.shutdown()
 
 
-def test_resume_after_cancel_completes(repo: Repository, workspace: Workspace):
+def test_resume_after_cancel_completes(repo: Repository, workspace: Workspace) -> None:
     llm = BlockingLLM()
     jobs = JobManager(repo, llm, max_concurrent=1)
     try:
@@ -118,7 +118,7 @@ def test_resume_after_cancel_completes(repo: Repository, workspace: Workspace):
         jobs.shutdown()
 
 
-def test_shutdown_leaves_runs_interrupted(repo: Repository, workspace: Workspace):
+def test_shutdown_leaves_runs_interrupted(repo: Repository, workspace: Workspace) -> None:
     llm = BlockingLLM()
     jobs = JobManager(repo, llm, max_concurrent=1)
     create_run(repo, workspace)
@@ -128,7 +128,7 @@ def test_shutdown_leaves_runs_interrupted(repo: Repository, workspace: Workspace
     assert status(repo, "run1") == "interrupted"
 
 
-def test_shutdown_leaves_queued_runs_interrupted(repo: Repository, workspace: Workspace):
+def test_shutdown_leaves_queued_runs_interrupted(repo: Repository, workspace: Workspace) -> None:
     llm = BlockingLLM()
     jobs = JobManager(repo, llm, max_concurrent=1)
     create_run(repo, workspace, "first")
@@ -141,7 +141,7 @@ def test_shutdown_leaves_queued_runs_interrupted(repo: Repository, workspace: Wo
     assert status(repo, "queued") == "interrupted"
 
 
-def test_revision_work_leaves_the_run_status_alone(repo: Repository, workspace: Workspace):
+def test_revision_work_leaves_the_run_status_alone(repo: Repository, workspace: Workspace) -> None:
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
     try:
         create_run(repo, workspace)
@@ -171,7 +171,7 @@ def test_revision_work_leaves_the_run_status_alone(repo: Repository, workspace: 
         jobs.shutdown()
 
 
-def test_revision_cancelled_while_queued_cleans_up(repo: Repository, workspace: Workspace):
+def test_revision_cancelled_while_queued_cleans_up(repo: Repository, workspace: Workspace) -> None:
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
     try:
         for run_id in ("busy", "queued"):
@@ -200,7 +200,7 @@ def test_revision_cancelled_while_queued_cleans_up(repo: Repository, workspace: 
         jobs.shutdown()
 
 
-def test_revision_work_then_starts_another_job(repo: Repository, workspace: Workspace):
+def test_revision_work_then_starts_another_job(repo: Repository, workspace: Workspace) -> None:
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
     try:
         create_run(repo, workspace)
@@ -224,7 +224,7 @@ def test_revision_work_then_starts_another_job(repo: Repository, workspace: Work
 
 def test_revision_work_that_fails_or_is_cancelled_is_not_followed(
     repo: Repository, workspace: Workspace
-):
+) -> None:
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
     try:
         create_run(repo, workspace)

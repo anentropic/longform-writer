@@ -94,12 +94,12 @@ def new_run(
 class TestConfig:
     PROMPTS = {**MINIMAL_PROMPTS, "lore": "Lore.", "more": "More."}  # noqa: RUF012
 
-    def test_it_must_come_after_the_chapters(self, tmp_path: Path):
+    def test_it_must_come_after_the_chapters(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG.replace("pipeline:\n", "pipeline:\n  lore:\n    type: story_lore\n")
         with pytest.raises(ConfigError, match="`type: story_lore` step must come after"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=self.PROMPTS))
 
-    def test_at_most_one(self, tmp_path: Path):
+    def test_at_most_one(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG + "  lore:\n    type: story_lore\n  more:\n    type: story_lore\n"
         with pytest.raises(ConfigError, match="at most one `type: story_lore` step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=self.PROMPTS))
@@ -108,7 +108,7 @@ class TestConfig:
 @pytest.mark.anyio
 async def test_it_is_written_by_the_writer_from_the_whole_story(
     repo: Repository, lore_workspace: Workspace
-):
+) -> None:
     run_id = new_run(repo, lore_workspace)
     llm = lore_llm()
     await generate_run(run_id, repo, llm)
@@ -130,14 +130,14 @@ async def test_it_is_written_by_the_writer_from_the_whole_story(
     assert prompts[-2:] == ["Title it.", "Gather the lore."]
 
 
-def test_none_until_it_is_written(repo: Repository, lore_workspace: Workspace):
+def test_none_until_it_is_written(repo: Repository, lore_workspace: Workspace) -> None:
     assert story_lore(repo.get_steps(new_run(repo, lore_workspace))) is None
 
 
 @pytest.mark.anyio
 async def test_a_sequel_carries_it_forward(
     repo: Repository, lore_workspace: Workspace, jobs: JobManager
-):
+) -> None:
     await generate_run(new_run(repo, lore_workspace), repo, lore_llm())
     app = build_app(lore_workspace, repo, jobs)
 
@@ -159,7 +159,9 @@ async def test_a_sequel_carries_it_forward(
 
 
 @pytest.mark.anyio
-async def test_it_goes_stale_when_a_chapter_changes(repo: Repository, lore_workspace: Workspace):
+async def test_it_goes_stale_when_a_chapter_changes(
+    repo: Repository, lore_workspace: Workspace
+) -> None:
     run_id = new_run(repo, lore_workspace)
     await generate_run(run_id, repo, lore_llm())
     assert stale_after_chapters(repo.get_steps(run_id)) == []
@@ -177,7 +179,7 @@ async def test_it_goes_stale_when_a_chapter_changes(repo: Repository, lore_works
 @pytest.mark.anyio
 async def test_a_sequel_warns_of_a_stale_one(
     repo: Repository, lore_workspace: Workspace, jobs: JobManager
-):
+) -> None:
     run_id = new_run(repo, lore_workspace)
     await generate_run(run_id, repo, lore_llm())
     number = repo.start_round(run_id, "chat", "rev/model", request="Fix it.")
@@ -193,7 +195,7 @@ async def test_a_sequel_warns_of_a_stale_one(
 @pytest.mark.anyio
 async def test_continue_adds_it_to_an_older_story(
     repo: Repository, lore_workspace: Workspace, title_workspace: Workspace
-):
+) -> None:
     run_id = new_run(repo, title_workspace)
     await generate_run(run_id, repo, lore_llm())
     run, steps = repo.get_run(run_id), repo.get_steps(run_id)
@@ -204,7 +206,7 @@ async def test_continue_adds_it_to_an_older_story(
     assert [(s.kind, s.label) for s in added] == [("story_lore", "Story lore")]
 
 
-def test_its_own_min_response_chars(tmp_path: Path):
+def test_its_own_min_response_chars(tmp_path: Path) -> None:
     config = STORY_LORE_CONFIG.replace(
         "    type: story_lore\n", "    type: story_lore\n    min_response_chars: 200\n"
     )
@@ -221,7 +223,7 @@ def test_its_own_min_response_chars(tmp_path: Path):
 
 
 @pytest.mark.anyio
-async def test_a_short_one_is_fine(repo: Repository, lore_workspace: Workspace):
+async def test_a_short_one_is_fine(repo: Repository, lore_workspace: Workspace) -> None:
     run_id = new_run(repo, lore_workspace)
     await generate_run(run_id, repo, lore_llm("- A tower (ch. 2)."))
     run = repo.get_run(run_id)

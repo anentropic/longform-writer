@@ -80,7 +80,7 @@ if TYPE_CHECKING:
 
 
 class TestPlanSteps:
-    def test_expands_chapters_with_first_middle_last_prompts(self, workspace: Workspace):
+    def test_expands_chapters_with_first_middle_last_prompts(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, n_chapters=4)
         assert [(s.index, s.name, s.kind, s.label, s.prompt_name) for s in steps] == [
             (1, "brainstorm", "prompt", "Brainstorm", "brainstorm"),
@@ -93,7 +93,7 @@ class TestPlanSteps:
         assert [s.chapter_number for s in steps[2:]] == [1, 2, 3, 4]
         assert steps[4].prompt == "Write chapter 3."
 
-    def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace):
+    def test_long_chapters_get_max_tokens_for_their_length(self, workspace: Workspace) -> None:
         def max_tokens(words: int, limit: int | None = 8000) -> list[int | None]:
             settings = workspace.config.run_defaults.model_copy(
                 update={"words_per_chapter": words, "max_tokens": limit}
@@ -114,42 +114,42 @@ class TestPlanSteps:
         # no limit stays no limit
         assert max_tokens(4000, None) == [None] * 5
 
-    def test_two_chapters_use_first_and_last(self, workspace: Workspace):
+    def test_two_chapters_use_first_and_last(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, n_chapters=2)
         assert [s.prompt_name for s in steps if s.kind == "chapter"] == [
             "chapter_first",
             "chapter_last",
         ]
 
-    def test_substitutes_genre_story_and_settings(self, workspace: Workspace):
+    def test_substitutes_genre_story_and_settings(self, workspace: Workspace) -> None:
         brainstorm = make_steps(workspace)[0].prompt
         assert brainstorm.startswith("Genre: Noir\n\nGenre guidance (Noir):\nRain and regret.")
         assert "Prompt: A detective who is also the victim.\n" in brainstorm
         assert "Plan 3 chapters of 1000 words." in brainstorm
 
-    def test_empty_guidance_slot_leaves_no_trace(self, workspace: Workspace):
+    def test_empty_guidance_slot_leaves_no_trace(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, genre="Plain")
         assert steps[0].prompt.startswith("Genre: Plain\n\nPrompt:")
         assert steps[1].prompt == "Make the plan."
         assert all("Genre guidance" not in s.prompt for s in steps)
 
-    def test_background_comes_before_the_story_prompt(self, workspace: Workspace):
+    def test_background_comes_before_the_story_prompt(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, genre="Plain", background="  Part one ended in fire.\n")
         assert steps[0].prompt.startswith(
             "Genre: Plain\n\nBackground context:\n\nPart one ended in fire.\n\nPrompt:"
         )
         assert all("Background context" not in s.prompt for s in steps[1:])
 
-    def test_empty_background_leaves_no_trace(self, workspace: Workspace):
+    def test_empty_background_leaves_no_trace(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, background="  ")
         assert all("Background context" not in s.prompt for s in steps)
 
-    def test_guidance_targets_individual_chapter_prompts(self, workspace: Workspace):
+    def test_guidance_targets_individual_chapter_prompts(self, workspace: Workspace) -> None:
         steps = make_steps(workspace)
         assert steps[-1].prompt == "Finish with chapter 3.\n\nGenre guidance (Noir):\nEnd badly."
         assert "Genre guidance" not in steps[-2].prompt
 
-    def test_model_priority_override_then_config_then_default(self, workspace: Workspace):
+    def test_model_priority_override_then_config_then_default(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, overrides={"brainstorm": "ui/override"})
         models = {s.name: s.model_id for s in steps}
         assert models == {
@@ -160,7 +160,7 @@ class TestPlanSteps:
 
     def test_planner_model_for_every_step_but_the_chapters_and_finalise(
         self, title_workspace: Workspace
-    ):
+    ) -> None:
         steps = plan_steps(
             title_workspace,
             genre_name="Noir",
@@ -178,7 +178,7 @@ class TestPlanSteps:
             ("Title", "writer/model"),  # Finalise uses the writer
         ]
 
-    def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path):
+    def test_a_steps_own_reasoning_replaces_its_roles(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG.replace(
             "    temperature: 0.3\n", "    temperature: 0.3\n    reasoning: high\n"
         )
@@ -197,12 +197,12 @@ class TestPlanSteps:
         # the plan's own, from step config; the rest, their role's (the run's)
         assert [s.settings.reasoning for s in steps] == ["low", "high", "none", "none", "none"]
 
-    def test_override_applies_to_all_chapters(self, workspace: Workspace):
+    def test_override_applies_to_all_chapters(self, workspace: Workspace) -> None:
         steps = make_steps(workspace, overrides={"plan": "ui/plan", "chapters": "ui/chapters"})
         assert steps[1].model_id == "ui/plan"
         assert {s.model_id for s in steps if s.kind == "chapter"} == {"ui/chapters"}
 
-    def test_step_settings_override_run_settings(self, workspace: Workspace):
+    def test_step_settings_override_run_settings(self, workspace: Workspace) -> None:
         brainstorm, plan, *_ = make_steps(workspace)
         assert brainstorm.settings.temperature == 0.7
         assert plan.settings.temperature == 0.3
@@ -210,7 +210,7 @@ class TestPlanSteps:
         assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
         assert brainstorm.settings.extras == {}
 
-    def test_run_reasoning_efforts_by_role(self, workspace: Workspace):
+    def test_run_reasoning_efforts_by_role(self, workspace: Workspace) -> None:
         settings = workspace.config.run_defaults.model_copy(
             update={"planner_reasoning": "high", "writer_reasoning": "none"}
         )
@@ -229,7 +229,7 @@ class TestPlanSteps:
         plan = steps[1]  # its own model's setting is kept, for steps without an effort
         assert plan.settings.extras == {"openrouter_reasoning": {"effort": "low"}}
 
-    def test_custom_step_after_chapters(self, tmp_path: Path):
+    def test_custom_step_after_chapters(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG + "  titles:\n    min_response_chars: 1\n"
         prompts = {**MINIMAL_PROMPTS, "titles": "Title the {n_chapters} chapters."}
         workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
@@ -257,7 +257,7 @@ def record(step: PlannedStep, output: str | None) -> StepRecord:
 
 
 class TestBuildHistory:
-    def test_alternates_prompts_and_outputs_before_step(self, workspace: Workspace):
+    def test_alternates_prompts_and_outputs_before_step(self, workspace: Workspace) -> None:
         steps = make_steps(workspace)
         records = [record(s, f"out {s.index}") for s in steps[:2]] + [record(steps[2], None)]
         history = build_history(records, upto=3)
@@ -267,7 +267,7 @@ class TestBuildHistory:
         assert isinstance(response, ModelResponse)
         assert response.parts == [TextPart("out 2")]
 
-    def test_missing_earlier_output_is_an_error(self, workspace: Workspace):
+    def test_missing_earlier_output_is_an_error(self, workspace: Workspace) -> None:
         steps = make_steps(workspace)
         records = [record(steps[0], None), record(steps[1], None)]
         with pytest.raises(StepFailedError, match="earlier step 1 has no output"):
@@ -286,7 +286,7 @@ class TestBuildHistory:
         ("  Story with <b>tags</b>.  ", "Story with <b>tags</b>."),
     ],
 )
-def test_clean_output(raw: str, expected: str):
+def test_clean_output(raw: str, expected: str) -> None:
     assert clean_output(raw) == expected
 
 
@@ -298,7 +298,7 @@ async def no_sleep(_: float) -> None:
 class TestGenerateRun:
     async def test_completes_all_steps_with_full_history(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace)
         await generate_run(run_id, repo, fake_llm)
 
@@ -318,7 +318,7 @@ class TestGenerateRun:
 
     async def test_response_of_exactly_min_length_is_accepted(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         # the fixture's min_response_chars is 5
         llm = FakeLLM(reply=lambda _m, p: "12345" if p.startswith("Genre") else p)
         run_id = create_run(repo, workspace)
@@ -327,7 +327,9 @@ class TestGenerateRun:
         brainstorm = repo.get_steps(run_id)[0]
         assert (brainstorm.output, brainstorm.attempts) == ("12345", 1)
 
-    async def test_short_responses_are_retried(self, repo: Repository, workspace: Workspace):
+    async def test_short_responses_are_retried(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         replies = iter(["no", "nope", "A proper response."])
         llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p)
         run_id = create_run(repo, workspace)
@@ -343,7 +345,7 @@ class TestGenerateRun:
 
     async def test_a_short_reply_is_quoted_on_one_line_and_cut_short(
         self, repo: Repository, tmp_path: Path
-    ):
+    ) -> None:
         config = MINIMAL_CONFIG.replace("min_response_chars: 5", "min_response_chars: 1000")
         workspace = load_workspace(write_workspace(tmp_path, config=config))
         refusal = "I can't help\n\nwith that. " + "Sorry. " * 40
@@ -359,7 +361,7 @@ class TestGenerateRun:
 
     async def test_each_request_names_its_session_and_versions_keep_their_provider(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         sessions: list[object] = []
         cut_off = [True]
 
@@ -395,7 +397,7 @@ class TestGenerateRun:
     )
     async def test_truncated_responses_are_retried(
         self, repo: Repository, request: pytest.FixtureRequest, workspace_name: str, limit: str
-    ):
+    ) -> None:
         workspace: Workspace = request.getfixturevalue(workspace_name)
         truncate = [True]
 
@@ -444,7 +446,7 @@ class TestGenerateRun:
         workspace_name: str,
         limit: str,
         hint: str,
-    ):
+    ) -> None:
         workspace: Workspace = request.getfixturevalue(workspace_name)
 
         def all_reasoning(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -469,7 +471,7 @@ class TestGenerateRun:
 
     async def test_attempt_numbers_continue_across_resumes(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         tiny = FakeLLM(reply=lambda _m, p: "x" if p.startswith("Genre") else p)
         run_id = create_run(repo, workspace)
         await generate_run(run_id, repo, tiny)
@@ -479,7 +481,9 @@ class TestGenerateRun:
         assert brainstorm.attempts == 4
         assert brainstorm.notes[-1].startswith("attempt 3: ")
 
-    async def test_fails_when_retries_exhausted(self, repo: Repository, workspace: Workspace):
+    async def test_fails_when_retries_exhausted(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         llm = FakeLLM(reply=lambda _m, p: "tiny" if p.startswith("Make") else p)
         run_id = create_run(repo, workspace)
         await generate_run(run_id, repo, llm)
@@ -492,7 +496,7 @@ class TestGenerateRun:
 
     async def test_resume_skips_completed_steps(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         failing = FakeLLM(reply=lambda _m, p: "x" if p.startswith("Write chapter 1") else p)
         run_id = create_run(repo, workspace)
         await generate_run(run_id, repo, failing)
@@ -506,7 +510,9 @@ class TestGenerateRun:
         _, first_resumed = fake_llm.calls[0]
         assert len(first_resumed) == 5  # brainstorm + plan replayed from the DB
 
-    async def test_transient_http_errors_are_retried(self, repo: Repository, workspace: Workspace):
+    async def test_transient_http_errors_are_retried(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         errors = [503, 429]
         delays: list[float] = []
 
@@ -525,7 +531,9 @@ class TestGenerateRun:
         assert run is not None and run.status == "completed"
         assert delays == [1, 4]  # backoff 1 * 2**0, then 1 * 2**1 doubled for 429
 
-    async def test_auth_errors_are_not_retried(self, repo: Repository, workspace: Workspace):
+    async def test_auth_errors_are_not_retried(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         calls = 0
 
         def unauthorised(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -541,7 +549,9 @@ class TestGenerateRun:
         assert run.error is not None and "401" in run.error
         assert calls == 1
 
-    async def test_cancellation_marks_run_cancelled(self, repo: Repository, workspace: Workspace):
+    async def test_cancellation_marks_run_cancelled(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         started = asyncio.Event()
 
         async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -573,11 +583,11 @@ EXPECTED_FINALISE = Finalise(
 
 
 class TestTitleStep:
-    def test_planned_as_title_kind(self, title_workspace: Workspace):
+    def test_planned_as_title_kind(self, title_workspace: Workspace) -> None:
         last = make_steps(title_workspace)[-1]
         assert (last.name, last.kind, last.prompt) == ("title", "title", "Title it.")
 
-    def test_parses_reply(self):
+    def test_parses_reply(self) -> None:
         assert parse_finalise(TITLE_REPLY) == EXPECTED_FINALISE
 
     @pytest.mark.parametrize(
@@ -591,10 +601,10 @@ class TestTitleStep:
             "## Teaser: She solved every case but her own.\n## Title: The Last Witness",
         ],
     )
-    def test_parses_reply_variants(self, reply: str):
+    def test_parses_reply_variants(self, reply: str) -> None:
         assert parse_finalise(reply) == EXPECTED_FINALISE
 
-    def test_repeated_label_stays_in_its_section(self):
+    def test_repeated_label_stays_in_its_section(self) -> None:
         reply = TITLE_REPLY + "\nTitle: a working title we dropped."
         result = parse_finalise(reply)
         assert isinstance(result, Finalise)
@@ -619,12 +629,14 @@ class TestTitleStep:
             ),
         ],
     )
-    def test_reports_why_parsing_failed(self, reply: str, problem: str):
+    def test_reports_why_parsing_failed(self, reply: str, problem: str) -> None:
         result = parse_finalise(reply)
         assert isinstance(result, str) and problem in result
 
     @pytest.mark.anyio
-    async def test_sets_run_finalise_fields(self, repo: Repository, title_workspace: Workspace):
+    async def test_sets_run_finalise_fields(
+        self, repo: Repository, title_workspace: Workspace
+    ) -> None:
         run_id = create_run(repo, title_workspace)
         await generate_run(run_id, repo, title_llm())
 
@@ -641,7 +653,9 @@ class TestTitleStep:
         assert (title_step.output, title_step.attempts) == (TITLE_REPLY, 1)
 
     @pytest.mark.anyio
-    async def test_malformed_reply_is_retried(self, repo: Repository, title_workspace: Workspace):
+    async def test_malformed_reply_is_retried(
+        self, repo: Repository, title_workspace: Workspace
+    ) -> None:
         replies = iter(["Title: The Last Witness\nTeaser: She solved it.", TITLE_REPLY])
         llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Title it") else p)
         run_id = create_run(repo, title_workspace)
@@ -664,7 +678,7 @@ class TestPlanCompletion:
 
     def test_adds_trailing_steps_with_the_runs_own_values(
         self, repo: Repository, workspace: Workspace, title_workspace: Workspace
-    ):
+    ) -> None:
         # created before the pipeline had a title step, with its own edited guidance
         repo.create_run(
             NewRun(
@@ -690,25 +704,29 @@ class TestPlanCompletion:
 
     def test_redoes_a_title_step_without_synopsis_or_notes(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, title_workspace)
         finish_run(repo)
         start, added = self.completion(repo, title_workspace)
         assert (start, [(s.index, s.name) for s in added]) == (6, [(6, "title")])
 
-    def test_nothing_to_add_to_a_finalised_run(self, repo: Repository, title_workspace: Workspace):
+    def test_nothing_to_add_to_a_finalised_run(
+        self, repo: Repository, title_workspace: Workspace
+    ) -> None:
         create_run(repo, title_workspace)
         repo.promote_step("run1", 6, output=TITLE_REPLY, finalise=EXPECTED_FINALISE)
         finish_run(repo)
         assert self.completion(repo, title_workspace) == (7, [])
 
-    def test_unfinished_run_with_nothing_missing(self, repo: Repository, workspace: Workspace):
+    def test_unfinished_run_with_nothing_missing(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         create_run(repo, workspace)
         assert self.completion(repo, workspace) == (6, [])
 
     def test_ignores_steps_added_before_the_runs_last_one(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         create_run(repo, workspace)
         finish_run(repo)
         config = TITLE_CONFIG.replace("  chapters:\n", "  outline:\n  chapters:\n")
@@ -719,7 +737,7 @@ class TestPlanCompletion:
 
     def test_keeps_a_title_step_the_pipeline_no_longer_has(
         self, repo: Repository, title_workspace: Workspace, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, title_workspace)
         finish_run(repo)
         assert self.completion(repo, workspace) == (7, [])
@@ -736,7 +754,7 @@ def replies(messages: list[ModelMessage]) -> list[str]:
 
 
 @pytest.mark.anyio
-async def test_cached_tokens_are_counted(repo: Repository, workspace: Workspace):
+async def test_cached_tokens_are_counted(repo: Repository, workspace: Workspace) -> None:
     def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         usage = RequestUsage(input_tokens=100, cache_read_tokens=60, output_tokens=10)
         return ModelResponse(parts=[TextPart(last_prompt(messages))], usage=usage)
@@ -780,7 +798,7 @@ LAST_CHAPTER_PROMPT = "Finish with chapter 3.\n\nGenre guidance (Noir):\nEnd bad
 class TestEditor:
     async def test_edits_each_chapter_and_promotes_the_edit(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         llm = FakeLLM(edits=shout)
         run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
         await generate_run(run_id, repo, llm)
@@ -814,7 +832,7 @@ class TestEditor:
 
     async def test_a_chapters_own_editor_edits_it(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         llm = FakeLLM(edits=shout)
         editor = make_editor(editor_workspace)
         run_id = create_run(repo, editor_workspace, editor=editor)
@@ -824,7 +842,7 @@ class TestEditor:
 
     async def test_a_deslop_editor_gets_the_scan_of_each_chapter(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         llm = FakeLLM(edits=shout)
         run_id = create_run(
             repo, editor_workspace, editor=make_editor(editor_workspace, style="deslop")
@@ -845,7 +863,7 @@ class TestEditor:
 
     async def test_a_chapters_own_editor_doesnt_edit_a_story_without_one(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         # the story's editor switches editing on; a chapter's (for Run editor) only picks it
         llm = FakeLLM(edits=shout)
         run_id = create_run(repo, editor_workspace)
@@ -855,7 +873,7 @@ class TestEditor:
 
     async def test_failing_editor_fails_the_run_and_resuming_only_edits(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
         run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
         await generate_run(run_id, repo, bad)
@@ -877,7 +895,7 @@ class TestEditor:
 
     async def test_resuming_writes_a_saved_draft_again_once_the_plan_changed(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
         run_id = create_run(repo, editor_workspace, editor=make_editor(editor_workspace))
         await generate_run(run_id, repo, bad)
@@ -939,7 +957,7 @@ def first_prompt(messages: list[ModelMessage]) -> str:
 class TestSequel:
     async def test_full_text_for_planning_last_chapter_for_the_rest(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         llm = title_llm()
         run_id = sequel_run(repo, title_workspace, PREVIOUS)
         await generate_run(run_id, repo, llm)
@@ -957,7 +975,7 @@ class TestSequel:
 
     async def test_its_planning_goes_to_the_planning_steps_before_its_chapters(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         llm = title_llm()
         previous = replace(PREVIOUS, planning=(("Characters", "# Vera\n\nA tired detective."),))
         run_id = sequel_run(repo, title_workspace, previous)
@@ -975,14 +993,16 @@ class TestSequel:
         assert "A tired detective." not in seen["Write chapter 1."]
         assert previous_story_note(previous) in seen["Write chapter 1."]
 
-    def test_without_planning_the_block_is_as_before(self):
+    def test_without_planning_the_block_is_as_before(self) -> None:
         # older sequel runs' snapshotted prompts must still contain it, for the swap
         assert previous_story_block(PREVIOUS) == (
             'The full text of the previous story, "The Last Witness":\n\n'
             "## Chapter 1\n\nShe found the body.\n\n## Chapter 2\n\nShe named the killer."
         )
 
-    async def test_writer_can_see_it_all(self, repo: Repository, title_workspace: Workspace):
+    async def test_writer_can_see_it_all(
+        self, repo: Repository, title_workspace: Workspace
+    ) -> None:
         llm = title_llm()
         run_id = sequel_run(repo, title_workspace, replace(PREVIOUS, writer_sees_all=True))
         await generate_run(run_id, repo, llm)
@@ -994,7 +1014,7 @@ class TestSequel:
 
     async def test_revising_keeps_each_steps_view(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         run_id = sequel_run(repo, title_workspace, PREVIOUS)
         await generate_run(run_id, repo, title_llm())
         steps = repo.get_steps(run_id)
@@ -1004,7 +1024,7 @@ class TestSequel:
 
     async def test_a_later_step_using_the_background_gets_the_note(
         self, repo: Repository, tmp_path: Path
-    ):
+    ) -> None:
         # a custom step after the chapters whose own prompt has {background_context}
         config = MINIMAL_CONFIG + "  wrapup:\n    min_response_chars: 1\n"
         prompts = {**MINIMAL_PROMPTS, "wrapup": "Wrap up.\n\n{background_context}"}
@@ -1024,7 +1044,7 @@ class TestSequel:
 
     async def test_completion_keeps_the_previous_story(
         self, repo: Repository, workspace: Workspace, title_workspace: Workspace
-    ):
+    ) -> None:
         run_id = sequel_run(repo, workspace, PREVIOUS)  # before the pipeline had a title
         finish_run(repo)
         run = repo.get_run(run_id)
@@ -1037,7 +1057,7 @@ class TestSequel:
 class TestInteractive:
     async def test_pauses_after_each_step(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace, mode="interactive")
         await generate_run(run_id, repo, fake_llm)
 
@@ -1057,7 +1077,7 @@ class TestInteractive:
 
     async def test_feedback_revises_and_later_steps_recall_it(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace, mode="interactive")
         await generate_run(run_id, repo, fake_llm)
         for text in ("Darker.", "Shorter."):
@@ -1091,7 +1111,7 @@ class TestInteractive:
 
     async def test_a_revision_not_yet_written_follows_a_new_model_for_its_step(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace, mode="interactive")
         await generate_run(run_id, repo, fake_llm)
         feedback(repo, workspace, run_id, 1, "Darker.")  # e.g. its revision failed
@@ -1107,7 +1127,7 @@ class TestInteractive:
 
     async def test_feedback_after_your_own_edit_revises_your_text(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace, mode="interactive")
         await generate_run(run_id, repo, fake_llm)
         feedback(repo, workspace, run_id, 1, "Darker.")
@@ -1131,7 +1151,7 @@ class TestInteractive:
 
     async def test_switching_to_one_shot_finishes_the_run(
         self, repo: Repository, workspace: Workspace, fake_llm: FakeLLM
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace, mode="interactive")
         await generate_run(run_id, repo, fake_llm)
         repo.set_mode(run_id, "one-shot")
@@ -1142,7 +1162,7 @@ class TestInteractive:
 
     async def test_the_editor_leaves_drafts_in_review_alone(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         # in review, it proposes edits in a round instead (see test_revise.py)
         llm = FakeLLM(edits=shout)
         editor = make_editor(editor_workspace)
@@ -1161,7 +1181,7 @@ class TestInteractive:
 
     async def test_regenerated_step_is_written_again_on_its_new_model(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         llm = FakeLLM(edits=shout)
         editor = make_editor(editor_workspace)
         run_id = create_run(repo, editor_workspace, mode="interactive", editor=editor)
@@ -1196,7 +1216,7 @@ class TestInteractive:
 
     async def test_title_revision_must_keep_the_format(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         revisions = iter(["Title: Only a title", TITLE_REPLY])
 
         def reply(_model: str, prompt: str) -> str:
@@ -1223,7 +1243,7 @@ class TestInteractive:
         assert run is not None and (run.status, run.title) == ("completed", "The Last Witness")
 
 
-def test_changed_since_draft_counts_accepted_text(repo: Repository, workspace: Workspace):
+def test_changed_since_draft_counts_accepted_text(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     finish_run(repo)  # done with no versions, as before versions were kept
     repo.edit_step("run1", 3, output="Chapter ONE.")
@@ -1244,7 +1264,9 @@ def test_changed_since_draft_counts_accepted_text(repo: Repository, workspace: W
 
 
 @pytest.mark.anyio
-async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, tmp_path: Path):
+async def test_step_put_back_in_review_is_rewritten_in_place(
+    repo: Repository, tmp_path: Path
+) -> None:
     config = TITLE_CONFIG + "  epilogue:\n"
     prompts = {**TITLE_PROMPTS, "epilogue": "Write an epilogue."}
     workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
@@ -1274,7 +1296,7 @@ async def test_step_put_back_in_review_is_rewritten_in_place(repo: Repository, t
     assert sum(last_prompt(m).startswith("Title it") for _, m in llm.calls) == 2
 
 
-def test_the_editors_max_tokens_is_its_own(workspace: Workspace):
+def test_the_editors_max_tokens_is_its_own(workspace: Workspace) -> None:
     settings = workspace.config.run_defaults.model_copy(update={"max_tokens": 5000})
 
     def editor_max_tokens(max_tokens: int | None) -> int | None:
@@ -1308,7 +1330,7 @@ class TestLineage:
             for n, (source, origin) in enumerate(specs, 1)
         ]
 
-    def test_a_restore_stands_for_the_lineage_it_brings_back(self):
+    def test_a_restore_stands_for_the_lineage_it_brings_back(self) -> None:
         versions = self.versions(
             ("writer", None),
             ("feedback", None),
@@ -1318,13 +1340,13 @@ class TestLineage:
         )
         assert [v.version for v in version_lineage(versions)] == [1, 2, 5]
 
-    def test_a_restore_of_a_restore_follows_it_back(self):
+    def test_a_restore_of_a_restore_follows_it_back(self) -> None:
         versions = self.versions(
             ("writer", None), ("feedback", None), ("restore", 1), ("restore", 2)
         )
         assert [v.version for v in version_lineage(versions)] == [1, 2]
 
-    def test_a_long_chain_of_restores_is_followed_back_at_once(self):
+    def test_a_long_chain_of_restores_is_followed_back_at_once(self) -> None:
         # each restore of the one before: retracing every one from scratch would take ~2^27
         restores = [("restore", n - 1) for n in range(3, 30)]
         versions = self.versions(
@@ -1332,13 +1354,13 @@ class TestLineage:
         )
         assert [v.version for v in version_lineage(versions)] == [1, 2, 30]
 
-    def test_other_restores_are_versions_of_their_own(self):
+    def test_other_restores_are_versions_of_their_own(self) -> None:
         versions = self.versions(("writer", None), ("feedback", None), ("restore", None))
         assert [v.version for v in version_lineage(versions)] == [1, 2, 3]
 
     def test_a_restored_draft_was_drafted_when_it_was_written(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)
         repo.promote_step("run1", 1, output="Brainstorm.")
         repo.add_version("run1", 2, source="writer", model_id="m", output="Plan v1.")
@@ -1352,7 +1374,7 @@ class TestLineage:
         assert changed_since_draft(steps, steps[2]) == ["Brainstorm"]
 
 
-def test_requested_settings_take_the_requests_and_a_new_models_own():
+def test_requested_settings_take_the_requests_and_a_new_models_own() -> None:
     settings = StepSettings(
         temperature=0.7,
         min_p=0.05,
@@ -1401,7 +1423,7 @@ class TestRefusals:
 
     async def test_a_refusal_before_any_text_isnt_retried(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace)
         factory, calls = self.refusing()
         await generate_run(run_id, repo, factory)
@@ -1420,7 +1442,7 @@ class TestRefusals:
 
     async def test_text_cut_off_by_a_refusal_isnt_taken_for_the_step(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         # long enough to pass min_response_chars: it would otherwise pass as the whole step
         run_id = create_run(repo, workspace)
         factory, calls = self.refusing("The rain fell on the city as")
@@ -1436,7 +1458,7 @@ class TestRefusals:
 
     async def test_an_error_saying_its_refused_isnt_retried(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         calls: list[int] = []
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -1456,7 +1478,7 @@ class TestRefusals:
 
     async def test_a_failed_attempt_names_the_providers_own_finish_reason(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         replies = iter(["Hm.", "A long enough brainstorm."])
 
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -1477,7 +1499,7 @@ class TestRefusals:
 
     async def test_a_reply_with_no_text_names_the_providers_own_finish_reason(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
             return ModelResponse(
                 parts=[ThinkingPart("Hmm...")],
@@ -1499,7 +1521,7 @@ class TestTelemetry:
 
     async def test_each_request_is_saved_with_its_step_and_attempt(
         self, repo: Repository, editor_workspace: Workspace
-    ):
+    ) -> None:
         replies = iter(["no", "A proper response."])
         llm = FakeLLM(reply=lambda _m, p: next(replies) if p.startswith("Genre") else p)
 
@@ -1536,7 +1558,7 @@ class TestTelemetry:
 
     async def test_a_chapter_request_records_its_target_word_count(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace)
 
         await generate_run(
@@ -1551,7 +1573,7 @@ class TestTelemetry:
 
     async def test_a_chapter_with_its_own_word_count_records_that_one(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         run_id = create_run(repo, workspace)
         chapter = next(r.step for r in repo.get_steps(run_id) if r.step.kind == "chapter")
         own = replace(chapter.settings, words_per_chapter=2500)
@@ -1570,7 +1592,7 @@ class TestTelemetry:
 
     async def test_a_failed_request_is_saved_with_its_error(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         errors = [503]
 
         def flaky(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:

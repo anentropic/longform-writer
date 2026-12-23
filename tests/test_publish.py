@@ -73,7 +73,7 @@ def npx(tmp_path: Path) -> dict[str, str]:
 class TestMarkdown:
     def test_writes_published_stories_with_their_chapters(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness", teaser="She *solved* it.")
         write_story(repo, workspace, "draft", "Not Yet", publish=False)
         write_story(repo, workspace, "second", "Salt & Iron", previous=sequel_of("first", "x"))
@@ -112,7 +112,7 @@ class TestMarkdown:
 
     def test_a_teaser_like_a_list_item_stays_text(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "Year Zero", teaser="2049. The last city falls.")
         write_story(repo, workspace, "second", "Dash", teaser="- and then nothing.")
 
@@ -129,7 +129,7 @@ class TestMarkdown:
 
     def test_a_renamed_genre_goes_by_its_new_name(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
         repo.save_genre(Genre("Hardboiled", context_name="Noir", id=NOIR.id))
 
@@ -141,7 +141,7 @@ class TestMarkdown:
 
     def test_genres_named_alike_get_folders_of_their_own(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness", genre=NOIR)
         write_story(repo, workspace, "second", "Salt & Iron", genre="NOIR!")  # not the same
 
@@ -176,7 +176,7 @@ class TestMarkdown:
     )
     def test_raw_html_in_a_chapter_is_shown_as_text(
         self, repo: Repository, workspace: Workspace, tmp_path: Path, text: str, shown: str
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness")
         index = next(r.step.index for r in repo.get_steps("first") if r.step.chapter_number == 1)
         repo.promote_step("first", index, output=text)
@@ -195,7 +195,7 @@ class TestMarkdown:
 class TestBuild:
     def test_builds_a_site_with_its_middleware(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness")
 
         site = build_site(repo, tmp_path, "My Library")
@@ -206,7 +206,7 @@ class TestBuild:
         middleware = (tmp_path / "functions" / "_middleware.js").read_text()
         assert CREDENTIALS_ENV in middleware
 
-    def test_builds_an_empty_library(self, repo: Repository, tmp_path: Path):
+    def test_builds_an_empty_library(self, repo: Repository, tmp_path: Path) -> None:
         site = build_site(repo, tmp_path, "Library")
 
         assert "No stories are published yet." in (site / "index.html").read_text()
@@ -215,7 +215,7 @@ class TestBuild:
 class TestStyle:
     def test_styles_the_site_as_the_app_in_its_theme(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness")
 
         site = build_site(repo, tmp_path, "Library", theme="glass")
@@ -238,7 +238,7 @@ class TestStyle:
 
     def test_a_chapters_words_are_marked_for_the_reading_style(
         self, repo: Repository, workspace: Workspace, tmp_path: Path
-    ):
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness", teaser="A city of rain.")
 
         site = build_site(repo, tmp_path, "Library")
@@ -248,13 +248,15 @@ class TestStyle:
         cover = (site / "the-last-witness-first" / "index.html").read_text()
         assert '<p class="library-teaser"><em>A city of rain.</em>' in cover
 
-    def test_no_theme_is_gradios_default(self):
+    def test_no_theme_is_gradios_default(self) -> None:
         style = site_css(None)
 
         assert "--name: default" in style.css
         assert "static/fonts/SourceSansPro/SourceSansPro-Regular.woff2" in style.fonts
 
-    def test_a_font_outside_gradios_files_is_left_out(self, monkeypatch: pytest.MonkeyPatch):
+    def test_a_font_outside_gradios_files_is_left_out(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         import gradio.themes as gr_themes
 
         css = "@font-face { src: url('static/fonts/../../../../../../etc/hostname'); }"
@@ -266,11 +268,11 @@ class TestStyle:
 
         assert site_css("glass").fonts == {}
 
-    def test_an_unknown_theme_is_refused(self):
+    def test_an_unknown_theme_is_refused(self) -> None:
         with pytest.raises(PublishError, match="Couldn't load the theme 'nope'"):
             site_css("nope")
 
-    def test_the_app_shares_the_sites_type_scale(self):
+    def test_the_app_shares_the_sites_type_scale(self) -> None:
         from longform_writer.ui import CSS
 
         shared = (Path(publish.__file__).parent / "shared.css").read_text()
@@ -280,16 +282,16 @@ class TestStyle:
 
 
 class TestCheckEnv:
-    def test_accepts_credentials(self):
+    def test_accepts_credentials(self) -> None:
         check_env({**ENV, CREDENTIALS_ENV: "a:b, c:d:e"})
 
     @pytest.mark.parametrize("name", ["CLOUDFLARE_API_TOKEN", "CLOUDFLARE_ACCOUNT_ID"])
-    def test_refuses_without_cloudflare_settings(self, name: str):
+    def test_refuses_without_cloudflare_settings(self, name: str) -> None:
         with pytest.raises(PublishError, match=name):
             check_env({**ENV, name: " "})
 
     @pytest.mark.parametrize("credentials", ["", "  ", "reader", "reader:", ":pass", "a:b,"])
-    def test_refuses_an_unprotected_site(self, credentials: str):
+    def test_refuses_an_unprotected_site(self, credentials: str) -> None:
         with pytest.raises(PublishError, match=CREDENTIALS_ENV):
             check_env({**ENV, CREDENTIALS_ENV: credentials})
 
@@ -297,7 +299,7 @@ class TestCheckEnv:
 class TestDeploy:
     def test_sets_the_secret_before_deploying_then_checks_the_site(
         self, tmp_path: Path, npx: dict[str, str]
-    ):
+    ) -> None:
         runner = FakeRunner()
         lines: list[str] = []
 
@@ -315,19 +317,19 @@ class TestDeploy:
         assert all(kwargs["cwd"] == tmp_path for _, kwargs in runner.calls)
         assert lines[-1] == "Checking that https://my-library.pages.dev/ asks for a password"
 
-    def test_a_failed_step_says_why(self, tmp_path: Path, npx: dict[str, str]):
+    def test_a_failed_step_says_why(self, tmp_path: Path, npx: dict[str, str]) -> None:
         with pytest.raises(PublishError, match=r"(?s)Deploying failed \(exit 1\).*boom"):
             deploy(tmp_path, "lib", npx, log=print, run=FakeRunner(fail="deploy"))
 
-    def test_needs_npx(self, tmp_path: Path):
+    def test_needs_npx(self, tmp_path: Path) -> None:
         with pytest.raises(PublishError, match="npx"):
             deploy(tmp_path, "lib", {**ENV, "PATH": str(tmp_path)}, run=FakeRunner())
 
-    def test_an_open_site_fails(self):
+    def test_an_open_site_fails(self) -> None:
         with pytest.raises(PublishError, match="HTTP 200 without a password"):
             verify_protected("https://x.pages.dev/", status_of=lambda _: 200, wait=0)
 
-    def test_an_open_answer_fails_whatever_came_before(self):
+    def test_an_open_answer_fails_whatever_came_before(self) -> None:
         statuses = iter([0, 403, 200, 401])
         with pytest.raises(PublishError, match="HTTP 200"):
             verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
@@ -335,7 +337,7 @@ class TestDeploy:
     @pytest.mark.parametrize(
         ("status", "answer"), [(0, "couldn't be reached"), (403, "answered HTTP 403")]
     )
-    def test_an_unsettled_check_warns(self, status: int, answer: str):
+    def test_an_unsettled_check_warns(self, status: int, answer: str) -> None:
         warning = verify_protected(
             "https://x.pages.dev/", status_of=lambda _: status, attempts=2, wait=0
         )
@@ -343,7 +345,7 @@ class TestDeploy:
         assert warning is not None
         assert f"Couldn't confirm https://x.pages.dev/ asks for a password: it {answer}." in warning
 
-    def test_waits_for_the_site_to_go_live(self):
+    def test_waits_for_the_site_to_go_live(self) -> None:
         statuses = iter([0, 403, 404, 401])
         assert (
             verify_protected("https://x.pages.dev/", status_of=lambda _: next(statuses), wait=0)
@@ -352,7 +354,7 @@ class TestDeploy:
 
     def test_a_deploy_it_cant_confirm_still_publishes_with_the_warning(
         self, tmp_path: Path, npx: dict[str, str], monkeypatch: pytest.MonkeyPatch
-    ):
+    ) -> None:
         def no_wait(_: float) -> None:
             pass
 
@@ -368,7 +370,9 @@ class TestDeploy:
 
 
 class TestPublishLibrary:
-    def test_builds_and_deploys(self, repo: Repository, workspace: Workspace, npx: dict[str, str]):
+    def test_builds_and_deploys(
+        self, repo: Repository, workspace: Workspace, npx: dict[str, str]
+    ) -> None:
         write_story(repo, workspace, "first", "The Last Witness")
         runner = FakeRunner()
         lines: list[str] = []
@@ -387,7 +391,7 @@ class TestPublishLibrary:
         deployed = Path(runner.calls[-1][1]["cwd"])
         assert not deployed.exists()  # a temporary folder
 
-    def test_refuses_before_building_without_credentials(self, repo: Repository):
+    def test_refuses_before_building_without_credentials(self, repo: Repository) -> None:
         runner = FakeRunner()
         with pytest.raises(PublishError):
             publish_library(repo, PublishSettings(), {}, run=runner)
@@ -399,7 +403,7 @@ class TestPublishLibrary:
     ("login", "status"),
     [("anna:pässwort", 200), ("anna:passwort", 401), ("bob:x:y", 200), ("", 401)],
 )
-def test_middleware_takes_utf8_logins(tmp_path: Path, login: str, status: int):
+def test_middleware_takes_utf8_logins(tmp_path: Path, login: str, status: int) -> None:
     # the middleware is an ES module in a .js file: copy it beside the script as .mjs
     middleware = Path(publish.__file__).parent / "pages_middleware.js"
     (tmp_path / "middleware.mjs").write_text(middleware.read_text())

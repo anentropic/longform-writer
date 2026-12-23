@@ -182,7 +182,7 @@ Private Python application (not a published library). Docs live in README.md onl
   CPU-bound: async callers run `editor_message` and the regressions with `asyncio.to_thread`.
   The writer's family is the text's author's (`StepRecord.text_model`), not the step's model. Keep `prompts/editor_deslop.md`'s mentions of the report, its
   metric names and the edits rules in sync with them. `deslop_vendor/` is deslop's scanner
-  copied as upstream has it (excluded from ruff and basedpyright; `slop_scan.pyi` types what
+  copied as upstream has it (excluded from ruff and ty; `slop_scan.pyi` types what
   `deslop.py` uses; its README has the commit): use it only through `deslop.py`. An editor
   round's `editor_style` (None: each chapter's editor's own) restyles its editors
   (`pipeline.editor_in_style`); a redo or reopened round keeps it
@@ -260,13 +260,16 @@ prek run --all-files  # typecheck, lint, format
 uv run pytest
 ```
 
-Or individually: `uv run basedpyright`, `uv run ruff check`, `uv run ruff format --check`.
+Or individually: `uv run ty check`, `uv run ruff check`, `uv run ruff format --check`.
 Auto-fix: `uv run ruff format && uv run ruff check --fix`.
 
 ## Conventions
 
 - Line length 100; multi-line docstrings use D213 (summary on second line)
-- Strict typing; avoid `# type: ignore`, prefer pyproject-level exemptions
+- Type checking is ty (warnings fail too) plus ruff's `ANN` rules, since ty doesn't report a
+  parameter with no type. Where no hint can say it, write `# ty: ignore[rule] -- reason`
+- pydantic models subclass `longform_writer.typed.CheckedModel`, which is strict to the type
+  checker only, so a wrong constructor argument is caught
 - Use `TYPE_CHECKING` blocks to avoid circular imports
 - Conventional commits: feat, fix, docs, chore, test, refactor, perf, style
 - Tests: `test_<specific_behavior>`, grouped in classes where useful

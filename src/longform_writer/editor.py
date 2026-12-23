@@ -4,13 +4,14 @@ import asyncio
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 
 from longform_writer.deslop import Scan, model_family, regressions, report, scan
 from longform_writer.domain import StepEdit
 from longform_writer.lore import terms_in
 from longform_writer.prompts import glossary_block
+from longform_writer.typed import CheckedModel
 
 if TYPE_CHECKING:
     from collections.abc import Coroutine, Iterable, Sequence
@@ -24,7 +25,7 @@ if TYPE_CHECKING:
     from longform_writer.domain import EditorSettings, GlossaryTerm, StepRecord
 
 
-class Edit(BaseModel):
+class Edit(CheckedModel):
     find: str = Field(
         min_length=1,
         description="A passage copied verbatim from the chapter, long enough to occur only once",
@@ -33,7 +34,7 @@ class Edit(BaseModel):
     reason: str = Field(description="Briefly, why this edit improves the chapter")
 
 
-class EditorReply(BaseModel):
+class EditorReply(CheckedModel):
     edits: list[Edit] = Field(
         description="Targeted edits, each to a different passage; empty if nothing needs fixing"
     )

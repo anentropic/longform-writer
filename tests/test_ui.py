@@ -96,7 +96,7 @@ def settings_note(app: gr.Blocks) -> Callable[[str, str | None], str]:
 
 def test_build_app_has_a_model_row_per_pipeline_step(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     labels = {getattr(block, "label", None) for block in app.blocks.values()}
     assert {"Brainstorm", "Plan", "Chapters (all chapters)"} <= labels
@@ -104,7 +104,7 @@ def test_build_app_has_a_model_row_per_pipeline_step(
 
 def test_render_completed_run_shows_story_and_downloads(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, workspace)
     jobs.submit("run1")
     jobs.wait("run1", timeout=10)
@@ -129,7 +129,7 @@ def test_render_completed_run_shows_story_and_downloads(
 
 def test_render_skips_when_nothing_changed(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, workspace)
     app = build_app(workspace, repo, jobs)
     first = handler(app, "force_render")("run1")
@@ -137,7 +137,9 @@ def test_render_skips_when_nothing_changed(
     assert all(update == gr.update() for update in second)
 
 
-def test_refreshes_take_no_dropdowns(repo: Repository, workspace: Workspace, jobs: JobManager):
+def test_refreshes_take_no_dropdowns(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
     # a server restart leaves an open tab's dropdown choices empty server-side, so a dropdown
     # input would fail every refresh, and with it the refresh that puts the choices back
     app = build_app(workspace, repo, jobs)
@@ -149,7 +151,7 @@ def test_refreshes_take_no_dropdowns(repo: Repository, workspace: Workspace, job
 
 def test_delete_removes_exports_and_forced_render_clears_workspace(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, workspace)
     app = build_app(workspace, repo, jobs)
     handler(app, "force_render")("run1")
@@ -167,7 +169,7 @@ def test_delete_removes_exports_and_forced_render_clears_workspace(
 
 def test_an_untitled_story_is_listed_by_its_id(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
 
@@ -184,7 +186,7 @@ def test_an_untitled_story_is_listed_by_its_id(
 
 def test_a_story_takes_its_own_title_over_finalises(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
     load, save = handler(app, "load_title"), handler(app, "save_title")
@@ -212,7 +214,9 @@ def test_a_story_takes_its_own_title_over_finalises(
     assert run is not None and run.custom_title is None
 
 
-def test_render_shows_retry_reasons(repo: Repository, workspace: Workspace, jobs: JobManager):
+def test_render_shows_retry_reasons(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
     create_run(repo, workspace)
     repo.set_status("run1", "running")
     repo.start_step("run1", 1)
@@ -243,7 +247,7 @@ def _render_drafted_chapter(
 
 def test_render_names_the_chapters_own_editor(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     chapter, header = _render_drafted_chapter(repo, workspace, jobs)
     assert "· editing with run/ed" in header()
     repo.set_step_settings("run1", [], editors={chapter: make_editor(workspace, "own/ed")})
@@ -252,7 +256,7 @@ def test_render_names_the_chapters_own_editor(
 
 def test_render_doesnt_say_editing_once_edited(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     chapter, header = _render_drafted_chapter(repo, workspace, jobs)
     repo.add_version("run1", chapter, source="editor", model_id="run/ed", output="Edited.")
     assert "editing with" not in header()
@@ -274,7 +278,7 @@ NOIR_FILLED = (NOIR_BACKGROUND, *NOIR_GUIDANCE)
 
 def test_new_story_form_prefilled_from_first_genre(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     assert not textbox(app, "Story prompt").value
     assert textbox(app, "Background context").value == NOIR_BACKGROUND
@@ -285,7 +289,7 @@ def test_new_story_form_prefilled_from_first_genre(
 
 def test_new_story_form_refreshes_genres_on_load(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     gothic = Genre(
         "Gothic",
@@ -309,7 +313,7 @@ def test_new_story_form_refreshes_genres_on_load(
     assert ids == [gothic.id, NOIR.id, PLAIN.id]
 
 
-def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
+def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path) -> None:
     empty = Repository(tmp_path / "empty.db")
     jobs = JobManager(empty, FakeLLM(), max_concurrent=1)
     try:
@@ -328,7 +332,7 @@ def test_new_story_form_without_genres(workspace: Workspace, tmp_path: Path):
 
 def test_changing_genre_swaps_untouched_values_only(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
 
     # untouched background and guidance: swapped for the new genre's (all empty for Plain),
@@ -351,7 +355,7 @@ def test_changing_genre_swaps_untouched_values_only(
 
 def test_changing_genre_swaps_what_a_since_deleted_genre_filled_in(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     # the form filled in Noir's, then Noir was deleted (or edited) in the Genres tab
     app = build_app(workspace, repo, jobs)
     handler(app, "delete_genre")(NOIR.id, NOIR.id, None)
@@ -390,7 +394,7 @@ class TestGenresTab:
 
     def test_picking_a_genre_shows_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         form = self.form(pick_genre(build_app(workspace, repo, jobs), repo, NOIR.id))
         assert form == {
             "editing": NOIR.id,
@@ -407,7 +411,7 @@ class TestGenresTab:
 
     def test_a_row_out_of_the_list_clears_the_form(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         form = self.form(
             handler(build_app(workspace, repo, jobs), "select_genre")([], select(0, 0))
         )
@@ -415,13 +419,13 @@ class TestGenresTab:
 
     def test_new_genre_clears_the_form(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         form = self.form(handler(build_app(workspace, repo, jobs), "new_genre")())
         assert (form["editing"], form["name"], form["background"]) == (None, "", "")
         assert form["guidance"] == NO_GUIDANCE
         assert (form["title"], form["delete"], form["copy"]) == ("### New genre", False, False)
 
-    def test_copy_as_new(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+    def test_copy_as_new(self, repo: Repository, workspace: Workspace, jobs: JobManager) -> None:
         app = build_app(workspace, repo, jobs)
         form = self.form(handler(app, "copy_genre")(NOIR.id))
         assert (form["editing"], form["name"], form["context_name"]) == (
@@ -443,7 +447,9 @@ class TestGenresTab:
         with pytest.raises(gr.Error, match="Choose a genre in the list to copy"):
             handler(app, "copy_genre")(None)
 
-    def test_saving_a_new_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+    def test_saving_a_new_genre(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ) -> None:
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         genre_list, ids, new_story, *values = save_genre(
             None,
@@ -474,7 +480,7 @@ class TestGenresTab:
 
     def test_saving_over_a_genre_can_rename_it(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         # the form still has its context name
         _list, _ids, new_story, editing, *_ = save_genre(
@@ -490,7 +496,7 @@ class TestGenresTab:
 
     def test_saving_needs_a_new_name(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         save_genre = handler(build_app(workspace, repo, jobs), "save_genre")
         with pytest.raises(gr.Error, match="Give the genre a name"):
             save_genre(None, NOIR.id, None, None, "  ", "", "", *NO_GUIDANCE)
@@ -505,7 +511,7 @@ class TestGenresTab:
 
     def test_copy_as_new_keeps_guidance_for_prompts_without_a_box(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         old = Genre("Old", context_name="Old", guidance={"epilogue": "Tie it up."})
         repo.save_genre(old)
         app = build_app(workspace, repo, jobs)
@@ -519,7 +525,7 @@ class TestGenresTab:
 
     def test_guidance_for_prompts_without_a_box_is_kept(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         old = Genre(
             "Old", context_name="Old", guidance={"epilogue": "Tie it up.", "plan": "Be bleak."}
         )
@@ -534,7 +540,9 @@ class TestGenresTab:
             "Old", context_name="Old", guidance={"epilogue": "Tie it up."}, id=old.id
         )
 
-    def test_deleting_a_genre(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+    def test_deleting_a_genre(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ) -> None:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         delete, confirm = handler(app, "confirm_delete_genre")()
@@ -565,7 +573,7 @@ class TestGenresTab:
 
 def test_the_model_gets_the_genres_context_name(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     thriller = Genre("My thrillers", context_name="psychological thriller", guidance=NOIR.guidance)
     repo.save_genre(thriller)
     app = build_app(workspace, repo, jobs)
@@ -595,7 +603,7 @@ def test_the_model_gets_the_genres_context_name(
 
 def test_empty_or_zero_sampling_boxes_leave_it_to_each_model(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     repo.save_genre(NOIR)
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.run_defaults
@@ -613,7 +621,7 @@ def test_empty_or_zero_sampling_boxes_leave_it_to_each_model(
 
 def test_generate_uses_edited_guidance_and_background(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
     gen = workspace.config.run_defaults
     tabs, run_id, _ = start_run(
@@ -706,7 +714,7 @@ def app_with_finished_run(repo: Repository, workspace: Workspace, jobs: JobManag
 
 def test_separate_planner_and_writer_models(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
@@ -775,7 +783,7 @@ def pick_setting(app: gr.Blocks, repo: Repository, setting_id: str) -> list[Any]
     return handler(app, "select_setting")(ids, select(ids.index(setting_id), 0))
 
 
-def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Path):
+def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Path) -> None:
     lore = tmp_path / "lore"
     lore.mkdir()
     (lore / "index.md").write_text("# The World\n\nIt is hidden.")
@@ -829,7 +837,7 @@ def test_generate_in_a_setting(repo: Repository, jobs: JobManager, tmp_path: Pat
 
 def test_reusing_an_older_story_finds_its_setting_by_name(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     run_id = create_run(repo, workspace)
     app = build_app(workspace, repo, jobs)
     setting_id = save_setting(app, "World", canon="Canon.")
@@ -842,7 +850,9 @@ def test_reusing_an_older_story_finds_its_setting_by_name(
     assert form["lore"] == setting_id
 
 
-def test_a_setting_folder_that_isnt_there(repo: Repository, jobs: JobManager, tmp_path: Path):
+def test_a_setting_folder_that_isnt_there(
+    repo: Repository, jobs: JobManager, tmp_path: Path
+) -> None:
     prompts = {**MINIMAL_PROMPTS, "lore_brief": "Brief the lore."}
     workspace = load_workspace(
         write_workspace(tmp_path / "ws", config=LORE_STEP_CONFIG, prompts=prompts)
@@ -857,7 +867,7 @@ def test_a_setting_folder_that_isnt_there(repo: Repository, jobs: JobManager, tm
 
 def test_the_setting_dropdown_is_only_shown_with_a_setting(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = build_app(workspace, repo, jobs)
     (dropdown,) = [b for b in app.blocks.values() if getattr(b, "label", None) == "Setting"]
     assert isinstance(dropdown, gr.Dropdown)
@@ -870,7 +880,7 @@ def test_the_setting_dropdown_is_only_shown_with_a_setting(
     assert [name for name, _ in new_story.choices] == ["None", "World"]
 
 
-def test_a_setting_needs_a_lore_step(repo: Repository, jobs: JobManager, tmp_path: Path):
+def test_a_setting_needs_a_lore_step(repo: Repository, jobs: JobManager, tmp_path: Path) -> None:
     workspace = load_workspace(write_workspace(tmp_path / "ws"))
     app = build_app(workspace, repo, jobs)
     setting_id = save_setting(app, "World", canon="# The World")
@@ -881,7 +891,7 @@ def test_a_setting_needs_a_lore_step(repo: Repository, jobs: JobManager, tmp_pat
 class TestLoreTab:
     def test_names_are_unique_and_needed(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         app = build_app(workspace, repo, jobs)
         save_setting(app, "World", canon="C.")
         with pytest.raises(gr.Error, match="already a setting called 'World'"):
@@ -891,7 +901,7 @@ class TestLoreTab:
 
     def test_editing_renames_and_deleting_clears(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         app = build_app(workspace, repo, jobs)
         setting_id = save_setting(app, "World", canon="C.")
         form = pick_setting(app, repo, setting_id)
@@ -953,7 +963,7 @@ def unpack_form(values: list[Any]) -> dict[str, Any]:
 
 def test_reuse_cell_copies_run_parameters_to_new_story_form(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     select_in_table = handler(app_with_finished_run(repo, workspace, jobs), "select_in_table")
 
     form = unpack_form(select_in_table(["run1"], select(0, 0)))
@@ -975,7 +985,7 @@ def test_reuse_cell_copies_run_parameters_to_new_story_form(
 
 def test_reuse_carries_the_storys_genre_over_not_the_genres_tabs(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = app_with_finished_run(repo, workspace, jobs)
     # its genre renamed and given other guidance
     repo.save_genre(dataclasses.replace(NOIR, name="Neo-noir", guidance={"plan": "Be bleak."}))
@@ -999,7 +1009,7 @@ def test_reuse_carries_the_storys_genre_over_not_the_genres_tabs(
 
 def test_reuse_carries_over_a_story_from_before_genre_ids(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = app_with_finished_run(repo, workspace, jobs)
     with sqlite3.connect(repo.path) as conn:
         conn.execute("UPDATE runs SET genre_id = NULL")
@@ -1010,7 +1020,7 @@ def test_reuse_carries_over_a_story_from_before_genre_ids(
 
 def test_changing_to_and_from_the_storys_genre(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     change_genre = handler(build_app(workspace, repo, jobs), "change_genre")
     carried = StoryGenre(None, "Old noir", "noir", (("plan", "Be bleak."),))
     story_guidance = ["", "Be bleak.", "", "", ""]
@@ -1032,7 +1042,7 @@ def write_chapters(repo: Repository, count: int, run_id: str = "run1") -> None:
 
 def test_sequel_cell_starts_from_synopsis_and_author_notes(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = app_with_finished_run(repo, workspace, jobs)
     write_chapters(repo, 1)  # only written chapters count
     table = handler(app, "force_render")(None)[1]
@@ -1063,7 +1073,7 @@ def test_sequel_cell_starts_from_synopsis_and_author_notes(
 
 def test_a_sequels_writer_sees_all_is_changed_in_step_settings(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     previous = PreviousStory("The Last Witness", ("Chapter one.",), run_id="old", planning=())
     create_run(repo, workspace, "plain")
     repo.create_run(
@@ -1122,7 +1132,9 @@ def test_a_sequels_writer_sees_all_is_changed_in_step_settings(
     assert form["previous_story"] == previous
 
 
-def test_sequel_carries_the_outputs_of_sequel_context_steps(tmp_path: Path, repo: Repository):
+def test_sequel_carries_the_outputs_of_sequel_context_steps(
+    tmp_path: Path, repo: Repository
+) -> None:
     config = MINIMAL_CONFIG + "sequel:\n  context_steps: [plan]\n"
     workspace = load_workspace(write_workspace(tmp_path, config=config))
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
@@ -1142,7 +1154,7 @@ def test_sequel_carries_the_outputs_of_sequel_context_steps(tmp_path: Path, repo
 
 def test_generating_a_sequel_keeps_its_previous_story(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     app = app_with_finished_run(repo, workspace, jobs)
     write_chapters(repo, 4)
     values = handler(app, "select_in_table")(["run1"], select(0, 1))[2:]
@@ -1183,7 +1195,7 @@ def test_generating_a_sequel_keeps_its_previous_story(
 
 def test_sequel_cell_needs_a_synopsis_or_author_notes(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, workspace)
     app = build_app(workspace, repo, jobs)
     assert handler(app, "force_render")(None)[1]["data"][0][1] == ""
@@ -1195,7 +1207,7 @@ def test_sequel_cell_needs_a_synopsis_or_author_notes(
 
 def test_clicking_other_cells_selects_the_run(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, workspace)
     select_in_table = handler(build_app(workspace, repo, jobs), "select_in_table")
     selected, tabs, *form = select_in_table(["run1"], select(0, 2))
@@ -1206,7 +1218,7 @@ def test_clicking_other_cells_selects_the_run(
 
 def test_workspace_shows_title_and_teaser(
     repo: Repository, title_workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, title_workspace)
     repo.set_finalise(
         "run1",
@@ -1232,7 +1244,7 @@ def complete_button(app: gr.Blocks, run_id: str = "run1") -> gr.Button:
 class TestContinue:
     def test_hidden_for_active_and_finished_runs(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         repo.set_status("run1", "running")
@@ -1242,7 +1254,7 @@ class TestContinue:
 
     def test_finishes_a_cancelled_run(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         repo.set_status("run1", "cancelled")
         app = build_app(workspace, repo, jobs)
@@ -1256,7 +1268,7 @@ class TestContinue:
 
     def test_adds_finalise_to_an_old_run_so_it_can_have_a_sequel(
         self, repo: Repository, workspace: Workspace, title_workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)  # before the pipeline had a title step
         finish_run(repo)
         jobs = JobManager(repo, title_llm(), max_concurrent=1)
@@ -1278,7 +1290,7 @@ class TestContinue:
 
     def test_redoes_an_old_format_title(
         self, repo: Repository, title_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, title_workspace)
         finish_run(repo)
         button = complete_button(build_app(title_workspace, repo, jobs))
@@ -1287,22 +1299,22 @@ class TestContinue:
 
 class TestResolveTheme:
     @pytest.mark.parametrize("name", [None, "", "  "])
-    def test_unset_means_gradio_default(self, name: str | None):
+    def test_unset_means_gradio_default(self, name: str | None) -> None:
         assert resolve_theme(name) is None
 
     @pytest.mark.parametrize(("name", "cls"), [("soft", gr_themes.Soft), ("Neon", gr_themes.Neon)])
-    def test_builtin_names_any_case(self, name: str, cls: type[gr_themes.Base]):
+    def test_builtin_names_any_case(self, name: str, cls: type[gr_themes.Base]) -> None:
         assert type(resolve_theme(name)) is cls
 
-    def test_hub_theme_passed_through(self):
+    def test_hub_theme_passed_through(self) -> None:
         assert resolve_theme("gstaff/xkcd") == "gstaff/xkcd"
 
-    def test_unknown_name_rejected(self):
+    def test_unknown_name_rejected(self) -> None:
         with pytest.raises(ValueError, match="Unknown theme 'sofft'"):
             resolve_theme("sofft")
 
 
-def test_escaped_slot_gets_no_guidance_box(tmp_path: Path):
+def test_escaped_slot_gets_no_guidance_box(tmp_path: Path) -> None:
     prompts = {**MINIMAL_PROMPTS, "plan": "Make the plan. Literal: {{genre_guidance}}"}
     workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
     assert "plan" not in dict(_guidance_slots(workspace))
@@ -1311,7 +1323,7 @@ def test_escaped_slot_gets_no_guidance_box(tmp_path: Path):
 
 def test_generate_with_interactive_mode_and_editor(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     start_run = handler(build_app(workspace, repo, jobs), "start_run")
     gen = workspace.config.run_defaults
     ids: list[str] = []
@@ -1345,7 +1357,9 @@ def test_generate_with_interactive_mode_and_editor(
     assert form["editor_model"] == "(default)"
 
 
-def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace, jobs: JobManager):
+def test_generate_with_reasoning_efforts(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
     app = build_app(workspace, repo, jobs)
     gen = workspace.config.run_defaults
     _tabs, run_id, _ = handler(app, "start_run")(
@@ -1385,7 +1399,7 @@ def test_generate_with_reasoning_efforts(repo: Repository, workspace: Workspace,
         )  # fmt: skip
 
 
-def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Path):
+def test_a_model_takes_only_its_reasoning_efforts(repo: Repository, tmp_path: Path) -> None:
     config = MINIMAL_CONFIG.replace("  test/other:\n", "  test/other:\n    efforts: [none, low]\n")
     workspace = load_workspace(write_workspace(tmp_path, config=config))
     jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
@@ -1560,7 +1574,7 @@ KEEP = (None,) * 9  # with the editor's model, reasoning and max tokens
 class TestReview:
     def test_accepting_the_last_step_says_the_story_is_finished(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         steps = repo.get_steps("run1")
         for record in steps[:-1]:
@@ -1574,7 +1588,7 @@ class TestReview:
 
     def test_interactive_run_waits_with_the_review_panel(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -1596,7 +1610,7 @@ class TestReview:
 
     def test_the_request_starts_from_the_steps_own_model_and_settings(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -1616,7 +1630,7 @@ class TestReview:
 
     def test_feedback_then_accept_then_finish(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -1648,7 +1662,9 @@ class TestReview:
         with pytest.raises(gr.Error, match="isn't waiting for review"):
             handler(app, "accept_review")("run1")
 
-    def test_the_editor_without_the_storys_tells_it_the_context_name(self, repo: Repository):
+    def test_the_editor_without_the_storys_tells_it_the_context_name(
+        self, repo: Repository
+    ) -> None:
         workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
         llm = FakeLLM()
         jobs = JobManager(repo, llm, max_concurrent=1)
@@ -1682,7 +1698,7 @@ class TestReview:
 
     def test_rewrite_with_another_model_and_settings(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -1707,7 +1723,7 @@ class TestReview:
 
     def test_accept_has_the_editor_propose_edits_to_decide_on(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         def edits(_message: str) -> Edits:
             return [
                 {"find": "Write", "replace": "Wrote", "reason": "Tense."},
@@ -1793,7 +1809,7 @@ class TestReview:
 
     def test_ask_the_editor_again_for_some_of_its_edits(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         def edits(message: str) -> Edits:
             if REDO_ONLY in message:
                 return [{"find": "chapter", "replace": "Chapter", "reason": "Quieter."}]
@@ -1850,7 +1866,9 @@ class TestReview:
         finally:
             jobs.shutdown()
 
-    def test_suggest_edits_to_the_step_in_review(self, repo: Repository, workspace: Workspace):
+    def test_suggest_edits_to_the_step_in_review(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         reply: Reply = {
             "message": "Darkened the opening.",
             "edits": [
@@ -1905,7 +1923,7 @@ class TestReview:
         workspace: Workspace,
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -1948,7 +1966,7 @@ class TestReview:
 
     def test_each_kind_of_request_has_a_switch_and_regenerate_greys_out_the_message(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         choose = handler(build_app(workspace, repo, jobs), "choose_action")
         for kind, with_editor, from_text, action in [
             (SUGGEST_EDITS, False, True, SUGGEST_EDITS),
@@ -1968,7 +1986,7 @@ class TestReview:
 
     def test_regenerate_with_another_model(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2010,7 +2028,7 @@ class TestReview:
 
     def test_rewrite_or_regenerate_a_done_step_puts_it_back_in_review(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2046,7 +2064,9 @@ class TestReview:
         chapter3 = repo.get_steps("run1")[4]
         assert (chapter3.status, chapter3.output) == ("done", before)
 
-    def test_restore_brings_a_version_back_with_its_feedback_and_model(self, repo: Repository):
+    def test_restore_brings_a_version_back_with_its_feedback_and_model(
+        self, repo: Repository
+    ) -> None:
         workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
         llm = FakeLLM()
         jobs = JobManager(repo, llm, max_concurrent=1)
@@ -2125,7 +2145,7 @@ class TestReview:
 
     def test_cancel_puts_the_step_back_on_the_model_of_the_text_it_keeps(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
@@ -2141,7 +2161,7 @@ class TestReview:
 
     def test_cancel_keeps_a_model_chosen_in_review_with_nothing_written(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2156,7 +2176,7 @@ class TestReview:
 
     def test_cancel_stays_on_the_drafts_model_if_its_writers_wont_take_the_effort(
         self, repo: Repository, tmp_path: Path
-    ):
+    ) -> None:
         config = MINIMAL_CONFIG.replace("models:\n", "models:\n  run/model:\n    efforts: [low]\n")
         workspace = load_workspace(write_workspace(tmp_path, config=config))
         jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
@@ -2178,7 +2198,7 @@ class TestReview:
 
     def test_restoring_a_cancelled_reviews_text_goes_back_to_its_writer(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)  # brainstorm v1, on run/model
@@ -2194,7 +2214,7 @@ class TestReview:
         assert brainstorm.versions[-1].output == brainstorm.versions[0].output
         assert brainstorm.step.model_id == "run/model"  # v1's writer, not the cancelled draft's
 
-    def test_a_restored_editor_version_isnt_edited_again_on_accept(self, repo: Repository):
+    def test_a_restored_editor_version_isnt_edited_again_on_accept(self, repo: Repository) -> None:
         workspace = load_workspace(write_workspace(repo.path.parent / "ws"))
         llm = FakeLLM(edits=lambda _m: [{"find": "chapter", "replace": "CHAPTER", "reason": "R."}])
         jobs = JobManager(repo, llm, max_concurrent=1)
@@ -2225,7 +2245,7 @@ class TestReview:
 
     def test_settings_for_the_step_in_review_then_regenerate(
         self, repo: Repository, tmp_path: Path
-    ):
+    ) -> None:
         chapter_first = "Write chapter 1 in {words_per_chapter} words.\n\n{genre_guidance}"
         prompts = {**MINIMAL_PROMPTS, "chapter_first": chapter_first}
         config_path = write_workspace(tmp_path, config=CAPPED_CONFIG, prompts=prompts)
@@ -2293,7 +2313,7 @@ class TestReview:
 
     def test_reasoning_effort_in_step_settings(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)  # brainstorm in review
@@ -2320,7 +2340,7 @@ class TestReview:
 
     def test_editor_settings_for_every_chapter_ahead_and_the_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)  # brainstorm in review
@@ -2359,7 +2379,7 @@ class TestReview:
 
     def test_settings_for_every_step_ahead_and_the_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2388,7 +2408,7 @@ class TestReview:
 
     def test_settings_show_for_an_unfinished_run_with_steps_to_change(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         repo.promote_step("run1", 1, output="Ideas.")
         repo.set_status("run1", "interrupted")
@@ -2402,7 +2422,7 @@ class TestReview:
 
     def test_choosing_another_run_clears_the_choices(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         clear = handler(build_app(workspace, repo, jobs), "clear_choices")
         # the steps for settings and to fork from, the settings and note, the version to
         # restore, the message, and the past round viewed
@@ -2410,7 +2430,7 @@ class TestReview:
 
     def test_cancel_puts_a_new_step_back_to_be_written_afresh(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2438,7 +2458,7 @@ class TestReview:
 
     def test_cancel_keeps_a_reopened_steps_accepted_text(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2458,7 +2478,7 @@ class TestReview:
 
     def test_cancel_drops_feedback_whose_revision_left_the_text_as_it_was(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         llm = FakeLLM()
         jobs = JobManager(repo, llm, max_concurrent=1)
         try:
@@ -2484,7 +2504,7 @@ class TestReview:
 
     def test_cancel_with_nothing_new_keeps_the_feedback_accepted_before(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2503,7 +2523,7 @@ class TestReview:
 
     def test_review_panel_while_regenerating(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         jobs.submit("run1")
         jobs.wait("run1", timeout=10)
@@ -2522,7 +2542,7 @@ class TestReview:
 
     def test_earlier_versions_are_folded_away_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         repo.add_version("run1", 1, source="writer", model_id="run/model", output="Draft.")
         for version, (feedback, output) in enumerate(
@@ -2551,7 +2571,7 @@ class TestReview:
 
     def test_a_folded_version_keeps_its_edits_title_and_takes_its_label_for_its_text(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace, mode="interactive")
         edits = [StepEdit(find="one", replace="One", reason="Capitalise.")]
         repo.add_version("run1", 1, source="writer", model_id="run/model", output="Draft one.")
@@ -2575,7 +2595,7 @@ class TestReview:
 
     def test_the_steps_table_gives_providers_by_session(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         write = repo.add_version
         write("run1", 1, source="writer", model_id="run/model", output="A.", provider="Google")
@@ -2595,7 +2615,7 @@ class TestReview:
 
     def test_editor_versions_in_the_chat(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         editor = make_editor(workspace)
         create_run(repo, workspace, mode="interactive", editor=editor)
         repo.promote_step("run1", 1, output="Ideas.")
@@ -2635,7 +2655,7 @@ class TestRework:
 
     def test_fork_from_a_chapter_with_new_models_ahead(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         app, jobs, llm = self.finished_app(repo, title_workspace)
         try:
             original = repo.get_steps("run1")
@@ -2700,7 +2720,9 @@ class TestRework:
         finally:
             jobs.shutdown()
 
-    def test_review_a_chapter_again_in_place(self, repo: Repository, title_workspace: Workspace):
+    def test_review_a_chapter_again_in_place(
+        self, repo: Repository, title_workspace: Workspace
+    ) -> None:
         app, jobs, llm = self.finished_app(repo, title_workspace)
         try:
             original = repo.get_steps("run1")
@@ -2750,7 +2772,7 @@ class TestRework:
         finally:
             jobs.shutdown()
 
-    def test_copy_the_story_as_it_is(self, repo: Repository, title_workspace: Workspace):
+    def test_copy_the_story_as_it_is(self, repo: Repository, title_workspace: Workspace) -> None:
         app, jobs, _llm = self.finished_app(repo, title_workspace)
         try:
             repo.set_published("run1", True)
@@ -2775,7 +2797,7 @@ class TestRework:
 
     def test_rework_needs_a_written_step_and_an_idle_run(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         app, jobs, _llm = self.finished_app(repo, workspace)
         try:
             repo.set_status("run1", "running")
@@ -2798,13 +2820,15 @@ class TestRework:
             jobs.shutdown()
 
 
-def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path):
+def test_editor_guidance_box_when_its_prompt_has_a_slot(tmp_path: Path) -> None:
     prompts = {**MINIMAL_PROMPTS, "editor": "Edit it.\n\n{genre_guidance}"}
     workspace = load_workspace(write_workspace(tmp_path, prompts=prompts))
     assert dict(_guidance_slots(workspace))["editor"] == "Editor (if on)"
 
 
-def test_settings_label_names_steps_in_the_story_order(repo: Repository, workspace: Workspace):
+def test_settings_label_names_steps_in_the_story_order(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     steps = repo.get_steps("run1")  # brainstorm, plan, chapters 1–3
     assert _settings_label(steps[2:5]) == "Chapters 1–3"
@@ -2812,7 +2836,7 @@ def test_settings_label_names_steps_in_the_story_order(repo: Repository, workspa
     assert _settings_label(steps[1:]) == "Plan, Chapters 1–3"
 
 
-def test_an_edits_apply_and_ask_again_boxes_are_exclusive():
+def test_an_edits_apply_and_ask_again_boxes_are_exclusive() -> None:
     # ticking Ask again unticks Apply and shows the comment, kept with it
     ticked, redo, apply, comment = _redo_box(2)(True, [1, 2], {}, "Darker.")
     assert (ticked, redo, apply, comment.visible) == ([1], {2: "Darker."}, False, True)
@@ -2850,7 +2874,9 @@ class TestRevise:
         jobs.wait("run1", timeout=10)
         return build_app(workspace, repo, jobs), jobs
 
-    def test_chat_proposes_edits_to_tick_and_apply(self, repo: Repository, workspace: Workspace):
+    def test_chat_proposes_edits_to_tick_and_apply(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
         try:
             idle = rendered(app)
@@ -2897,7 +2923,9 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_ask_again_sends_edits_back_to_the_chat(self, repo: Repository, workspace: Workspace):
+    def test_ask_again_sends_edits_back_to_the_chat(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         redone: Reply = {
             "message": "Scrawled it.",
             "edits": [
@@ -2927,7 +2955,7 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_apply_ticked_to_a_copy(self, repo: Repository, workspace: Workspace):
+    def test_apply_ticked_to_a_copy(self, repo: Repository, workspace: Workspace) -> None:
         app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
         try:
             send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model")
@@ -2965,7 +2993,7 @@ class TestRevise:
 
     def test_concurrent_sends_start_one_round(
         self, repo: Repository, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
-    ):
+    ) -> None:
         app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
         try:
             # hold the first send after its check, while a second is clicked
@@ -3002,7 +3030,7 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_a_rounds_own_model_and_settings(self, repo: Repository, workspace: Workspace):
+    def test_a_rounds_own_model_and_settings(self, repo: Repository, workspace: Workspace) -> None:
         app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _m: VERB_EDITS))
         try:
             defaults = handler(app, "work_defaults")
@@ -3041,7 +3069,7 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_editor_pass_then_reject_all(self, repo: Repository, workspace: Workspace):
+    def test_editor_pass_then_reject_all(self, repo: Repository, workspace: Workspace) -> None:
         def shout(_m: str) -> list[dict[str, str]]:
             return [{"find": "chapter", "replace": "CHAPTER", "reason": "Emphasis."}]
 
@@ -3070,7 +3098,9 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_regenerate_finalise_after_edits(self, repo: Repository, title_workspace: Workspace):
+    def test_regenerate_finalise_after_edits(
+        self, repo: Repository, title_workspace: Workspace
+    ) -> None:
         llm = title_llm()
         llm.revise = lambda _m: VERB_EDITS
         app, jobs = self.finished_app(repo, title_workspace, llm)
@@ -3107,7 +3137,9 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_a_running_revision_can_be_cancelled(self, repo: Repository, workspace: Workspace):
+    def test_a_running_revision_can_be_cancelled(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         started = threading.Event()
 
         def factory(model_id: str) -> FunctionModel:
@@ -3143,7 +3175,7 @@ class TestRevise:
 
     def test_not_while_the_story_is_being_written(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         view = rendered(app)
@@ -3157,7 +3189,7 @@ class TestRevise:
 
     def test_a_stopped_story_can_be_revised_and_complete_waits_for_the_edits(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         plan_edit: Reply = {
             "message": "Changed course.",
             "edits": [
@@ -3198,7 +3230,7 @@ class TestRevise:
 class TestReviseWhilePaused:
     def test_revise_the_plan_then_regenerate_the_chapter_in_review(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         plan_edit: Reply = {
             "message": "Changed course.",
             "edits": [
@@ -3256,7 +3288,7 @@ class TestReviseWhilePaused:
 class TestEditDiffHtml:
     TEXT = "It was late. She let out a breath she didn't know she was holding. The hall was dark."
 
-    def test_before_and_after_with_their_changes_marked(self):
+    def test_before_and_after_with_their_changes_marked(self) -> None:
         edit = StepEdit(
             "She let out a breath she didn't know she was holding.", "She breathed.", ""
         )
@@ -3272,13 +3304,13 @@ class TestEditDiffHtml:
             "</div>"
         )
 
-    def test_a_cut_is_marked_in_the_after(self):
+    def test_a_cut_is_marked_in_the_after(self) -> None:
         html = edit_diff_html(self.TEXT, StepEdit(" The hall was dark.", "", ""))
         before, after = html.split('<div class="diff-label">After</div>')
         assert '<del class="diff-del"> The hall was dark.</del>' in before
         assert '<span class="diff-cut">[cut]</span>' in after and "hall" not in after
 
-    def test_escapes_html_and_trims_long_context(self):
+    def test_escapes_html_and_trims_long_context(self) -> None:
         text = "word " * 100 + "<b>bold</b>" + " word" * 100
         html = edit_diff_html(text, StepEdit("<b>bold</b>", "<i>it</i>", ""))
         assert "<b>" not in html and "&lt;b&gt;" in html and "&lt;i&gt;it" in html
@@ -3286,7 +3318,9 @@ class TestEditDiffHtml:
         assert '<span class="diff-context">…word' in html
 
 
-def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, workspace: Workspace):
+def test_fingerprint_changes_when_a_job_starts_or_stops(
+    repo: Repository, workspace: Workspace
+) -> None:
     # a revision job leaves the run's status and rows alone, but the view still changes
     create_run(repo, workspace)
     runs = repo.list_runs()
@@ -3294,7 +3328,7 @@ def test_fingerprint_changes_when_a_job_starts_or_stops(repo: Repository, worksp
 
 
 class TestPastRounds:
-    def test_view_reopen_and_restore(self, repo: Repository, workspace: Workspace):
+    def test_view_reopen_and_restore(self, repo: Repository, workspace: Workspace) -> None:
         jobs = JobManager(repo, FakeLLM(), max_concurrent=1)
         create_run(repo, workspace)
         jobs.submit("run1")
@@ -3382,7 +3416,7 @@ class TestEdit:
 
     def test_edit_a_chapter_of_a_finished_story(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         app = self.finished_app(repo, workspace, jobs)
         view = edit_tab(handler(app, "force_render")("run1"))
         assert view["save"].interactive
@@ -3421,7 +3455,7 @@ class TestEdit:
 
     def test_a_stale_edit_is_refused(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         app = self.finished_app(repo, workspace, jobs)
         loaded = loaded_edit(handler(app, "load_edit")("run1", 3))["loaded"]
         repo.edit_step("run1", 3, output="Changed elsewhere.")  # e.g. edits applied meanwhile
@@ -3429,7 +3463,9 @@ class TestEdit:
             handler(app, "save_edit")("run1", loaded, "Mine.", "", "", "", "")
         assert repo.get_steps("run1")[2].output == "Changed elsewhere."
 
-    def test_not_while_running(self, repo: Repository, workspace: Workspace, jobs: JobManager):
+    def test_not_while_running(
+        self, repo: Repository, workspace: Workspace, jobs: JobManager
+    ) -> None:
         create_run(repo, workspace)
         repo.promote_step("run1", 1, output="Ideas.")
         repo.set_status("run1", "running")
@@ -3444,7 +3480,7 @@ class TestEdit:
 
     def test_save_and_complete_dont_interleave(
         self, repo: Repository, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
-    ):
+    ) -> None:
         llm = FakeLLM()
         jobs = JobManager(repo, llm, max_concurrent=1)
         try:
@@ -3484,7 +3520,7 @@ class TestEdit:
         finally:
             jobs.shutdown()
 
-    def test_title_and_summary_fields(self, repo: Repository, title_workspace: Workspace):
+    def test_title_and_summary_fields(self, repo: Repository, title_workspace: Workspace) -> None:
         jobs = JobManager(repo, title_llm(), max_concurrent=1)
         try:
             app = self.finished_app(repo, title_workspace, jobs)
@@ -3519,7 +3555,9 @@ class TestEdit:
         finally:
             jobs.shutdown()
 
-    def test_edit_the_step_in_review_then_accept_it(self, repo: Repository, workspace: Workspace):
+    def test_edit_the_step_in_review_then_accept_it(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
         llm = FakeLLM()
         jobs = JobManager(repo, llm, max_concurrent=1)
         try:
@@ -3548,7 +3586,7 @@ class TestEdit:
 
 def test_planning_tabs_are_rebuilt_only_when_the_planning_changes(
     repo: Repository, workspace: Workspace, jobs: JobManager
-):
+) -> None:
     create_run(repo, workspace)
     finish_run(repo)
     render = handler(build_app(workspace, repo, jobs), "force_render")
@@ -3562,7 +3600,9 @@ def test_planning_tabs_are_rebuilt_only_when_the_planning_changes(
     assert render("run1")[-3] == replanned
 
 
-def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jobs: JobManager):
+def test_story_tab_links_each_chapter(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
     app = build_app(workspace, repo, jobs)
     create_run(repo, workspace)
     assert rendered(app)["chapter_nav"] == ""  # nothing written yet
@@ -3578,7 +3618,7 @@ def test_story_tab_links_each_chapter(repo: Repository, workspace: Workspace, jo
 class TestPublished:
     def test_publishing_marks_the_story_and_puts_it_in_the_library(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         app = build_app(workspace, repo, jobs)
         set_published = handler(app, "set_published")
@@ -3606,7 +3646,7 @@ class TestPublished:
 
     def test_the_library_refreshes_where_it_is(
         self, repo: Repository, workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         create_run(repo, workspace)
         finish_run(repo)
         repo.set_published("run1", True)
@@ -3624,7 +3664,7 @@ class TestPublished:
         workspace: Workspace,
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+    ) -> None:
         themes: list[str | None] = []
 
         def fake_publish(
@@ -3654,7 +3694,7 @@ class TestPublished:
         workspace: Workspace,
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+    ) -> None:
         def fake_publish(_repo: Repository, settings: PublishSettings, **kw: Any) -> Published:
             kw["log"](
                 "Couldn't confirm https://x.pages.dev/ asks for a password: it answered HTTP 403."
@@ -3679,7 +3719,7 @@ class TestPublished:
         workspace: Workspace,
         jobs: JobManager,
         monkeypatch: pytest.MonkeyPatch,
-    ):
+    ) -> None:
         def fake_publish(*_: Any, **__: Any) -> str:
             raise PublishError("LIBRARY_CREDENTIALS is not set")
 
@@ -3691,7 +3731,7 @@ class TestPublished:
         assert shown == ["**Not published:** LIBRARY_CREDENTIALS is not set"]
 
 
-def test_tabs(repo: Repository, workspace: Workspace, jobs: JobManager):
+def test_tabs(repo: Repository, workspace: Workspace, jobs: JobManager) -> None:
     app = build_app(workspace, repo, jobs)
     tabs = {b.label: b.id for b in app.blocks.values() if isinstance(b, gr.Tab)}
     assert {name: tabs[name] for name in ("New story", "Workspace", "Library")} == {

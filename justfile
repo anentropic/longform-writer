@@ -38,7 +38,7 @@ cov:
 
 # Type check
 typecheck:
-    uv run basedpyright
+    uv run ty check
 
 # Lint and check formatting
 lint:
