@@ -108,6 +108,9 @@ models:
   google/gemini-4-hydrogen:               # faster and cheaper than argon
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory, default high
+  google/gemini-helium:                   # hydrogen's successor, at hydrogen's price
+    efforts: [minimal, low, medium, high, xhigh]
+    openrouter_reasoning: {effort: low}   # mandatory, default medium
   google/gemini-4-neon:                   # fast, mid-priced, 1.5x argon's price
     efforts: [low, medium, high, xhigh]
     openrouter_reasoning: {effort: low}   # mandatory, default medium
@@ -156,6 +159,14 @@ models:
   mistralai/mistral-large-4-0:
     efforts: [none, high]
     openrouter_reasoning: {enabled: false} # on by default, at high effort
+  mistralai/mistral-5-flash:              # very cheap, ~1/8 of mistral-large-4-0's price
+    efforts: [low, high, max]
+    openrouter_reasoning: {effort: low}   # mandatory, default high
+    # takes neither temperature nor min_p; OpenRouter drops them
+  mistralai/mistral-5-nano:               # half mistral-5-flash's price, for speed
+    efforts: [low, high, max]
+    openrouter_reasoning: {effort: low}   # mandatory, default high
+    # takes neither temperature nor min_p; OpenRouter drops them
   google/gemma-4-31b-it:                  # open weights, very cheap; 256K context
     efforts: [none, high]                 # thinking is only on or off
     openrouter_reasoning: {enabled: false} # off by default
