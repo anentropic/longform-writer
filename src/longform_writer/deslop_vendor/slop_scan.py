@@ -1347,7 +1347,7 @@ def m_formatting(d: Doc) -> dict:
 
 def load_spacy():
     try:
-        import spacy
+        import spacy  # type: ignore
         return spacy.load("en_core_web_sm")
     except Exception as e:  # pragma: no cover
         sys.stderr.write(f"[slop_scan] spaCy unavailable ({e}); using heuristics.\n")
