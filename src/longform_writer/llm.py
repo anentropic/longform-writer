@@ -5,7 +5,7 @@ import logging
 import time
 from collections.abc import Callable, Collection, Iterable, Sequence
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, cast, override
 
 from pydantic_ai import Agent, ModelRequest, ModelResponse
 from pydantic_ai.models import Model
@@ -78,6 +78,7 @@ class LoggedModel(WrapperModel):
         super().__init__(wrapped)
         self._record = record
 
+    @override
     async def request(
         self,
         messages: list[ModelMessage],

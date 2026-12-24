@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Literal, Self, cast
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from longform_writer.prompts import (
     CHAPTER_PLACEHOLDERS,
@@ -18,13 +18,14 @@ from longform_writer.prompts import (
     load_prompts,
     validate_template,
 )
+from longform_writer.typed import CheckedModel
 
 
 class ConfigError(ValueError):
     """Raised when config or prompts are invalid or inconsistent."""
 
 
-class _Strict(BaseModel):
+class _Strict(CheckedModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
 
@@ -292,7 +293,7 @@ class AppConfig(_Strict):
             raise ValueError(
                 "genres are kept in the database now (the Genres tab): remove `genres_file`"
             )
-        return cast("object", data)
+        return data
 
     @model_validator(mode="before")
     @classmethod
@@ -305,7 +306,7 @@ class AppConfig(_Strict):
                 "lore is kept in the database now, as settings (the Lore tab): add each "
                 "`lore` entry there (its name, folder and glossary), then remove `lore`"
             )
-        return cast("object", data)
+        return data
 
     @model_validator(mode="before")
     @classmethod

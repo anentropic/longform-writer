@@ -46,16 +46,16 @@ def settings(
 
 
 class TestReasoningEffort:
-    def test_without_one_the_models_own_is_sent(self):
+    def test_without_one_the_models_own_is_sent(self) -> None:
         sent = make_model_settings(settings({"openrouter_reasoning": {"effort": "low"}}))
         assert sent.get("openrouter_reasoning") == {"effort": "low"}
 
-    def test_an_effort_replaces_the_models_level(self):
+    def test_an_effort_replaces_the_models_level(self) -> None:
         own = {"openrouter_reasoning": {"enabled": False, "exclude": True}}
         sent = make_model_settings(settings(own, reasoning="high"))
         assert sent.get("openrouter_reasoning") == {"exclude": True, "effort": "high"}
 
-    def test_an_effort_turns_reasoning_on_or_off_for_any_model(self):
+    def test_an_effort_turns_reasoning_on_or_off_for_any_model(self) -> None:
         on = make_model_settings(settings(reasoning="medium"))
         assert on.get("openrouter_reasoning") == {"effort": "medium"}
         off = make_model_settings(
@@ -72,11 +72,13 @@ class TestReasoningEffort:
             (2047, {"enabled": False}),  # half of it is under the minimum budget
         ],
     )
-    def test_a_budget_leaves_room_for_the_reply(self, max_tokens: int | None, sent: dict[str, Any]):
+    def test_a_budget_leaves_room_for_the_reply(
+        self, max_tokens: int | None, sent: dict[str, Any]
+    ) -> None:
         own = settings({"openrouter_reasoning": {"max_tokens": 2048}}, max_tokens=max_tokens)
         assert make_model_settings(own).get("openrouter_reasoning") == sent
 
-    def test_max_is_sent_as_is(self):
+    def test_max_is_sent_as_is(self) -> None:
         # not one of pydantic-ai's efforts, which sends the setting to OpenRouter unchanged
         sent = make_model_settings(settings(reasoning="max"))
         assert sent.get("openrouter_reasoning") == {"effort": "max"}
@@ -92,10 +94,12 @@ class TestReasoningEffort:
             ({"openrouter_reasoning": {"enabled": False}}, "max", "max"),
         ],
     )
-    def test_label(self, extras: Mapping[str, Any], reasoning: ReasoningEffort | None, label: str):
+    def test_label(
+        self, extras: Mapping[str, Any], reasoning: ReasoningEffort | None, label: str
+    ) -> None:
         assert reasoning_label(settings(extras, reasoning=reasoning)) == label
 
-    def test_run_efforts_are_validated(self):
+    def test_run_efforts_are_validated(self) -> None:
         with pytest.raises(ValidationError):
             GenerationSettings.model_validate({"planner_reasoning": "extreme"})
 
@@ -118,7 +122,7 @@ def log_lines(caplog: pytest.LogCaptureFixture) -> list[str]:
 @pytest.mark.anyio
 async def test_each_request_is_logged_as_sent_and_its_reply_when_done(
     caplog: pytest.LogCaptureFixture,
-):
+) -> None:
     model = LoggedModel(FunctionModel(reply, model_name="test/model"))
     agent = Agent(output_type=str, instructions="Be brief.")
     with caplog.at_level(logging.INFO, logger="longform_writer.llm"):
@@ -132,7 +136,9 @@ async def test_each_request_is_logged_as_sent_and_its_reply_when_done(
 
 
 @pytest.mark.anyio
-async def test_a_reply_logs_the_providers_own_finish_reason(caplog: pytest.LogCaptureFixture):
+async def test_a_reply_logs_the_providers_own_finish_reason(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     def stopped(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         return ModelResponse(
             parts=[TextPart("A reply.")],
@@ -149,7 +155,7 @@ async def test_a_reply_logs_the_providers_own_finish_reason(caplog: pytest.LogCa
 
 
 @pytest.mark.anyio
-async def test_an_agents_own_retries_are_logged_too(caplog: pytest.LogCaptureFixture):
+async def test_an_agents_own_retries_are_logged_too(caplog: pytest.LogCaptureFixture) -> None:
     model = LoggedModel(FunctionModel(reply, model_name="test/model"))
     agent = Agent(output_type=str, retries=1)
     checked: list[str] = []
@@ -170,7 +176,7 @@ async def test_an_agents_own_retries_are_logged_too(caplog: pytest.LogCaptureFix
 
 
 @pytest.mark.anyio
-async def test_a_failed_request_is_logged_and_raised(caplog: pytest.LogCaptureFixture):
+async def test_a_failed_request_is_logged_and_raised(caplog: pytest.LogCaptureFixture) -> None:
     def unavailable(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         raise ModelHTTPError(503, "test/model")
 
@@ -189,7 +195,7 @@ async def test_a_failed_request_is_logged_and_raised(caplog: pytest.LogCaptureFi
 @pytest.mark.anyio
 async def test_a_cancelled_request_is_logged_and_still_cancelled(
     caplog: pytest.LogCaptureFixture,
-):
+) -> None:
     started = asyncio.Event()
 
     async def hang(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -210,7 +216,7 @@ async def test_a_cancelled_request_is_logged_and_still_cancelled(
     assert cancelled.endswith("s: cancelled")
 
 
-def test_a_session_is_sent_with_min_p_and_any_extra_body():
+def test_a_session_is_sent_with_min_p_and_any_extra_body() -> None:
     settings = replace(
         StepSettings(temperature=0.7, min_p=0.1, max_tokens=None, min_response_chars=0),
         extras={"extra_body": {"top_k": 40}},
@@ -232,41 +238,41 @@ class TestSampling:
             extras=dict(extras or {}),
         )
 
-    def test_unset_leaves_them_to_the_provider(self):
+    def test_unset_leaves_them_to_the_provider(self) -> None:
         sent = cast("dict[str, Any]", make_model_settings(self.unset()))
         assert "temperature" not in sent
         assert "min_p" not in sent["extra_body"]
 
-    def test_unset_takes_the_models_own(self):
+    def test_unset_takes_the_models_own(self) -> None:
         own = self.unset({"temperature": 1.0, "min_p": 0.05})
         sent = cast("dict[str, Any]", make_model_settings(own))
         assert (sent["temperature"], sent["extra_body"]["min_p"]) == (1.0, 0.05)
         assert "min_p" not in sent  # only in the body
         assert own.sampling == "temperature 1.0 · min_p 0.05"
 
-    def test_a_steps_own_replace_the_models(self):
+    def test_a_steps_own_replace_the_models(self) -> None:
         own = replace(self.unset({"temperature": 1.0, "min_p": 0.05}), temperature=0.6, min_p=0.2)
         sent = cast("dict[str, Any]", make_model_settings(own))
         assert (sent["temperature"], sent["extra_body"]["min_p"]) == (0.6, 0.2)
         assert "min_p" not in sent
 
-    def test_label_says_default_when_unset(self):
+    def test_label_says_default_when_unset(self) -> None:
         assert self.unset().sampling == "temperature default · min_p default"
 
 
-def test_provider_of_a_response():
+def test_provider_of_a_response() -> None:
     routed = ModelResponse(parts=[], provider_details={"downstream_provider": "Google"})
     assert (provider_of(routed), provider_of(ModelResponse(parts=[]))) == ("Google", None)
 
 
-def test_the_factory_shares_one_logged_model_per_id():
+def test_the_factory_shares_one_logged_model_per_id() -> None:
     models = OpenRouterModels("not-a-key")
     model = models("x-ai/grok-4.7")
     assert isinstance(model, LoggedModel) and model.model_name == "x-ai/grok-4.7"
     assert models("x-ai/grok-4.7") is model
 
 
-def test_the_factory_doesnt_force_tool_calls_on_models_that_refuse_it():
+def test_the_factory_doesnt_force_tool_calls_on_models_that_refuse_it() -> None:
     models = OpenRouterModels("not-a-key", unforced_tool_choice=["meta/muse-spark-1.3"])
     assert models("meta/muse-spark-1.3").profile.get("supports_forced_tool_choice") is False
     assert models("x-ai/grok-4.7").profile.get("supports_forced_tool_choice") is True
@@ -300,7 +306,7 @@ def openrouter_reply(messages: list[ModelMessage], info: AgentInfo) -> ModelResp
 
 
 @pytest.mark.anyio
-async def test_a_request_is_recorded_with_its_tag_usage_and_cost():
+async def test_a_request_is_recorded_with_its_tag_usage_and_cost() -> None:
     records: list[RequestTelemetry] = []
     model = LoggedModel(
         FunctionModel(openrouter_reply, model_name="test/model"), record=records.append
@@ -345,7 +351,7 @@ async def test_a_request_is_recorded_with_its_tag_usage_and_cost():
 
 
 @pytest.mark.anyio
-async def test_an_untagged_request_is_recorded_without_one():
+async def test_an_untagged_request_is_recorded_without_one() -> None:
     records: list[RequestTelemetry] = []
     model = LoggedModel(FunctionModel(reply), record=records.append)
     await Agent(output_type=str).run("Hello.", model=model)
@@ -355,7 +361,7 @@ async def test_an_untagged_request_is_recorded_without_one():
 
 
 @pytest.mark.anyio
-async def test_a_failed_or_cancelled_request_is_recorded_too():
+async def test_a_failed_or_cancelled_request_is_recorded_too() -> None:
     records: list[RequestTelemetry] = []
 
     def busy(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
@@ -390,7 +396,9 @@ async def test_a_failed_or_cancelled_request_is_recorded_too():
 
 
 @pytest.mark.anyio
-async def test_a_recorder_that_fails_doesnt_fail_the_request(caplog: pytest.LogCaptureFixture):
+async def test_a_recorder_that_fails_doesnt_fail_the_request(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     def broken(_: RequestTelemetry) -> None:
         raise RuntimeError("disk full")
 
@@ -401,5 +409,5 @@ async def test_a_recorder_that_fails_doesnt_fail_the_request(caplog: pytest.LogC
     assert "Couldn't record a request to test/model" in caplog.text
 
 
-def test_usage_accounting_is_asked_for():
+def test_usage_accounting_is_asked_for() -> None:
     assert make_model_settings(settings()).get("openrouter_usage") == {"include": True}

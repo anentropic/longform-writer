@@ -22,9 +22,9 @@ repos:
 
   - repo: local
     hooks:
-      - id: basedpyright
-        name: Type checking (basedpyright)
-        entry: uv run basedpyright
+      - id: ty
+        name: Type checking (ty)
+        entry: uv run ty check
         language: system
-        types: [python]
+        types_or: [python, toml]
         pass_filenames: false

@@ -112,7 +112,7 @@ def setting_lore(repo: Repository, workspace: Workspace, setting: Setting) -> Lo
 
 
 class TestLoadSetting:
-    def test_reads_the_folder_then_the_canon(self, tmp_path: Path):
+    def test_reads_the_folder_then_the_canon(self, tmp_path: Path) -> None:
         (tmp_path / "world").mkdir()
         (tmp_path / "world" / "index.md").write_text("# World")
         setting = Setting("World", folder="world", canon="  Sweet sea.  ")
@@ -124,11 +124,11 @@ class TestLoadSetting:
             str(tmp_path / "world"),
         )
 
-    def test_canon_alone_will_do(self, tmp_path: Path):
+    def test_canon_alone_will_do(self, tmp_path: Path) -> None:
         lore = load_setting(Setting("World", canon="Sweet sea."), tmp_path)
         assert (lore.path, lore.files) == ("", (("canon.md", "Sweet sea."),))
 
-    def test_an_addition_with_only_contradictions_isnt_read(self, tmp_path: Path):
+    def test_an_addition_with_only_contradictions_isnt_read(self, tmp_path: Path) -> None:
         from datetime import UTC, datetime
 
         from longform_writer.domain import SettingAddition
@@ -138,7 +138,7 @@ class TestLoadSetting:
         lore = load_setting(Setting("World", canon="C."), tmp_path, [only])
         assert lore.files == (("canon.md", "C."),)
 
-    def test_a_folder_canon_clashes_with_the_lore_tabs(self, tmp_path: Path):
+    def test_a_folder_canon_clashes_with_the_lore_tabs(self, tmp_path: Path) -> None:
         (tmp_path / "world").mkdir()
         (tmp_path / "world" / "canon.md").write_text("# Canon")
         assert load_setting(Setting("World", folder="world"), tmp_path).files == (
@@ -147,12 +147,12 @@ class TestLoadSetting:
         with pytest.raises(LoreError, match="has its own canon.md"):
             load_setting(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
         # the Lore tab's note says so too, before a story starts
-        from longform_writer.ui import _setting_info  # pyright: ignore[reportPrivateUsage]
+        from longform_writer.ui import _setting_info
 
         note = _setting_info(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
         assert "has its own canon.md" in note
 
-    def test_without_contradictions(self):
+    def test_without_contradictions(self) -> None:
         assert without_contradictions(f"{ADDED}\n") == (
             "**Places**\n\n- The bell tower at the harbour's mouth (chapter 1)."
         )
@@ -160,7 +160,7 @@ class TestLoadSetting:
         assert without_contradictions(text) == "## Places\n\n- A.\n\n## After\n\n- C."
         assert without_contradictions(" **Places**\n\n- A. ") == "**Places**\n\n- A."
 
-    def test_a_folder_without_markdown_will_do_with_canon(self, tmp_path: Path):
+    def test_a_folder_without_markdown_will_do_with_canon(self, tmp_path: Path) -> None:
         (tmp_path / "world").mkdir()
         (tmp_path / "world" / "notes.txt").write_text("Not lore.")
         with pytest.raises(LoreError, match="No markdown files"):
@@ -168,13 +168,13 @@ class TestLoadSetting:
         lore = load_setting(Setting("World", folder="world", canon="Sweet sea."), tmp_path)
         assert (lore.path, lore.files) == (str(tmp_path / "world"), (("canon.md", "Sweet sea."),))
 
-    def test_needs_some_lore(self, tmp_path: Path):
+    def test_needs_some_lore(self, tmp_path: Path) -> None:
         with pytest.raises(LoreError, match="has no lore"):
             load_setting(Setting("World"), tmp_path)
 
 
 class TestContradictions:
-    def test_in_bold_to_the_end(self):
+    def test_in_bold_to_the_end(self) -> None:
         text = f"{ADDED}\n\n**Chapter 3**\n\n- The bell is iron; the canon says bronze."
         assert contradictions(text) == (
             "- Chapter 2 calls the sea salt; the canon says it's sweet.\n\n**Chapter 3**\n\n"
@@ -189,11 +189,11 @@ class TestContradictions:
             "- **Contradictions**:\n  - Chapter 2 calls the sea salt.",
         ],
     )
-    def test_as_a_bullet_or_with_text_after_it(self, text: str):
+    def test_as_a_bullet_or_with_text_after_it(self, text: str) -> None:
         assert contradictions(text) is not None
         assert "Chapter 2 calls the sea salt." in (contradictions(text) or "")
 
-    def test_the_last_heading_called_just_that(self):
+    def test_the_last_heading_called_just_that(self) -> None:
         text = (
             "**Beliefs**\n\n- **Contradictions of the Old Faith**: its paradoxes.\n\n"
             "**Contradictions**\n\n- Chapter 2 calls the sea salt.\n"
@@ -203,7 +203,7 @@ class TestContradictions:
             "**Beliefs**\n\n- **Contradictions of the Old Faith**: its paradoxes."
         )
 
-    def test_a_markdown_heading_to_the_next_as_high(self):
+    def test_a_markdown_heading_to_the_next_as_high(self) -> None:
         text = "## Places\n\n- A.\n\n## Contradictions\n\n### Ch 1\n\n- B.\n\n## After\n\n- C."
         assert contradictions(text) == "### Ch 1\n\n- B."
         assert contradictions("## Places\n\n- A.\n\n## Contradictions\n\n- B.\n") == "- B."
@@ -228,7 +228,7 @@ class TestContradictions:
             "**Contradictions**\n\nNo contradictions, the chapters keep to the lore.",
         ],
     )
-    def test_none_found(self, text: str):
+    def test_none_found(self, text: str) -> None:
         assert contradictions(text) is None
 
     @pytest.mark.parametrize(
@@ -246,14 +246,14 @@ class TestContradictions:
             "**Contradictions**\n\nNone.\n\nNote that chapter 3 names the river Ash.",
         ],
     )
-    def test_a_none_that_goes_on(self, text: str):
+    def test_a_none_that_goes_on(self, text: str) -> None:
         assert contradictions(text) is not None
 
     @pytest.mark.parametrize(
         "heading",
         ["**Contradictions with the lore**", "## Contradictions found", "**Contradictions (2)**"],
     )
-    def test_a_heading_worded_a_little_differently(self, heading: str):
+    def test_a_heading_worded_a_little_differently(self, heading: str) -> None:
         text = f"**Places**\n\n- A.\n\n{heading}\n\n- Chapter 2 calls the sea salt."
         assert contradictions(text) == "- Chapter 2 calls the sea salt."
         assert without_contradictions(text) == "**Places**\n\n- A."
@@ -262,7 +262,7 @@ class TestContradictions:
 @pytest.mark.anyio
 async def test_a_story_adds_to_its_setting_for_the_next(
     repo: Repository, setting_workspace: Workspace
-):
+) -> None:
     setting = Setting("World", canon="The sea is sweet.")
     repo.save_setting(setting)
     first = new_run(
@@ -337,7 +337,7 @@ async def test_a_story_adds_to_its_setting_for_the_next(
 @pytest.mark.anyio
 async def test_the_lore_steps_see_the_setting_in_full(
     repo: Repository, setting_workspace: Workspace
-):
+) -> None:
     setting = Setting("World", canon="The sea is sweet.")
     repo.save_setting(setting)
     run_id = new_run(
@@ -352,7 +352,7 @@ async def test_the_lore_steps_see_the_setting_in_full(
     assert "The sea is sweet." not in user_prompts(chapter_call)[0]
 
 
-def test_only_a_story_in_a_setting_adds_to_one(setting_workspace: Workspace):
+def test_only_a_story_in_a_setting_adds_to_one(setting_workspace: Workspace) -> None:
     lore = Lore(path="/w", files=(("a.md", "A."),))  # from before settings
     steps = plan_steps(
         setting_workspace,
@@ -370,7 +370,7 @@ class TestLoreTab:
     @pytest.mark.anyio
     async def test_unticking_a_story_keeps_its_lore_from_new_stories(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         setting = Setting("World", canon="The sea is sweet.")
         repo.save_setting(setting)
         lore = setting_lore(repo, setting_workspace, setting)
@@ -396,7 +396,7 @@ class TestLoreTab:
     @pytest.mark.anyio
     async def test_a_finished_story_can_be_added_to_one(
         self, repo: Repository, setting_workspace: Workspace
-    ):
+    ) -> None:
         setting = Setting("World", canon="The sea is sweet.")
         repo.save_setting(setting)
         lore = setting_lore(repo, setting_workspace, setting)
@@ -440,7 +440,7 @@ class TestLoreTab:
 
     def test_a_row_is_chosen_by_its_name(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         first, second = Setting("A", canon="A."), Setting("B", canon="B.")
         repo.save_setting(first)
         repo.save_setting(second)
@@ -454,7 +454,7 @@ class TestLoreTab:
 
     def test_names_and_glossaries_it_refuses(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         save = handler(build_app(setting_workspace, repo, jobs), "save_setting")
         with pytest.raises(gr.Error, match="can't be called None"):
             save(None, None, " none ", "", "", "C.")
@@ -466,7 +466,7 @@ class TestFixContradictions:
     @pytest.mark.anyio
     async def test_fills_a_suggest_edits_request_for_the_chapters(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         setting = Setting("World", canon="The sea is sweet.")
         repo.save_setting(setting)
         lore = setting_lore(repo, setting_workspace, setting)
@@ -506,7 +506,7 @@ class TestFixContradictions:
     @pytest.mark.anyio
     async def test_hidden_with_none_found(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         setting = Setting("World", canon="The sea is sweet.")
         repo.save_setting(setting)
         lore = setting_lore(repo, setting_workspace, setting)
@@ -519,7 +519,7 @@ class TestFixContradictions:
 
     def test_the_lore_briefs_fill_a_request_for_the_plan(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         before = brief_in_review(repo, setting_workspace, "first")
         app = build_app(setting_workspace, repo, jobs)
         view = rendered(app, "first")
@@ -541,7 +541,7 @@ class TestFixContradictions:
 
     def test_the_lore_briefs_hide_once_a_chapter_is_drafted(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         brief_in_review(repo, setting_workspace, "first")
         steps = repo.get_steps("first")
         brief = next(r for r in steps if r.step.name == "lore_brief")
@@ -587,7 +587,7 @@ class TestChoosingStories:
     @pytest.mark.anyio
     async def test_a_new_story_reads_the_stories_chosen(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager
-    ):
+    ) -> None:
         setting = Setting("World", canon="The sea is sweet.")
         repo.save_setting(setting)
         for run_id in ("first", "second"):
@@ -640,11 +640,11 @@ class TestChoosingStories:
         jobs.wait(run_id, timeout=10)
 
 
-def test_additions_with_the_same_title_are_told_apart():
+def test_additions_with_the_same_title_are_told_apart() -> None:
     from datetime import UTC, datetime
 
     from longform_writer.domain import SettingAddition
-    from longform_writer.ui import _addition_labels  # pyright: ignore[reportPrivateUsage]
+    from longform_writer.ui import _addition_labels
 
     when = datetime(2026, 10, 18, tzinfo=UTC)
     additions = [

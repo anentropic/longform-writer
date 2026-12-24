@@ -14,7 +14,7 @@ import logging
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from pydantic_ai import (
     Agent,
     ModelMessage,
@@ -58,6 +58,7 @@ from longform_writer.pipeline import (
 )
 from longform_writer.prompts import REVISE_STORY_PROMPT
 from longform_writer.telemetry import RequestTag, tagged
+from longform_writer.typed import CheckedModel
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
@@ -99,7 +100,7 @@ class PartEdit(Edit):
     )
 
 
-class ReviseReply(BaseModel):
+class ReviseReply(CheckedModel):
     message: str = Field(description="What you say to the author")
     edits: list[PartEdit] = Field(
         description="Edits you propose; empty when you're only discussing the story"

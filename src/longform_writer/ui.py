@@ -573,7 +573,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             # they leave no gap
                             with gr.Column(elem_classes="edit-cards"):
 
-                                @gr.render(inputs=proposal_key, triggers=[proposal_key.change])
+                                @gr.render(inputs=proposal_key, triggers=[proposal_key.change])  # ty: ignore[dynamic-function-decorator-return] -- gradio leaves render untyped
                                 def proposed_edits(key: str | None) -> None:
                                     if key:
                                         _edit_cards(repo, key, ticked, to_redo)
@@ -829,7 +829,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             planning_key = gr.State(None)
                             planning_tab = gr.State(PLANNING_OVERVIEW)
 
-                            @gr.render(
+                            @gr.render(  # ty: ignore[dynamic-function-decorator-return] -- gradio leaves render untyped
                                 inputs=[planning_key, planning_tab],
                                 triggers=[planning_key.change, planning_view.select],
                             )

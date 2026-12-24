@@ -14,25 +14,27 @@ if TYPE_CHECKING:
     from pathlib import Path
 
 
-def test_parse_args_defaults():
+def test_parse_args_defaults() -> None:
     args = parse_args([])
     assert (str(args.config), args.host, args.port, args.db) == ("config.yaml", None, None, None)
 
 
-def test_missing_api_key_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_missing_api_key_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     config = write_workspace(tmp_path)
     with pytest.raises(SystemExit, match="OPENROUTER_API_KEY is not set"):
         main(["--config", str(config)])
 
 
-def test_invalid_config_exits(tmp_path: Path):
+def test_invalid_config_exits(tmp_path: Path) -> None:
     config = write_workspace(tmp_path, config="models: {}\n")
     with pytest.raises(SystemExit, match="Invalid config"):
         main(["--config", str(config)])
 
 
-def test_launches_app_with_api_key_from_dotenv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_launches_app_with_api_key_from_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
     config = write_workspace(tmp_path)
     (tmp_path / ".env").write_text("OPENROUTER_API_KEY=sk-test\n")
@@ -52,7 +54,7 @@ def test_launches_app_with_api_key_from_dotenv(tmp_path: Path, monkeypatch: pyte
     assert (tmp_path / "data" / "longform.db").exists()
 
 
-def test_db_option_overrides_database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_db_option_overrides_database_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
     config = write_workspace(tmp_path)
 
@@ -66,7 +68,7 @@ def test_db_option_overrides_database_path(tmp_path: Path, monkeypatch: pytest.M
     assert not (tmp_path / "data" / "longform.db").exists()
 
 
-def test_launches_with_configured_theme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_launches_with_configured_theme(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
     config = write_workspace(tmp_path, config=MINIMAL_CONFIG + "ui:\n  theme: ocean\n")
     launched: dict[str, Any] = {}
@@ -79,14 +81,16 @@ def test_launches_with_configured_theme(tmp_path: Path, monkeypatch: pytest.Monk
     assert isinstance(launched["theme"], gr_themes.Ocean)
 
 
-def test_unknown_theme_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_unknown_theme_exits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-test")
     config = write_workspace(tmp_path, config=MINIMAL_CONFIG + "ui:\n  theme: sofft\n")
     with pytest.raises(SystemExit, match="Invalid ui.theme"):
         main(["--config", str(config)])
 
 
-def test_publish_refuses_without_credentials(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def test_publish_refuses_without_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv("CLOUDFLARE_API_TOKEN", "token")
     monkeypatch.setenv("CLOUDFLARE_ACCOUNT_ID", "account")
     monkeypatch.delenv("LIBRARY_CREDENTIALS", raising=False)

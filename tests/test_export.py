@@ -59,7 +59,9 @@ async def generated(repo: Repository, workspace: Workspace) -> tuple[RunRecord, 
     return run, repo.get_steps(run_id)
 
 
-async def test_story_markdown_contains_chapters_in_order(repo: Repository, workspace: Workspace):
+async def test_story_markdown_contains_chapters_in_order(
+    repo: Repository, workspace: Workspace
+) -> None:
     run, steps = await generated(repo, workspace)
     story = story_markdown(run, steps)
 
@@ -71,14 +73,18 @@ async def test_story_markdown_contains_chapters_in_order(repo: Repository, works
     assert "Make the plan." not in story
 
 
-async def test_story_markdown_omits_unwritten_chapters(repo: Repository, workspace: Workspace):
+async def test_story_markdown_omits_unwritten_chapters(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
     assert "## Chapter" not in story_markdown(run, repo.get_steps("run1"))
 
 
-async def test_planning_markdown_has_non_chapter_steps(repo: Repository, workspace: Workspace):
+async def test_planning_markdown_has_non_chapter_steps(
+    repo: Repository, workspace: Workspace
+) -> None:
     run, steps = await generated(repo, workspace)
     planning = planning_markdown(run, steps)
 
@@ -88,7 +94,9 @@ async def test_planning_markdown_has_non_chapter_steps(repo: Repository, workspa
     assert "Chapter 1" not in planning
 
 
-async def test_planning_includes_custom_step_after_chapters(repo: Repository, tmp_path: Path):
+async def test_planning_includes_custom_step_after_chapters(
+    repo: Repository, tmp_path: Path
+) -> None:
     config = MINIMAL_CONFIG + "  titles:\n    label: Chapter titles\n"
     prompts = {**MINIMAL_PROMPTS, "titles": "Title them."}
     workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
@@ -98,7 +106,7 @@ async def test_planning_includes_custom_step_after_chapters(repo: Repository, tm
     )
 
 
-async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_path: Path):
+async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_path: Path) -> None:
     run, steps = await generated(repo, workspace)
     paths = write_exports(run, steps, tmp_path / "exports")
 
@@ -121,7 +129,9 @@ async def test_write_exports_bundle(repo: Repository, workspace: Workspace, tmp_
     assert meta["previous_story"] is None
 
 
-def test_planning_names_the_genre_the_model_was_given(repo: Repository, workspace: Workspace):
+def test_planning_names_the_genre_the_model_was_given(
+    repo: Repository, workspace: Workspace
+) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -130,7 +140,7 @@ def test_planning_names_the_genre_the_model_was_given(repo: Repository, workspac
     assert "**Genre:** Noir (to the model: hardboiled noir)" in planning_overview_markdown(other)
 
 
-def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Workspace):
+def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -153,7 +163,7 @@ def test_metadata_names_a_sequels_previous_story(repo: Repository, workspace: Wo
 
 def test_a_sequels_summary_says_which_chapters_saw_the_previous_story(
     repo: Repository, workspace: Workspace
-):
+) -> None:
     previous = PreviousStory("The Last Witness", ("One.", "Two."), run_id="run0")
     settings = workspace.config.run_defaults.model_copy(update={"n_chapters": 3})
     repo.create_run(
@@ -198,7 +208,9 @@ def test_a_sequels_summary_says_which_chapters_saw_the_previous_story(
     assert [change["writer_sees_all"] for change in meta["changes"]] == [True]
 
 
-def test_a_chapter_saw_what_its_texts_writer_saw_not_a_cancelled_drafts(workspace: Workspace):
+def test_a_chapter_saw_what_its_texts_writer_saw_not_a_cancelled_drafts(
+    workspace: Workspace,
+) -> None:
     def at(hour: int) -> datetime:
         return datetime(2026, 1, 1, hour, tzinfo=UTC)
 
@@ -224,7 +236,9 @@ def test_a_chapter_saw_what_its_texts_writer_saw_not_a_cancelled_drafts(workspac
     assert not chapter_saw_all(previous, record)
 
 
-async def test_a_steps_model_is_the_one_that_wrote_its_text(repo: Repository, workspace: Workspace):
+async def test_a_steps_model_is_the_one_that_wrote_its_text(
+    repo: Repository, workspace: Workspace
+) -> None:
     run, steps = await generated(repo, workspace)
     brainstorm = steps[0]
     at = datetime(2026, 1, 1, tzinfo=UTC)
@@ -251,7 +265,7 @@ async def test_a_steps_model_is_the_one_that_wrote_its_text(repo: Repository, wo
     assert planning_step_markdown(unwritten).startswith("*Model: c/draft*")
 
 
-def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace):
+def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -262,7 +276,7 @@ def test_story_title_truncates_long_prompts(repo: Repository, workspace: Workspa
 
 async def test_exports_use_generated_title_and_teaser(
     repo: Repository, title_workspace: Workspace, tmp_path: Path
-):
+) -> None:
     run_id = create_run(repo, title_workspace)
     await generate_run(run_id, repo, title_llm())
     run = repo.get_run(run_id)
@@ -284,7 +298,7 @@ async def test_exports_use_generated_title_and_teaser(
     assert meta["background"] == ""
 
 
-def test_summary_shows_inputs_and_finalise_fields(repo: Repository, workspace: Workspace):
+def test_summary_shows_inputs_and_finalise_fields(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -305,7 +319,7 @@ def test_summary_shows_inputs_and_finalise_fields(repo: Repository, workspace: W
     )
 
 
-def test_planning_shows_background_context(repo: Repository, workspace: Workspace):
+def test_planning_shows_background_context(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -318,7 +332,7 @@ def test_planning_shows_background_context(repo: Repository, workspace: Workspac
 
 def test_write_exports_replaces_files_from_an_earlier_title(
     repo: Repository, workspace: Workspace, tmp_path: Path
-):
+) -> None:
     create_run(repo, workspace)
     run = repo.get_run("run1")
     assert run is not None
@@ -333,7 +347,7 @@ def test_write_exports_replaces_files_from_an_earlier_title(
     )
 
 
-async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: Workspace):
+async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: Workspace) -> None:
     def shout(_message: str) -> Edits:
         return [{"find": "chapter", "replace": "CHAPTER", "reason": "Shout."}]
 
@@ -365,7 +379,7 @@ async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: W
 
 def test_an_edit_asked_for_again_in_review_keeps_its_comment_in_metadata(
     repo: Repository, workspace: Workspace
-):
+) -> None:
     run_id = create_run(repo, workspace, editor=make_editor(workspace))
     repo.add_version(run_id, 3, source="writer", model_id="run/model", output="One two.")
     repo.set_step_status(run_id, 3, "review")
@@ -384,12 +398,12 @@ def test_an_edit_asked_for_again_in_review_keeps_its_comment_in_metadata(
     ]
 
 
-def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspace):
+def test_revisions_placeholder_without_any(repo: Repository, workspace: Workspace) -> None:
     create_run(repo, workspace)
     assert revisions_markdown(repo.get_steps("run1")).startswith("*No revisions")
 
 
-async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspace):
+async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspace) -> None:
     run, steps = await generated(repo, workspace)
     number = repo.start_round(
         run.id,

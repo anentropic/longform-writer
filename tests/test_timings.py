@@ -51,7 +51,7 @@ def kinds(repo: Repository) -> dict[str, int]:
 class TestRequestTimings:
     def test_grouped_by_step_type_model_reasoning_and_chapter_words(
         self, repo: Repository, title_workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, title_workspace)
         at = kinds(repo)
         low = {"effort": "low"}
@@ -73,7 +73,7 @@ class TestRequestTimings:
             ("planning", None, 2, 30000),
         ]
 
-    def test_report_has_a_table_per_group(self, repo: Repository, workspace: Workspace):
+    def test_report_has_a_table_per_group(self, repo: Repository, workspace: Workspace) -> None:
         create_run(repo, workspace)
         record(repo, kinds(repo)["prompt"], 12.5, reasoning={"effort": "high"})
 
@@ -85,13 +85,13 @@ class TestRequestTimings:
 
     def test_chapters_without_a_recorded_word_count_show_a_question_mark(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)
         record(repo, kinds(repo)["chapter"], 3)
 
         assert " ?  " in format_timings(repo.request_timings())
 
-    def test_nothing_recorded(self):
+    def test_nothing_recorded(self) -> None:
         assert format_timings([]) == "No timed requests yet."
 
 
@@ -106,12 +106,12 @@ class TestReasoningSent:
             ('{"enabled": true}', "model default"),
         ],
     )
-    def test_labels_what_was_sent(self, reasoning: str | None, label: str):
+    def test_labels_what_was_sent(self, reasoning: str | None, label: str) -> None:
         assert reasoning_sent(reasoning) == label
 
     def test_the_model_own_settings_are_kept_apart_from_none_sent(
         self, repo: Repository, workspace: Workspace
-    ):
+    ) -> None:
         create_run(repo, workspace)
         step = kinds(repo)["prompt"]
         record(repo, step, 1)
@@ -130,7 +130,7 @@ class TestTimingsCommand:
         workspace: Workspace,
         monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str],
-    ):
+    ) -> None:
         monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
         config = write_workspace(tmp_path)
         repo = Repository(tmp_path / "other.db")
@@ -141,7 +141,7 @@ class TestTimingsCommand:
 
         assert "12.5s" in capsys.readouterr().out
 
-    def test_a_missing_database_is_an_error_not_a_new_file(self, tmp_path: Path):
+    def test_a_missing_database_is_an_error_not_a_new_file(self, tmp_path: Path) -> None:
         config = write_workspace(tmp_path)
 
         with pytest.raises(SystemExit, match="No database at"):

@@ -29,22 +29,40 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "anyio>=4.15.1",
-    "basedpyright>=1.38.0",
     "ipython>=9.10.0",
     "pdbpp>=0.12.0.post1",
-    "pytest>=8.0.0",
     "pytest-cov>=6.0.0",
+    "pytest>=8.0.0",
     "ruff>=0.15.1",
+    "ty>=1.5.0",
     "types-pyyaml>=6.0.12.20260906",
 ]
 
-[tool.pyright]
-pythonVersion = "3.14"
-typeCheckingMode = "strict"
+[tool.ty.environment]
+# The oldest Python this project supports, so newer APIs don't type-check clean.
+python-version = "3.14"
+
+[tool.ty.src]
 include = ["src", "tests"]
-# deslop's scanner, vendored as upstream has it (see its README.md)
-ignore = ["src/longform_writer/deslop_vendor"]
-reportPrivateUsage = false
+exclude = ["src/longform_writer/deslop_vendor"]
+
+[tool.ty.terminal]
+# Warnings fail the run too, so there is no quiet list to miss.
+error-on-warning = true
+
+# ty's default rules, plus these. All but unused-ignore-comment are off by default.
+[tool.ty.rules]
+missing-override-decorator = "error"
+missing-type-argument = "error"
+non-exhaustive-match = "error"
+possibly-missing-attribute = "error"
+possibly-missing-import = "error"
+possibly-unresolved-reference = "error"
+redundant-condition-strict = "error"
+dynamic-function-decorator-return = "error"
+unsound-yield = "error"
+unsupported-dynamic-base = "error"
+unused-ignore-comment = "error"
 
 [tool.ruff]
 target-version = "py314"
@@ -53,8 +71,9 @@ src = ["src"]
 extend-exclude = ["src/longform_writer/deslop_vendor"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH", "D"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "TCH", "D", "ANN"]
 ignore = [
+    "ANN401",  # allow an explicit Any
     "D1",    # don't require docstrings everywhere
     "D202",  # allow blank line after docstring (common in tests)
     "D203",  # conflicts with D211 (no blank line before class docstring)
@@ -65,3 +84,6 @@ ignore = [
 
 [tool.pytest.ini_options]
 addopts = "-v"
+
+[tool.ruff.lint.flake8-type-checking]
+runtime-evaluated-base-classes = ["pydantic.BaseModel", "longform_writer.typed.CheckedModel"]

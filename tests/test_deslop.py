@@ -41,11 +41,11 @@ PLAIN = (
         ("google/gemma-4-27b-it", None),  # by name: Google's, but not Gemini
     ],
 )
-def test_model_family(model_id: str, family: str | None):
+def test_model_family(model_id: str, family: str | None) -> None:
     assert model_family(model_id) == family
 
 
-def test_the_report_quotes_the_sentences_behind_each_flag():
+def test_the_report_quotes_the_sentences_behind_each_flag() -> None:
     scan = report(SLOP, "gpt")
     assert scan.startswith("128 words, 8 sentences. Sentences are numbered s0..s7.")
     assert "FLAG participial_clauses [durable] per_100_sentences=37.5 > 20.0" in scan
@@ -55,15 +55,15 @@ def test_the_report_quotes_the_sentences_behind_each_flag():
     assert "'a testament to'" in scan
 
 
-def test_the_report_without_a_family_lists_no_tells():
+def test_the_report_without_a_family_lists_no_tells() -> None:
     assert "TELLS" not in report(SLOP, None)
 
 
-def test_plain_prose_flags_little():
+def test_plain_prose_flags_little() -> None:
     assert "FLAG participial_clauses" not in report(PLAIN, "claude")
 
 
-def test_edits_that_add_slop_are_regressions():
+def test_edits_that_add_slop_are_regressions() -> None:
     problems = regressions(scan(PLAIN), SLOP, ["gpt"])
     assert any(p.startswith("newly flagged participial_clauses") for p in problems)
     assert any(p.startswith("gpt tells added: ") and "'a testament to'" in p for p in problems)
@@ -71,5 +71,5 @@ def test_edits_that_add_slop_are_regressions():
     assert any('"She found Kael in the corner' in p for p in problems)
 
 
-def test_edits_that_take_slop_out_arent():
+def test_edits_that_take_slop_out_arent() -> None:
     assert regressions(scan(SLOP), PLAIN, ["claude", None]) == []

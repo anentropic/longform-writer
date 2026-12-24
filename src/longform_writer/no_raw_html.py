@@ -10,7 +10,7 @@ only if harmless, and links only to the web, mail or within the site, as markdow
 
 import html
 import re
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, override
 from urllib.parse import urlsplit
 
 from markdown import Extension, Markdown
@@ -27,6 +27,7 @@ _IGNORED = re.compile(r"[\x00-\x20]")
 
 
 class NoRawHtml(Extension):
+    @override
     def extendMarkdown(self, md: Markdown) -> None:  # noqa: N802 (Markdown's name)
         md.preprocessors.deregister("html_block")
         md.inlinePatterns.deregister("html")
@@ -35,6 +36,7 @@ class NoRawHtml(Extension):
 
 
 class _SafeAttributes(Treeprocessor):
+    @override
     def run(self, root: Element) -> None:
         for element in root.iter():
             for name in list(element.attrib):

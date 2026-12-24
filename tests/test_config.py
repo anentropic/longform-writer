@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from longform_writer.config import ReasoningEffort, Workspace
 
 
-def test_shipped_workspace_loads():
+def test_shipped_workspace_loads() -> None:
     workspace = load_workspace(REPO_ROOT / "config.yaml")
     assert [s.name for s in workspace.config.steps] == [
         "brainstorm",
@@ -45,20 +45,20 @@ def test_shipped_workspace_loads():
     )
 
 
-def test_undecodable_prompt_is_a_config_error(tmp_path: Path):
+def test_undecodable_prompt_is_a_config_error(tmp_path: Path) -> None:
     config_path = write_workspace(tmp_path)
     (tmp_path / "prompts" / "plan.md").write_bytes(b"Make the plan. \xff\xfe")
     with pytest.raises(ConfigError, match="can't decode"):
         load_workspace(config_path)
 
 
-def test_genres_file_is_refused(tmp_path: Path):
+def test_genres_file_is_refused(tmp_path: Path) -> None:
     config = "genres_file: genres.yaml\n" + MINIMAL_CONFIG
     with pytest.raises(ConfigError, match="genres are kept in the database now"):
         load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_shipped_models_take_their_own_reasoning():
+def test_shipped_models_take_their_own_reasoning() -> None:
     config = load_workspace(REPO_ROOT / "config.yaml").config
     assert set(config.model_efforts) == set(config.models)  # each lists its efforts
     for model_id, settings in config.models.items():
@@ -74,7 +74,7 @@ class TestModelEfforts:
         "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
     )
 
-    def test_listed_under_a_model_and_not_sent_with_it(self, tmp_path: Path):
+    def test_listed_under_a_model_and_not_sent_with_it(self, tmp_path: Path) -> None:
         config = load_workspace(write_workspace(tmp_path, config=self.EFFORTS_CONFIG)).config
         assert config.models["test/other"] == {"openrouter_reasoning": {"effort": "low"}}
         assert config.model_efforts == {"test/other": ("none", "low")}
@@ -89,19 +89,19 @@ class TestModelEfforts:
         for model_id, effort in fine:
             assert config.effort_problem(model_id, effort) is None
 
-    def test_unknown_effort_is_rejected(self, tmp_path: Path):
+    def test_unknown_effort_is_rejected(self, tmp_path: Path) -> None:
         config = self.EFFORTS_CONFIG.replace("[none, low]", "[low, extreme]")
         with pytest.raises(ConfigError, match="model_efforts"):
             load_workspace(write_workspace(tmp_path, config=config))
 
-    def test_not_listed_apart_from_the_models(self, tmp_path: Path):
+    def test_not_listed_apart_from_the_models(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG + "model_efforts:\n  test/other: [low]\n"
         with pytest.raises(ConfigError, match="under it in `models`"):
             load_workspace(write_workspace(tmp_path, config=config))
 
 
 class TestForcedToolChoice:
-    def test_set_under_a_model_and_not_sent_with_it(self, tmp_path: Path):
+    def test_set_under_a_model_and_not_sent_with_it(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG.replace(
             "  test/other:\n", "  test/other:\n    forced_tool_choice: false\n"
         )
@@ -109,12 +109,12 @@ class TestForcedToolChoice:
         assert loaded.models["test/other"] == {"openrouter_reasoning": {"effort": "low"}}
         assert loaded.model_forced_tool_choice == {"test/other": False}
 
-    def test_not_set_apart_from_the_models(self, tmp_path: Path):
+    def test_not_set_apart_from_the_models(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG + "model_forced_tool_choice:\n  test/other: false\n"
         with pytest.raises(ConfigError, match="forced_tool_choice` under it in `models`"):
             load_workspace(write_workspace(tmp_path, config=config))
 
-    def test_must_be_true_or_false(self, tmp_path: Path):
+    def test_must_be_true_or_false(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG.replace(
             "  test/other:\n", "  test/other:\n    forced_tool_choice: sometimes\n"
         )
@@ -122,7 +122,7 @@ class TestForcedToolChoice:
             load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_empty_step_values_mean_defaults(workspace: Workspace):
+def test_empty_step_values_mean_defaults(workspace: Workspace) -> None:
     brainstorm = workspace.config.steps[0]
     assert brainstorm.prompt_names == ("brainstorm",)
     assert brainstorm.label == "Brainstorm"
@@ -130,13 +130,13 @@ def test_empty_step_values_mean_defaults(workspace: Workspace):
     assert workspace.config.models["test/default"] == {}
 
 
-def test_chapters_step_uses_default_chapter_prompts(workspace: Workspace):
+def test_chapters_step_uses_default_chapter_prompts(workspace: Workspace) -> None:
     chapters = workspace.config.steps[-1]
     assert chapters.is_chapters
     assert chapters.prompt_names == ("chapter_first", "chapter", "chapter_last")
 
 
-def test_relative_paths_resolve_against_config_dir(tmp_path: Path):
+def test_relative_paths_resolve_against_config_dir(tmp_path: Path) -> None:
     workspace = load_workspace(write_workspace(tmp_path))
     assert workspace.config.prompts_dir == tmp_path / "prompts"
     assert workspace.config.database_path == tmp_path / "data" / "longform.db"
@@ -144,7 +144,7 @@ def test_relative_paths_resolve_against_config_dir(tmp_path: Path):
 
 def test_paths_are_absolute_for_a_relative_config_path(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
+) -> None:
     write_workspace(tmp_path)
     monkeypatch.chdir(tmp_path)
     config = load_workspace(Path("config.yaml")).config
@@ -152,31 +152,31 @@ def test_paths_are_absolute_for_a_relative_config_path(
     assert config.exports_dir == tmp_path.resolve() / "data" / "exports"
 
 
-def test_missing_prompt_file_is_reported(tmp_path: Path):
+def test_missing_prompt_file_is_reported(tmp_path: Path) -> None:
     prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != "plan"}
     with pytest.raises(ConfigError, match=r"step 'plan': prompt file 'plan'.md not found"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
 
 
-def test_unknown_placeholder_is_reported(tmp_path: Path):
+def test_unknown_placeholder_is_reported(tmp_path: Path) -> None:
     prompts = {**MINIMAL_PROMPTS, "plan": "Plan for {protagonist}."}
     with pytest.raises(ConfigError, match=r"unknown placeholder \{protagonist\}"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
 
 
-def test_chapter_number_only_allowed_in_chapter_prompts(tmp_path: Path):
+def test_chapter_number_only_allowed_in_chapter_prompts(tmp_path: Path) -> None:
     prompts = {**MINIMAL_PROMPTS, "plan": "Plan chapter {chapter_number}."}
     with pytest.raises(ConfigError, match=r"unknown placeholder \{chapter_number\}"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
 
 
-def test_placeholder_nested_in_format_spec_is_checked(tmp_path: Path):
+def test_placeholder_nested_in_format_spec_is_checked(tmp_path: Path) -> None:
     prompts = {**MINIMAL_PROMPTS, "plan": "Plan {story_prompt:{protagonist}}."}
     with pytest.raises(ConfigError, match=r"unknown placeholder \{protagonist\}"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
 
 
-def test_unbalanced_braces_are_reported(tmp_path: Path):
+def test_unbalanced_braces_are_reported(tmp_path: Path) -> None:
     prompts = {**MINIMAL_PROMPTS, "plan": "Use JSON like {this"}
     with pytest.raises(ConfigError, match="malformed placeholder"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
@@ -189,7 +189,7 @@ def test_unbalanced_braces_are_reported(tmp_path: Path):
         "pipeline:\n  brainstorm:\n  a:\n    type: chapters\n  b:\n    type: chapters\n",
     ],
 )
-def test_pipeline_requires_exactly_one_chapters_step(tmp_path: Path, pipeline: str):
+def test_pipeline_requires_exactly_one_chapters_step(tmp_path: Path, pipeline: str) -> None:
     config = MINIMAL_CONFIG.split("pipeline:")[0] + pipeline
     with pytest.raises(ConfigError, match="exactly one `type: chapters` step"):
         load_workspace(write_workspace(tmp_path, config=config))
@@ -205,7 +205,7 @@ def test_pipeline_requires_exactly_one_chapters_step(tmp_path: Path, pipeline: s
         ("generation:\n  http_retries: 1\n", "`generation.http_retries` -> `retries.http`"),
     ],
 )
-def test_old_keys_say_where_they_moved(tmp_path: Path, old: str, moved: str):
+def test_old_keys_say_where_they_moved(tmp_path: Path, old: str, moved: str) -> None:
     # a generation key goes in the existing block; the others, at the top
     if old.startswith("generation:"):
         config = MINIMAL_CONFIG.replace("generation:\n", old)
@@ -215,7 +215,7 @@ def test_old_keys_say_where_they_moved(tmp_path: Path, old: str, moved: str):
         load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_roles_and_retries_make_a_runs_defaults(tmp_path: Path):
+def test_roles_and_retries_make_a_runs_defaults(tmp_path: Path) -> None:
     config = MINIMAL_CONFIG.replace(
         "writer:\n  model: test/default\n", "writer:\n  model: test/default\n  reasoning: none\n"
     )
@@ -237,7 +237,7 @@ def test_roles_and_retries_make_a_runs_defaults(tmp_path: Path):
 )
 def test_a_default_effort_its_model_doesnt_take_is_refused(
     tmp_path: Path, addition: str, problem: str
-):
+) -> None:
     config = MINIMAL_CONFIG.replace(
         "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
     ).replace("planner:\n  model: test/default\n", "")
@@ -247,7 +247,7 @@ def test_a_default_effort_its_model_doesnt_take_is_refused(
         load_workspace(write_workspace(tmp_path, config=addition + config))
 
 
-def test_a_title_steps_effort_is_checked_against_the_writer(tmp_path: Path):
+def test_a_title_steps_effort_is_checked_against_the_writer(tmp_path: Path) -> None:
     config = MINIMAL_CONFIG.replace(
         "  test/other:\n", "  test/other:\n    efforts: [none, low]\n"
     ).replace("writer:\n  model: test/default\n", "writer:\n  model: test/other\n")
@@ -256,13 +256,13 @@ def test_a_title_steps_effort_is_checked_against_the_writer(tmp_path: Path):
         load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_unknown_step_key_is_rejected(tmp_path: Path):
+def test_unknown_step_key_is_rejected(tmp_path: Path) -> None:
     config = MINIMAL_CONFIG.replace("    temperature: 0.3", "    temprature: 0.3")
     with pytest.raises(ConfigError, match="temprature"):
         load_workspace(write_workspace(tmp_path, config=config))
 
 
-def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path):
+def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path) -> None:
     config = MINIMAL_CONFIG + "  titles:\n    prompt: title_maker\n    label: Titles\n"
     prompts = {**MINIMAL_PROMPTS, "title_maker": "Title each chapter."}
     workspace = load_workspace(write_workspace(tmp_path, config=config, prompts=prompts))
@@ -272,16 +272,16 @@ def test_custom_step_can_use_a_differently_named_prompt(tmp_path: Path):
 
 
 class TestTitleStep:
-    def test_title_step_after_chapters(self, title_workspace: Workspace):
+    def test_title_step_after_chapters(self, title_workspace: Workspace) -> None:
         title = title_workspace.config.steps[-1]
         assert (title.name, title.config.type, title.prompt_names) == ("title", "title", ("title",))
 
-    def test_title_step_must_follow_chapters(self, tmp_path: Path):
+    def test_title_step_must_follow_chapters(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG.replace("pipeline:\n", "pipeline:\n  title:\n    type: title\n")
         with pytest.raises(ConfigError, match="must come after the chapters step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))
 
-    def test_at_most_one_title_step(self, tmp_path: Path):
+    def test_at_most_one_title_step(self, tmp_path: Path) -> None:
         config = TITLE_CONFIG + "  blurb:\n    type: title\n"
         with pytest.raises(ConfigError, match="at most one `type: title` step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=TITLE_PROMPTS))
@@ -290,25 +290,25 @@ class TestTitleStep:
 class TestLore:
     LORE_PROMPTS: ClassVar = {**MINIMAL_PROMPTS, "brief": "Brief.", "more": "More."}
 
-    def test_the_lore_step_must_come_before_the_chapters(self, tmp_path: Path):
+    def test_the_lore_step_must_come_before_the_chapters(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG + "  brief:\n    type: lore\n"
         with pytest.raises(ConfigError, match="must come before the chapters step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
 
-    def test_at_most_one_lore_step(self, tmp_path: Path):
+    def test_at_most_one_lore_step(self, tmp_path: Path) -> None:
         steps = "  brief:\n    type: lore\n  more:\n    type: lore\n  chapters:\n"
         config = MINIMAL_CONFIG.replace("  chapters:\n", steps)
         with pytest.raises(ConfigError, match="at most one `type: lore` step"):
             load_workspace(write_workspace(tmp_path, config=config, prompts=self.LORE_PROMPTS))
 
-    def test_a_lore_list_says_where_it_moved(self, tmp_path: Path):
+    def test_a_lore_list_says_where_it_moved(self, tmp_path: Path) -> None:
         config = MINIMAL_CONFIG + "lore:\n  - name: World\n    path: ../world\n"
         with pytest.raises(ConfigError, match=r"as settings \(the Lore tab\)"):
             load_workspace(write_workspace(tmp_path, config=config))
         # the empty list config.yaml used to have is fine
         load_workspace(write_workspace(tmp_path, config=MINIMAL_CONFIG + "lore: []\n"))
 
-    def test_settings_folders_are_from_the_configs_folder(self, tmp_path: Path):
+    def test_settings_folders_are_from_the_configs_folder(self, tmp_path: Path) -> None:
         assert load_workspace(write_workspace(tmp_path)).config_dir == tmp_path.resolve()
 
 
@@ -322,25 +322,27 @@ class TestLore:
         ("Malformed {genre_guidance", False),
     ],
 )
-def test_has_guidance_slot(template: str, expected: bool):
+def test_has_guidance_slot(template: str, expected: bool) -> None:
     assert has_guidance_slot(template) is expected
 
 
 class TestEditorAndRevise:
-    def test_shipped_editor_sees_the_final_plan_characters_and_lore_brief(self):
+    def test_shipped_editor_sees_the_final_plan_characters_and_lore_brief(self) -> None:
         editor = load_workspace(REPO_ROOT / "config.yaml").config.editor
         assert (editor.context_steps, editor.recent_chapters) == (
             ["final_plan", "characters", "lore_brief"],
             2,
         )
 
-    def test_shipped_sequel_carries_the_characters(self):
+    def test_shipped_sequel_carries_the_characters(self) -> None:
         sequel = load_workspace(REPO_ROOT / "config.yaml").config.sequel
         assert sequel.context_steps == ["characters"]
 
     @pytest.mark.parametrize("key", ["editor", "sequel"])
     @pytest.mark.parametrize("step", ["chapters", "epilogue"])
-    def test_context_steps_must_come_before_the_chapters(self, tmp_path: Path, key: str, step: str):
+    def test_context_steps_must_come_before_the_chapters(
+        self, tmp_path: Path, key: str, step: str
+    ) -> None:
         config = MINIMAL_CONFIG + f"{key}:\n  context_steps: [plan, {step}]\n"
         with pytest.raises(
             ConfigError, match=rf"{key}.context_steps .* before the chapters, found \['{step}'\]"
@@ -348,7 +350,7 @@ class TestEditorAndRevise:
             load_workspace(write_workspace(tmp_path, config=config))
 
     @pytest.mark.parametrize("name", ["editor", "revise"])
-    def test_prompt_file_is_required(self, tmp_path: Path, name: str):
+    def test_prompt_file_is_required(self, tmp_path: Path, name: str) -> None:
         prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != name}
         with pytest.raises(ConfigError, match=rf"prompt file '{name}'.md \(.*\) not found"):
             load_workspace(write_workspace(tmp_path, prompts=prompts))
@@ -360,13 +362,15 @@ class TestEditorAndRevise:
             ("revise", "Revise for {story_prompt}: {feedback}", "story_prompt"),
         ],
     )
-    def test_placeholders_are_checked(self, tmp_path: Path, name: str, template: str, bad: str):
+    def test_placeholders_are_checked(
+        self, tmp_path: Path, name: str, template: str, bad: str
+    ) -> None:
         prompts = {**MINIMAL_PROMPTS, name: template}
         with pytest.raises(ConfigError, match=rf"prompt '{name}': unknown placeholder \{{{bad}\}}"):
             load_workspace(write_workspace(tmp_path, prompts=prompts))
 
 
-def test_revise_story_prompt_is_required_and_checked(tmp_path: Path):
+def test_revise_story_prompt_is_required_and_checked(tmp_path: Path) -> None:
     prompts = {k: v for k, v in MINIMAL_PROMPTS.items() if k != "revise_story"}
     with pytest.raises(ConfigError, match=r"prompt file 'revise_story'.md \(.*\) not found"):
         load_workspace(write_workspace(tmp_path, prompts=prompts))
