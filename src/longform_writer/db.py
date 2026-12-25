@@ -17,6 +17,7 @@ from longform_writer.domain import (
     GlossaryTerm,
     Lore,
     NewRun,
+    PendingSettingLore,
     PlannedStep,
     PreviousStory,
     ProposedEdit,
@@ -29,6 +30,7 @@ from longform_writer.domain import (
     RunStatus,
     Setting,
     SettingAddition,
+    SettingLoreEdit,
     StepEdit,
     StepKind,
     StepRecord,
@@ -1641,7 +1643,8 @@ class Repository:
         with self._connect() as conn:
             rows = conn.execute(
                 """SELECT runs.id, runs.created_at, runs.custom_title, runs.title,
-                    runs.story_prompt, runs.genre_name, run_lore.adds_to_setting, steps.output
+                    runs.story_prompt, runs.genre_name, run_lore.adds_to_setting, steps.output,
+                    steps.step_index, steps.status
                 FROM run_lore
                 JOIN runs ON runs.id = run_lore.run_id
                 JOIN steps ON steps.run_id = runs.id AND steps.kind = 'setting_lore'
@@ -1663,9 +1666,155 @@ class Repository:
                     text=row["output"],
                     included=bool(row["adds_to_setting"]),
                     created_at=created_at,
+                    step_index=row["step_index"],
+                    step_status=row["status"],
                 )
             )
         return additions
+
+    def pending_setting_lore(self, setting_id: str) -> list[PendingSettingLore]:
+        """
+        The setting's stories whose Setting lore is waiting for review, oldest first.
+
+        `text` is the latest draft with text, or the promoted text for an older addition put
+        back in review before anything was changed.
+        """
+        with self._connect() as conn:
+            rows = conn.execute(
+                """SELECT runs.id, runs.custom_title, runs.title, runs.story_prompt,
+                    runs.genre_name, steps.step_index, steps.output,
+                    (SELECT v.output FROM step_versions v
+                        WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+                            AND v.output IS NOT NULL
+                        ORDER BY v.version DESC LIMIT 1) AS draft
+                FROM run_lore
+                JOIN runs ON runs.id = run_lore.run_id
+                JOIN steps ON steps.run_id = runs.id AND steps.kind = 'setting_lore'
+                WHERE run_lore.setting_id = ? AND steps.status = 'review'
+                    AND runs.status = 'awaiting_review'
+                ORDER BY runs.created_at""",
+                (setting_id,),
+            ).fetchall()
+        pending: list[PendingSettingLore] = []
+        for row in rows:
+            text = row["draft"] if row["draft"] is not None else row["output"]
+            if text is None:
+                continue
+            pending.append(
+                PendingSettingLore(
+                    run_id=row["id"],
+                    title=title_of(
+                        row["custom_title"], row["title"], row["story_prompt"], row["genre_name"]
+                    ),
+                    step_index=row["step_index"],
+                    text=text,
+                    accepted=row["output"] is not None,
+                )
+            )
+        return pending
+
+    def accept_setting_lore(
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        expected: str,
+        output: str,
+        edits: Sequence[SettingLoreEdit] = (),
+    ) -> None:
+        """
+        Accept a Setting lore draft, revising earlier additions in the same transaction.
+
+        `expected` must still be the draft the reviewer saw. Each edit's `expected` must
+        still be the earlier addition's output, and that step must be done: a partial or
+        stale resolution changes nothing. Every resulting text is saved as a manual version,
+        so the originals remain in version history.
+        """
+        now = _ts(_now())
+        with self._connect() as conn:
+            row = conn.execute(
+                """SELECT steps.status, steps.kind, steps.output, runs.status AS run_status,
+                    run_lore.setting_id,
+                    (SELECT v.output FROM step_versions v
+                        WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+                            AND v.output IS NOT NULL
+                        ORDER BY v.version DESC LIMIT 1) AS draft
+                FROM steps
+                JOIN runs ON runs.id = steps.run_id
+                LEFT JOIN run_lore ON run_lore.run_id = steps.run_id
+                WHERE steps.run_id = ? AND steps.step_index = ?""",
+                (run_id, step_index),
+            ).fetchone()
+            if row is None or row["kind"] != "setting_lore" or row["setting_id"] is None:
+                raise ValueError("That Setting lore step no longer exists")
+            if row["status"] != "review" or row["run_status"] != "awaiting_review":
+                raise ValueError("That Setting lore is no longer waiting for review")
+            current = row["draft"] if row["draft"] is not None else row["output"]
+            if current != expected:
+                raise ValueError(
+                    "The Setting lore draft changed since it was shown: review it again"
+                )
+            if not output.strip():
+                raise ValueError("A Setting lore addition cannot be empty")
+            seen: set[tuple[str, int]] = set()
+            for edit in edits:
+                key = (edit.run_id, edit.step_index)
+                if key in seen or (edit.run_id, edit.step_index) == (run_id, step_index):
+                    raise ValueError("The same Setting lore addition can only be revised once")
+                seen.add(key)
+                target = conn.execute(
+                    """SELECT steps.kind, steps.status, steps.output, run_lore.setting_id
+                    FROM steps
+                    JOIN runs ON runs.id = steps.run_id
+                    LEFT JOIN run_lore ON run_lore.run_id = steps.run_id
+                    WHERE steps.run_id = ? AND steps.step_index = ?""",
+                    (edit.run_id, edit.step_index),
+                ).fetchone()
+                if (
+                    target is None
+                    or target["kind"] != "setting_lore"
+                    or target["setting_id"] != row["setting_id"]
+                ):
+                    raise ValueError("An addition this resolution would revise no longer exists")
+                if target["status"] != "done":
+                    raise ValueError(
+                        "An earlier addition this resolution would revise is not finished"
+                    )
+                if target["output"] != edit.expected:
+                    raise ValueError(
+                        "An earlier addition changed since this review was opened: reload it"
+                    )
+                if not edit.output.strip():
+                    raise ValueError("An earlier addition cannot be made empty")
+            for edit in edits:
+                _keep_baseline(conn, edit.run_id, edit.step_index)
+                _insert_version(
+                    conn,
+                    edit.run_id,
+                    edit.step_index,
+                    "manual",
+                    MANUAL_MODEL_ID,
+                    edit.output,
+                    (),
+                    _NO_USAGE,
+                    now,
+                )
+                conn.execute(
+                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
+                    (edit.output, edit.run_id, edit.step_index),
+                )
+                conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, edit.run_id))
+            _keep_baseline(conn, run_id, step_index)
+            _insert_version(
+                conn, run_id, step_index, "manual", MANUAL_MODEL_ID, output, (), _NO_USAGE, now
+            )
+            conn.execute(
+                """UPDATE steps SET status = 'done', output = ?, accepting = 0, rewrite = 0,
+                    finished_at = ?, review_from = NULL
+                WHERE run_id = ? AND step_index = ?""",
+                (output, now, run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def runs_with_lore(self) -> set[str]:
         """The ids of the runs with lore: set in a setting, or written from config.yaml's."""

@@ -465,6 +465,29 @@ class SettingAddition:
     text: str
     included: bool  # read by the setting's new stories (a copy's starts excluded)
     created_at: datetime
+    step_index: int = 0
+    step_status: StepStatus = "done"
+
+
+@dataclass(frozen=True)
+class PendingSettingLore:
+    """A story's Setting lore draft waiting in review before it becomes an addition."""
+
+    run_id: str
+    title: str
+    step_index: int
+    text: str
+    accepted: bool  # this is a re-review of an addition the setting already reads
+
+
+@dataclass(frozen=True)
+class SettingLoreEdit:
+    """An agreed revision to an earlier addition, applied when a draft is accepted."""
+
+    run_id: str
+    step_index: int
+    expected: str
+    output: str
 
 
 def new_genre_id() -> str:

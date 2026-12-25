@@ -647,17 +647,25 @@ def plan_completion(
     return start, [replace(step, index=start + i) for i, step in enumerate(added)]
 
 
+NO_SETTING_LORE_YET = (
+    "This setting has no lore yet: the story is the first source for its canon. Gather "
+    "everything about its world that later stories set here should keep to."
+)
+
+
 def with_attached_lore(added: Sequence[PlannedStep], lore: Lore) -> list[PlannedStep]:
     """
     `added`, for a story added to a setting once written: the lore in full in a lore step.
 
     Its planning steps never saw the lore, so the first lore step's prompt opens with it,
-    and a later one sees it in that step's replay.
+    and a later one sees it in that step's replay. A new setting with no lore yet is told
+    so instead, and its first story gathers the whole initial canon.
     """
     steps = list(added)
     first = next((i for i, step in enumerate(steps) if step.kind in LORE_KINDS), None)
     if first is not None:
-        steps[first] = replace(steps[first], prompt=f"{lore_block(lore)}\n\n{steps[first].prompt}")
+        prefix = lore_block(lore) if lore.files else NO_SETTING_LORE_YET
+        steps[first] = replace(steps[first], prompt=f"{prefix}\n\n{steps[first].prompt}")
     return steps
 
 
