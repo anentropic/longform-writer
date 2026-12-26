@@ -66,7 +66,7 @@ publish:
 # Anthropic and Google ignore min_p, and Anthropic takes only temperature 1 while reasoning.
 #
 # OpenAI models don't accept temperature while they reason (and ignore min_p), so with
-# reasoning on, as it must be for the gpt-6.1 models, those settings don't apply to them.
+# reasoning on, as it must be for the gpt-6.2 and 6.3 models, those settings don't apply to them.
 #
 # Free models (`:free`) cost nothing but have daily request limits, are often rate limited
 # by their providers, and may log prompts: fine for test runs, not for private writing.
@@ -87,13 +87,16 @@ models:
     efforts: [none, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # optional, on by default at medium
     openrouter_cache_messages: true
-  openai/gpt-6-luna:                      # no 6.1 release of luna yet
+  openai/gpt-6-luna:                      # no 6.1+ release of luna yet
     efforts: [none, low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # optional, on by default at medium
-  openai/gpt-6.1-sol:
+  openai/gpt-6.1-terra:                   # mid-tier, below sol
+    efforts: [none, low, medium, high, xhigh, max]
+    openrouter_reasoning: {effort: low}   # optional, on by default at medium
+  openai/gpt-6.2-sol:
     efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
-  openai/gpt-6-astra:                     # no 6.1 release of astra yet
+  openai/gpt-6.3-astra:
     efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
   google/gemini-3.8-flash:
