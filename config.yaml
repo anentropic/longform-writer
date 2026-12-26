@@ -71,15 +71,15 @@ publish:
 # Free models (`:free`) cost nothing but have daily request limits, are often rate limited
 # by their providers, and may log prompts: fine for test runs, not for private writing.
 models:
-  anthropic/claude-sonnet-5.5:
+  anthropic/claude-sonnet-5.6:
     efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # reasoning is mandatory
     openrouter_cache_messages: true
-  anthropic/claude-opus-5.5:
+  anthropic/claude-opus-5.6:
     efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
-  anthropic/claude-fable-5.1:
+  anthropic/claude-fable-5.2:
     efforts: [low, medium, high, xhigh, max]
     openrouter_reasoning: {effort: low}   # mandatory
     openrouter_cache_messages: true
@@ -205,7 +205,7 @@ writer:
 # interactive run, its edits wait for you in review. Both versions are kept; the Revisions
 # tab shows the edits.
 editor:
-  # model: anthropic/claude-sonnet-5.5   # unset: the run's writer model
+  # model: anthropic/claude-sonnet-5.6   # unset: the run's writer model
   # reasoning: high
   # max_tokens: 16000   # per reply, reasoning included; unset: no limit but the model's
   # standard: prompts/editor.md. deslop: prompts/editor_deslop.md, with deslop's scanner
