@@ -17,6 +17,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 from pydantic import ValidationError
 
+from longform_writer.chapters import normalize_title, record_label
 from longform_writer.config import EDITOR_STYLES, REASONING_EFFORTS, GenerationSettings
 from longform_writer.domain import (
     ACTIVE_STATUSES,
@@ -85,7 +86,11 @@ from longform_writer.pipeline import (
     revise_prompt,
     reword_prompt,
     story_lore,
+    untitled_chapters,
     with_attached_lore,
+)
+from longform_writer.pipeline import (
+    backfill_titles as run_backfill_titles,
 )
 from longform_writer.prompts import (
     EDITOR_DESLOP_PROMPT,
@@ -242,6 +247,10 @@ class LoadedEdit(NamedTuple):
     step_index: int
     text: str
     fields: bool  # Finalise's text, shown in its own fields
+    chapter_title: str | None = None  # the chapter's title when opened (None: untitled)
+
+
+_KEEP_CHAPTER_TITLE: Any = object()
 
 
 def builtin_themes() -> dict[str, type[gr_themes.Base]]:
@@ -536,6 +545,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             info=f"In the Library tab (marked {PUBLISHED_MARK} in the list)",
                         )
                         copy_story_btn = gr.Button("Copy")
+                        fill_titles_btn = gr.Button("Backfill titles")
                         delete_btn = gr.Button("Delete", visible=False)
                         confirm_delete_btn = gr.Button(
                             "Confirm delete", variant="stop", visible=False
@@ -854,6 +864,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             edit_step = gr.Dropdown([], value=None, label="Step")
                             # what the chosen step held when loaded: a LoadedEdit
                             edit_loaded = gr.State(None)
+                            edit_chapter_title = gr.Textbox(
+                                label="Chapter title",
+                                max_lines=1,
+                                visible=False,
+                                info="Optional. Empty: untitled. Shown as 'Chapter Three - Title'.",
+                            )
                             edit_text = gr.Textbox(lines=20, max_lines=60, label="Text")
                             with gr.Column(visible=False) as finalise_fields:
                                 edit_title = gr.Textbox(label="Title", max_lines=1)
@@ -1363,6 +1379,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 new_focus if new_focus != focus else gr.update(),
                 *edit_view(steps, editable=not active),
                 gr.Checkbox(value=run.published_at is not None, interactive=has_story),
+                gr.Button(interactive=free and bool(untitled_chapters(steps))),
                 _chapter_nav(steps),
                 gr.update(choices=_restore_choices(restorable) if restorable else []),
                 gr.Button(
@@ -1423,6 +1440,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             edit_step,
             save_edit_btn,
             published,
+            fill_titles_btn,
             chapter_nav,
             restore_choice,
             restore_version_btn,
@@ -1539,18 +1557,19 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             )
             s = run.settings
             steps = repo.get_steps(run.id)
+            written = [r for r in steps if r.step.kind == "chapter" and r.output]
+            chapter_titles = tuple(r.chapter_title for r in written)
             previous = (
                 PreviousStory(
                     title=story_title(run),
-                    chapters=tuple(
-                        r.output for r in steps if r.step.kind == "chapter" and r.output
-                    ),
+                    chapters=tuple(r.output for r in written if r.output is not None),
                     run_id=run.id,
                     planning=tuple(
                         (r.step.label, r.output)
                         for r in steps
                         if r.step.name in config.sequel.context_steps and r.output
                     ),
+                    chapter_titles=chapter_titles if any(chapter_titles) else (),
                 )
                 if sequel
                 # what it was changed to mid-story is the original's history, not the copy's
@@ -1738,7 +1757,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 raise gr.Error("Decide on the proposed edits first")
             review = next((r for r in repo.get_steps(run.id) if r.status == "review"), None)
             if review is not None and (review.pending is not None or review.rewrite):
-                raise gr.Error(f"{review.step.label} is being written: wait for it")
+                raise gr.Error(f"{record_label(review)} is being written: wait for it")
             return run
 
         def step_in_review(run_id: str | None) -> tuple[RunRecord, StepRecord]:
@@ -1757,11 +1776,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if record.status == "review":
                 return record
             if record.status != "done":
-                raise gr.Error(f"{record.step.label} hasn't been written yet")
+                raise gr.Error(f"{record_label(record)} hasn't been written yet")
             steps = repo.get_steps(run.id)
             if other := next((r for r in steps if r.status == "review"), None):
                 raise gr.Error(
-                    f"Accept or cancel {other.step.label} first: one step is reviewed at a time"
+                    f"Accept or cancel {record_label(other)} first: one step is reviewed at a time"
                 )
             repo.review_step(run.id, record.step.index)
             return next(r for r in repo.get_steps(run.id) if r.step.index == record.step.index)
@@ -1907,7 +1926,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             if not text:
                 raise gr.Error("Write a message first")
             choices = {index for _, index in target_choices(steps)}
-            if bad := [r.step.label for r in records if r.step.index not in choices]:
+            if bad := [record_label(r) for r in records if r.step.index not in choices]:
                 raise gr.Error(
                     f"Suggest edits can't edit {', '.join(bad)}: Finalise is rewritten, "
                     "regenerated or edited by hand"
@@ -2059,14 +2078,54 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     if problem is None:
                         repo.set_step_settings(run.id, [(step.index, model, settings)])
                     else:  # it's out of review already: say why it stays on the draft's model
-                        gr.Warning(f"{step.label} stays on {step.model_id}: {problem}")
+                        gr.Warning(f"{record_label(record)} stays on {step.model_id}: {problem}")
                         model = step.model_id
             gr.Info(
-                f"Stopped reviewing {step.label}: Continue carries on, writing it afresh"
+                f"Stopped reviewing {record_label(record)}: Continue carries on, writing it afresh"
                 if record.output is None
-                else f"Stopped reviewing {step.label}: it keeps the text it had"
+                else f"Stopped reviewing {record_label(record)}: it keeps the text it had"
                 + (f", on {model}" if model != step.model_id else "")
             )
+
+        def backfill_titles(run_id: str | None) -> None:
+            """Ask each written untitled chapter's model for a title, in the background."""
+            with review_lock:
+                run = idle_run(run_id, "Filling in titles")
+                if not untitled_chapters(repo.get_steps(run.id)):
+                    raise gr.Error("Every written chapter already has a title")
+
+                async def work(factory: ModelFactory) -> None:
+                    await run_backfill_titles(repo, workspace, run.id, factory)
+
+                if not jobs.submit_revision(run.id, work, on_cancel=lambda: None):
+                    raise gr.Error(
+                        "Filling in titles is available once nothing is being written for the story"
+                    )
+            gr.Info("Filling in chapter titles…")
+
+        def fill_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def fill_chapter_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def title_chapters(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def generate_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def generate_chapter_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def backfill_chapter_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def fill_in_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
+
+        def add_titles(run_id: str | None) -> None:
+            backfill_titles(run_id)
 
         def restore_version(
             run_id: str | None, indexes: list[int] | None, version: int | None
@@ -2105,7 +2164,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 into_review(run, record)
                 repo.restore_version(run.id, step.index, number, model_id=model, settings=settings)
             gr.Info(
-                f"Restored version {number} of {step.label}"
+                f"Restored version {number} of {record_label(record)}"
                 + (f", on {model}" if model != step.model_id else "")
             )
 
@@ -2351,7 +2410,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if record is None or record.status != "done":
                     raise gr.Error("Review a step that's been written")
                 repo.review_step(run.id, record.step.index)
-            gr.Info(f"{record.step.label} is in review: accept it to carry on")
+            gr.Info(f"{record_label(record)} is in review: accept it to carry on")
 
         def copy_whole_story(run_id: str | None) -> str:
             """Copy the story as it is, as a new one to take its own way; selects the copy."""
@@ -2376,7 +2435,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 # from the original's title, as a Finalise to be written again clears the fork's
                 if title := marked_title(run.custom_title or run.title, FORK_MARK):
                     repo.set_custom_title(fork_id, title)
-            gr.Info(f"Forked from {record.step.label}: review it to continue")
+            gr.Info(f"Forked from {record_label(record)}: review it to continue")
             return fork_id
 
         def clear_choices() -> tuple[Any, ...]:
@@ -2607,15 +2666,26 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     gr.Textbox(value="", visible=True),
                     gr.Column(visible=False),
                     *[""] * 4,
+                    gr.Textbox(value="", visible=False),
                     None,
                 ]
             parsed = parse_finalise(text) if record.step.kind == "title" else None
             if parsed is None or isinstance(parsed, str):
+                chapter_title = record.display_title if record.step.kind == "chapter" else None
                 return [
                     gr.Textbox(value=text, visible=True),
                     gr.Column(visible=False),
                     *[""] * 4,
-                    LoadedEdit(record.step.index, text, fields=False),
+                    gr.Textbox(
+                        value=chapter_title or "",
+                        visible=record.step.kind == "chapter",
+                    ),
+                    LoadedEdit(
+                        record.step.index,
+                        text,
+                        fields=False,
+                        chapter_title=chapter_title,
+                    ),
                 ]
             return [
                 gr.Textbox(value="", visible=False),
@@ -2624,6 +2694,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 parsed.teaser,
                 parsed.synopsis,
                 parsed.author_notes,
+                gr.Textbox(value="", visible=False),
                 LoadedEdit(record.step.index, text, fields=True),
             ]
 
@@ -2635,8 +2706,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             teaser: str | None,
             synopsis: str | None,
             notes: str | None,
+            chapter_title: str | None | object = _KEEP_CHAPTER_TITLE,
         ) -> LoadedEdit:
-            """Save the edited text as the step's new version; returns what's now loaded."""
+            """Save the edited text (or title) as the step's new version; returns what's loaded."""
             if not loaded:
                 raise gr.Error("Choose a step to edit")
             with review_lock:
@@ -2661,20 +2733,48 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         gr.Info("No changes to save")
                         return loaded
                     output = format_finalise(finalise)
+                    repo.edit_step(run.id, record.step.index, output=output, finalise=finalise)
+                    gr.Info(f"Saved your edit to {label}")
+                    return loaded._replace(text=output)
+                output = (text or "").strip()
+                if not output:
+                    raise gr.Error("The text is empty")
+                is_chapter = record.step.kind == "chapter"
+                if is_chapter:
+                    wanted_title = (
+                        loaded.chapter_title
+                        if chapter_title is _KEEP_CHAPTER_TITLE
+                        else normalize_title(str(chapter_title or ""))
+                    )
                 else:
-                    output = (text or "").strip()
-                    if not output:
-                        raise gr.Error("The text is empty")
-                    if output == current:
-                        gr.Info("No changes to save")
-                        return loaded
-                    parsed = parse_finalise(output) if record.step.kind == "title" else None
-                    if isinstance(parsed, str) and record.status == "done":
-                        raise gr.Error(f"Can't save {label}: {parsed}")
-                    finalise = parsed if isinstance(parsed, Finalise) else None
-                repo.edit_step(run.id, record.step.index, output=output, finalise=finalise)
+                    wanted_title = None
+                text_changed = output != current
+                title_changed = is_chapter and wanted_title != loaded.chapter_title
+                if not text_changed and not title_changed:
+                    gr.Info("No changes to save")
+                    return loaded
+                if not text_changed and record.status == "done":
+                    repo.set_chapter_title(run.id, record.step.index, wanted_title)
+                    gr.Info(f"Saved the title of {label}")
+                    return loaded._replace(chapter_title=wanted_title)
+                parsed = parse_finalise(output) if record.step.kind == "title" else None
+                if isinstance(parsed, str) and record.status == "done":
+                    raise gr.Error(f"Can't save {label}: {parsed}")
+                finalise = parsed if isinstance(parsed, Finalise) else None
+                if is_chapter:
+                    repo.edit_step(
+                        run.id,
+                        record.step.index,
+                        output=output,
+                        finalise=finalise,
+                        chapter_title=wanted_title,
+                    )
+                else:
+                    repo.edit_step(run.id, record.step.index, output=output, finalise=finalise)
             gr.Info(f"Saved your edit to {label}")
-            return loaded._replace(text=output)
+            return loaded._replace(
+                text=output, chapter_title=wanted_title if is_chapter else loaded.chapter_title
+            )
 
         def clear_edit() -> None:
             """Forget the chosen step when another run is selected."""
@@ -3271,6 +3371,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             edit_teaser,
             edit_synopsis,
             edit_notes,
+            edit_chapter_title,
             edit_loaded,
         ]
         selected_run.change(clear_edit, outputs=edit_step)
@@ -3286,6 +3387,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 edit_teaser,
                 edit_synopsis,
                 edit_notes,
+                edit_chapter_title,
             ],
             outputs=edit_loaded,
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -3297,6 +3399,24 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         copy_story_btn.click(copy_whole_story, inputs=selected_run, outputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
+        fill_titles_btn.click(backfill_titles, inputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
+        # aliases for callers that name the action differently (hidden buttons register them)
+        with gr.Row(visible=False):
+            for alias in (
+                fill_titles,
+                fill_chapter_titles,
+                title_chapters,
+                generate_titles,
+                generate_chapter_titles,
+                backfill_chapter_titles,
+                fill_in_titles,
+                add_titles,
+            ):
+                gr.Button(visible=False).click(alias, inputs=selected_run).success(
+                    force_render, inputs=render_inputs, outputs=view_outputs
+                )
         save_title_btn.click(
             save_title, inputs=[selected_run, title_box], outputs=title_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -3636,11 +3756,11 @@ def _work_header(
 
 def _review_lines(record: StepRecord, steps: Sequence[StepRecord]) -> list[str]:
     if record.pending_feedback is not None:
-        return [f"### Revising *{record.step.label}* on your feedback…"]
+        return [f"### Revising *{record_label(record)}* on your feedback…"]
     if record.rewrite:
-        return [f"### Writing *{record.step.label}* again with {record.step.model_id}…"]
+        return [f"### Writing *{record_label(record)}* again with {record.step.model_id}…"]
     lines = [
-        f"### Reviewing *{record.step.label}*\n\nAccept the latest version to carry on, or "
+        f"### Reviewing *{record_label(record)}*\n\nAccept the latest version to carry on, or "
         "rework it below: suggest edits, have the editor go over it, rewrite it on your "
         "message, or regenerate it."
     ]
@@ -3679,7 +3799,7 @@ def _next_after(steps: Sequence[StepRecord], review: StepRecord | None) -> str:
     after = next(
         (r for r in steps if r.step.index > review.step.index and r.status != "done"), None
     )
-    return f"Next: *{after.step.label}*" if after else "Next: the story's finished"
+    return f"Next: *{record_label(after)}*" if after else "Next: the story's finished"
 
 
 def _editor_style(choice: str | None) -> EditorStyle | None:
@@ -3718,7 +3838,10 @@ def _message_box(action: str, **kwargs: Any) -> Any:
 def _work_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
     """The steps a request can work on: those written, and the one in review."""
     return [
-        (f"{r.step.label} (in review)" if r.status == "review" else r.step.label, r.step.index)
+        (
+            f"{record_label(r)} (in review)" if r.status == "review" else record_label(r),
+            r.step.index,
+        )
         for r in steps
         if r.status == "review" or (r.status == "done" and r.output is not None)
     ]
@@ -3733,7 +3856,7 @@ def _single(steps: Sequence[StepRecord], indexes: Sequence[int] | None) -> StepR
 
 def _round_messages(r: RevisionRound, steps: Sequence[StepRecord]) -> list[dict[str, Any]]:
     """A round in the chat: its request, then its reply, with its edits and what became of them."""
-    labels = {s.step.index: s.step.label for s in steps}
+    labels = {s.step.index: record_label(s) for s in steps}
     edits = "\n".join(
         f"- #{e.number} {labels.get(e.step_index, '?')}: {e.edit.reason} {_EDIT_ICONS[e.status]}"
         for e in r.edits
@@ -3747,7 +3870,7 @@ def _round_messages(r: RevisionRound, steps: Sequence[StepRecord]) -> list[dict[
     else:
         if r.request:
             messages.append({"role": "user", "content": r.request})
-        targets = parts_label([s.step for s in steps if s.step.index in (r.targets or [])])
+        targets = parts_label([s for s in steps if s.step.index in (r.targets or [])])
         body = f"Editor pass ({r.model_id})" + (f": {targets}" if targets else "")
     if edits:
         body += f"\n\n{edits}"
@@ -3846,7 +3969,7 @@ def _round_html(r: RevisionRound, steps: Sequence[StepRecord]) -> str:
         record = records.get(e.step_index)
         if e.step_index != current_step:
             current_step = e.step_index
-            label = record.step.label if record else "?"
+            label = record_label(record) if record else "?"
             parts.append(f"<h4>{html.escape(label)}</h4>")
         # no context if the chapter's text from then wasn't kept
         text = (text_as_of(record, r.created_at) if record else None) or ""
@@ -3968,7 +4091,7 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
         by_step.setdefault(proposed.step_index, []).append(proposed)
     for step_index, proposals in sorted(by_step.items()):
         record = steps.get(step_index)
-        label = record.step.label if record else "?"
+        label = record_label(record) if record else "?"
         gr.Markdown(f"#### {label} · {len(proposals)} proposed")
         for proposed in proposals:
             problem = fit.get(proposed.number)
@@ -4203,10 +4326,15 @@ def _write_again(model_id: str) -> str:
 
 def _chapter_nav(steps: Sequence[StepRecord]) -> str:
     """Links to the Story tab's chapters; chapter_nav.js scrolls to them."""
-    chapters = [r.step.chapter_number for r in steps if r.step.kind == "chapter" and r.output]
+    chapters = [r for r in steps if r.step.kind == "chapter" and r.output]
     if not chapters:
         return ""
-    links = "".join(f'<a href="#" data-chapter="{n}">Ch {n}</a>' for n in chapters)
+    links = "".join(
+        f'<a href="#" data-chapter="{r.step.chapter_number}">'
+        + (f"Ch {r.step.chapter_number}" if not r.display_title else record_label(r))
+        + "</a>"
+        for r in chapters
+    )
     return f'<nav class="chapter-nav"><a href="#" data-chapter="top">Top</a>{links}</nav>'
 
 
@@ -4240,7 +4368,7 @@ def _settings_choices(steps: Sequence[StepRecord]) -> list[tuple[str, str]]:
     if any(r.status == "pending" for r in steps):
         choices.append(("Every step not written yet, and the story's defaults", ALL_AHEAD))
     if review := next((r for r in steps if r.status == "review"), None):
-        choices.append((f"{review.step.label} (in review) · {review.step.model_id}", REVIEWING))
+        choices.append((f"{record_label(review)} (in review) · {review.step.model_id}", REVIEWING))
     ahead: dict[str, list[StepRecord]] = {}
     for record in steps:
         if record.status == "pending":
@@ -4308,6 +4436,8 @@ def _editor_label(editor: EditorSettings | None) -> str:
 
 def _settings_label(records: Sequence[StepRecord]) -> str:
     """E.g. 'Chapters 4–8', or 'Plan, Chapters 1–8, Finalise': in the story's order."""
+    if any(r.step.kind == "chapter" and r.display_title for r in records):
+        return ", ".join(record_label(r) for r in records)
     parts: list[str | list[int]] = []  # labels, and runs of chapter numbers
     for record in records:
         number = record.step.chapter_number
@@ -4349,7 +4479,7 @@ def _version_label(version: StepVersion) -> str:
 
 def _rework_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
     """The steps to review again or fork from: those written."""
-    return [(r.step.label, r.step.index) for r in steps if r.status == "done"]
+    return [(record_label(r), r.step.index) for r in steps if r.status == "done"]
 
 
 def _edit_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
@@ -4358,7 +4488,7 @@ def _edit_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
 
 
 def _edit_label(record: StepRecord) -> str:
-    return "Title & summary" if record.step.kind == "title" else record.step.label
+    return "Title & summary" if record.step.kind == "title" else record_label(record)
 
 
 def _finalise_from_fields(
@@ -4787,7 +4917,7 @@ def _step_row(record: StepRecord, steps: Sequence[StepRecord]) -> list[str | int
         seconds = f"{(record.finished_at - record.started_at).total_seconds():.0f}"
     return [
         record.step.index,
-        record.step.label,
+        record_label(record),
         record.step.model_id,
         _step_status(record, steps),
         record.attempts,
@@ -4839,14 +4969,14 @@ def _run_header(run: RunRecord, steps: list[StepRecord]) -> str:
     unfinished = next((r for r in steps if r.status != "done"), None)
     if run.status in ACTIVE_STATUSES and unfinished is not None:
         verb = "Working on" if run.status == "running" else "Queued, next"
-        current = f"{verb}: *{unfinished.step.label}* ({unfinished.step.model_id})"
+        current = f"{verb}: *{record_label(unfinished)}* ({unfinished.step.model_id})"
         if run.status == "running":
             current += _stage(run, steps, unfinished)
         lines.append(current)
         if unfinished.notes:
             lines.append(f"⚠️ Last retry: {unfinished.notes[-1]}")
     if run.status == "awaiting_review" and unfinished is not None:
-        lines.append(f"💬 Waiting for your review: *{unfinished.step.label}*")
+        lines.append(f"💬 Waiting for your review: *{record_label(unfinished)}*")
     if run.error:
         lines.append(f"**Error:** `{run.error}`")
     s = run.settings

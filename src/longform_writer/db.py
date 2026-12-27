@@ -8,6 +8,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, cast
 
+from longform_writer.chapters import normalize_title
 from longform_writer.config import GenerationSettings
 from longform_writer.domain import (
     EditorSettings,
@@ -50,7 +51,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -105,6 +106,7 @@ CREATE TABLE IF NOT EXISTS steps (
     review_from INTEGER,
     editor_json TEXT,
     accepting INTEGER NOT NULL DEFAULT 0,
+    chapter_title TEXT,
     PRIMARY KEY (run_id, step_index)
 );
 CREATE TABLE IF NOT EXISTS step_versions (
@@ -126,6 +128,7 @@ CREATE TABLE IF NOT EXISTS step_versions (
     editor_json TEXT,
     restored_from INTEGER,
     provider TEXT,
+    chapter_title TEXT,
     PRIMARY KEY (run_id, step_index, version),
     FOREIGN KEY (run_id, step_index) REFERENCES steps(run_id, step_index) ON DELETE CASCADE
 );
@@ -553,6 +556,11 @@ _MIGRATIONS = {
     ],
     # an editor pass's style (NULL: each chapter's editor's own)
     28: ["ALTER TABLE revision_rounds ADD COLUMN editor_style TEXT"],
+    # chapter titles, separate from the prose so revisions and exports keep clean text
+    29: [
+        "ALTER TABLE steps ADD COLUMN chapter_title TEXT",
+        "ALTER TABLE step_versions ADD COLUMN chapter_title TEXT",
+    ],
 }
 
 _RUN_SELECT = """
@@ -589,6 +597,8 @@ _RUN_TABLES = (
 )
 
 _NO_USAGE = Usage()
+# omitted chapter_title: keep the step's current title (an explicit None clears it)
+_KEEP_TITLE: Any = object()
 # the model_id of versions the user wrote (`manual`)
 MANUAL_MODEL_ID = "you"
 
@@ -771,7 +781,7 @@ class Repository:
                 """UPDATE steps SET status = 'pending', output = NULL, attempts = 0,
                     input_tokens = NULL, output_tokens = NULL, cache_read_tokens = NULL,
                     started_at = NULL, finished_at = NULL, notes = '[]', rewrite = 0,
-                    editor_json = NULL, accepting = 0
+                    editor_json = NULL, accepting = 0, chapter_title = NULL
                 WHERE run_id = ? AND step_index > ?""",
                 (new_id, step_index),
             )
@@ -960,12 +970,27 @@ class Repository:
         usage: Usage = _NO_USAGE,
         edits: Sequence[StepEdit] = (),
         provider: str | None = None,
+        chapter_title: str | None | object = _KEEP_TITLE,
     ) -> None:
         """Save a writer or editor output; a writer's also counts as one of the attempts."""
         now = _ts(_now())
         with self._connect() as conn:
+            if chapter_title is _KEEP_TITLE:
+                title = _current_title(conn, run_id, step_index)
+            else:
+                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
             _insert_version(
-                conn, run_id, step_index, source, model_id, output, edits, usage, now, provider
+                conn,
+                run_id,
+                step_index,
+                source,
+                model_id,
+                output,
+                edits,
+                usage,
+                now,
+                provider,
+                chapter_title=title,
             )
             _add_usage(conn, run_id, step_index, usage)
             if source == "writer":
@@ -995,7 +1020,7 @@ class Repository:
         now = _ts(_now())
         with self._connect() as conn:
             row = conn.execute(
-                """SELECT model_id, output FROM step_versions
+                """SELECT model_id, output, chapter_title FROM step_versions
                 WHERE run_id = ? AND step_index = ? AND version = ?""",
                 (run_id, step_index, version),
             ).fetchone()
@@ -1011,6 +1036,7 @@ class Repository:
                 (),
                 _NO_USAGE,
                 now,
+                chapter_title=row["chapter_title"],
             )
             conn.execute(
                 """UPDATE step_versions SET restored_from = ?
@@ -1048,10 +1074,20 @@ class Repository:
                 _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
                 """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
-                    feedback, prompt, created_at)
+                    feedback, prompt, created_at, chapter_title)
                 VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-                    WHERE run_id = ? AND step_index = ?), 'feedback', ?, ?, ?, ?)""",
-                (run_id, step_index, run_id, step_index, model_id, feedback, prompt, now),
+                    WHERE run_id = ? AND step_index = ?), 'feedback', ?, ?, ?, ?, ?)""",
+                (
+                    run_id,
+                    step_index,
+                    run_id,
+                    step_index,
+                    model_id,
+                    feedback,
+                    prompt,
+                    now,
+                    _current_title(conn, run_id, step_index),
+                ),
             )
             conn.execute(
                 "UPDATE steps SET accepting = 0 WHERE run_id = ? AND step_index = ?",
@@ -1068,15 +1104,25 @@ class Repository:
         output: str,
         usage: Usage = _NO_USAGE,
         provider: str | None = None,
+        chapter_title: str | None | object = _KEEP_TITLE,
     ) -> None:
         """Save the revision a pending feedback version was waiting for."""
         now = _ts(_now())
         with self._connect() as conn:
+            if chapter_title is _KEEP_TITLE:
+                row = conn.execute(
+                    """SELECT chapter_title FROM step_versions
+                    WHERE run_id = ? AND step_index = ? AND version = ?""",
+                    (run_id, step_index, version),
+                ).fetchone()
+                title = cast("str | None", row["chapter_title"]) if row is not None else None
+            else:
+                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
             conn.execute(
                 """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
-                    cache_read_tokens = ?, text_at = ?, provider = ?
+                    cache_read_tokens = ?, text_at = ?, provider = ?, chapter_title = ?
                 WHERE run_id = ? AND step_index = ? AND version = ?""",
-                (output, *usage, now, provider, run_id, step_index, version),
+                (output, *usage, now, provider, title, run_id, step_index, version),
             )
             _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1104,8 +1150,9 @@ class Repository:
         """
         now = _ts(_now())
         with self._connect() as conn:
-            output, review_from = conn.execute(
-                "SELECT output, review_from FROM steps WHERE run_id = ? AND step_index = ?",
+            output, chapter_title, review_from = conn.execute(
+                """SELECT output, chapter_title, review_from FROM steps
+                WHERE run_id = ? AND step_index = ?""",
                 (run_id, step_index),
             ).fetchone()
             if output is None:
@@ -1135,6 +1182,7 @@ class Repository:
                         (),
                         _NO_USAGE,
                         now,
+                        chapter_title=chapter_title,
                     )
                 conn.execute(
                     """UPDATE steps SET status = 'done', rewrite = 0, review_from = NULL,
@@ -1235,51 +1283,113 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def promote_step(
-        self, run_id: str, step_index: int, *, output: str, finalise: Finalise | None = None
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        output: str,
+        finalise: Finalise | None = None,
+        chapter_title: str | None | object = _KEEP_TITLE,
     ) -> None:
         """
         Mark the step done with `output`, its latest version's.
 
         `finalise` is a title step's parsed reply, saved in the same transaction so a step
-        can't end up `done` without it.
+        can't end up `done` without it. `chapter_title` is the chapter's accepted title;
+        omitted, its latest version's title is kept.
         """
         now = _ts(_now())
         with self._connect() as conn:
+            if chapter_title is _KEEP_TITLE:
+                row = conn.execute(
+                    """SELECT chapter_title FROM step_versions
+                    WHERE run_id = ? AND step_index = ? ORDER BY version DESC LIMIT 1""",
+                    (run_id, step_index),
+                ).fetchone()
+                title = cast("str | None", row["chapter_title"]) if row is not None else None
+            else:
+                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
             conn.execute(
-                """UPDATE steps SET status = 'done', output = ?, accepting = 0,
+                """UPDATE steps SET status = 'done', output = ?, chapter_title = ?, accepting = 0,
                     started_at = COALESCE(started_at, ?), finished_at = ?
                 WHERE run_id = ? AND step_index = ?""",
-                (output, now, now, run_id, step_index),
+                (output, title, now, now, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
             if finalise is not None:
                 _save_finalise(conn, run_id, finalise)
 
     def edit_step(
-        self, run_id: str, step_index: int, *, output: str, finalise: Finalise | None = None
+        self,
+        run_id: str,
+        step_index: int,
+        *,
+        output: str,
+        finalise: Finalise | None = None,
+        chapter_title: str | None | object = _KEEP_TITLE,
     ) -> None:
         """
         Save the user's own text for a step, as a `manual` version.
 
         A done step's output becomes it (and `finalise` the run's, for a title step); a step
-        in review keeps it as its latest version, which Accept promotes.
+        in review keeps it as its latest version, which Accept promotes. `chapter_title`
+        replaces (or, None, removes) a chapter's title in that version; omitted, its
+        current title is kept.
         """
         now = _ts(_now())
         with self._connect() as conn:
             _keep_baseline(conn, run_id, step_index)
+            if chapter_title is _KEEP_TITLE:
+                title = _current_title(conn, run_id, step_index)
+            else:
+                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
             _insert_version(
-                conn, run_id, step_index, "manual", MANUAL_MODEL_ID, output, (), _NO_USAGE, now
+                conn,
+                run_id,
+                step_index,
+                "manual",
+                MANUAL_MODEL_ID,
+                output,
+                (),
+                _NO_USAGE,
+                now,
+                chapter_title=title,
             )
             cursor = conn.execute(
-                """UPDATE steps SET output = ?
+                """UPDATE steps SET output = ?, chapter_title = ?
                 WHERE run_id = ? AND step_index = ? AND status = 'done'""",
-                (output, run_id, step_index),
+                (output, title, run_id, step_index),
             )
             if cursor.rowcount and finalise is not None:
                 _save_finalise(conn, run_id, finalise)
             conn.execute(
                 "UPDATE steps SET accepting = 0 WHERE run_id = ? AND step_index = ?",
                 (run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+    def set_chapter_title(self, run_id: str, step_index: int, title: str | None) -> None:
+        """
+        Save a completed chapter's title without creating a prose version (backfill).
+
+        The latest version gets the title too, so Restore and history keep it with the text.
+        """
+        now = _ts(_now())
+        title = normalize_title(title) if title else None
+        with self._connect() as conn:
+            cursor = conn.execute(
+                """UPDATE steps SET chapter_title = ?
+                WHERE run_id = ? AND step_index = ? AND status = 'done'""",
+                (title, run_id, step_index),
+            )
+            if not cursor.rowcount:
+                raise ValueError(f"Step {step_index} isn't a completed step")
+            conn.execute(
+                """UPDATE step_versions SET chapter_title = ?
+                WHERE run_id = ? AND step_index = ? AND version = (
+                    SELECT MAX(version) FROM step_versions
+                    WHERE run_id = ? AND step_index = ?)""",
+                (title, run_id, step_index, run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1450,10 +1560,20 @@ class Repository:
             )
             for step_index, output, edits in updates:
                 _keep_baseline(conn, run_id, step_index)
+                title = _current_title(conn, run_id, step_index)
                 _insert_version(
-                    conn, run_id, step_index, source, model_id, output, edits, _NO_USAGE, now
+                    conn,
+                    run_id,
+                    step_index,
+                    source,
+                    model_id,
+                    output,
+                    edits,
+                    _NO_USAGE,
+                    now,
+                    chapter_title=title,
                 )
-                _set_done_output(conn, run_id, step_index, output)
+                _set_done_output(conn, run_id, step_index, output, title)
             # applied_at stays unset if nothing was applied (all rejected or stale), as
             # migration 7 leaves such rounds: there's nothing to restore from before them (an
             # editor pass's unchanged version of the step in review doesn't count)
@@ -1473,6 +1593,7 @@ class Repository:
         with self._connect() as conn:
             for step_index, output in updates:
                 _keep_baseline(conn, run_id, step_index)
+                title = _current_title(conn, run_id, step_index)
                 _insert_version(
                     conn,
                     run_id,
@@ -1483,8 +1604,9 @@ class Repository:
                     (),
                     _NO_USAGE,
                     now,
+                    chapter_title=title,
                 )
-                _set_done_output(conn, run_id, step_index, output)
+                _set_done_output(conn, run_id, step_index, output, title)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def fail_round_if_working(self, run_id: str, round_number: int, *, error: str) -> None:
@@ -1733,13 +1855,15 @@ def _insert_version(
     usage: Usage,
     now: str | None,
     provider: str | None = None,
+    *,
+    chapter_title: str | None = None,
 ) -> None:
     conn.execute(
         """INSERT INTO step_versions (run_id, step_index, version, source, model_id,
             output, edits, input_tokens, output_tokens, cache_read_tokens, created_at, text_at,
-            provider)
+            provider, chapter_title)
         VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
-            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            WHERE run_id = ? AND step_index = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (
             run_id,
             step_index,
@@ -1753,8 +1877,25 @@ def _insert_version(
             now,
             now,
             provider,
+            chapter_title,
         ),
     )
+
+
+def _current_title(conn: sqlite3.Connection, run_id: str, step_index: int) -> str | None:
+    """The title to carry into a new version: the latest version's, else the step's."""
+    row = conn.execute(
+        """SELECT chapter_title FROM step_versions
+        WHERE run_id = ? AND step_index = ? ORDER BY version DESC LIMIT 1""",
+        (run_id, step_index),
+    ).fetchone()
+    if row is not None:
+        return cast("str | None", row["chapter_title"])
+    step = conn.execute(
+        "SELECT chapter_title FROM steps WHERE run_id = ? AND step_index = ?",
+        (run_id, step_index),
+    ).fetchone()
+    return cast("str | None", step["chapter_title"]) if step is not None else None
 
 
 def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
@@ -1787,11 +1928,18 @@ def _copy_run(conn: sqlite3.Connection, run_id: str, new_id: str) -> None:
     )
 
 
-def _set_done_output(conn: sqlite3.Connection, run_id: str, step_index: int, output: str) -> None:
+def _set_done_output(
+    conn: sqlite3.Connection,
+    run_id: str,
+    step_index: int,
+    output: str,
+    chapter_title: str | None = None,
+) -> None:
     """Make `output` a done step's: a step in review's waits for Accept, as its latest."""
     conn.execute(
-        "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ? AND status = 'done'",
-        (output, run_id, step_index),
+        """UPDATE steps SET output = ?, chapter_title = ?
+        WHERE run_id = ? AND step_index = ? AND status = 'done'""",
+        (output, chapter_title, run_id, step_index),
     )
 
 
@@ -1844,7 +1992,7 @@ def _keep_baseline(conn: sqlite3.Connection, run_id: str, step_index: int) -> No
     Otherwise replacing the output would lose the original text for good.
     """
     row = conn.execute(
-        """SELECT model_id, output, finished_at FROM steps
+        """SELECT model_id, output, finished_at, chapter_title FROM steps
         WHERE run_id = ? AND step_index = ? AND output IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM step_versions v
                 WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index)""",
@@ -1853,7 +2001,16 @@ def _keep_baseline(conn: sqlite3.Connection, run_id: str, step_index: int) -> No
     if row is not None:
         # dated when it was written, so it reads as the text from before any revision
         _insert_version(
-            conn, run_id, step_index, "writer", row[0], row[1], (), _NO_USAGE, row[2] or _ts(_now())
+            conn,
+            run_id,
+            step_index,
+            "writer",
+            row[0],
+            row[1],
+            (),
+            _NO_USAGE,
+            row[2] or _ts(_now()),
+            chapter_title=row["chapter_title"],
         )
 
 
@@ -2021,6 +2178,7 @@ def _previous_story_from_json(value: str | None) -> PreviousStory | None:
         run_id=data.get("run_id"),
         planning=tuple((label, text) for label, text in data.get("planning", ())),
         changes=tuple(changes),
+        chapter_titles=tuple(data.get("chapter_titles", ())),
     )
 
 
@@ -2063,6 +2221,7 @@ def _version_from_row(row: sqlite3.Row) -> StepVersion:
         editor=_editor_from_json(row["editor_json"]),
         restored_from=row["restored_from"],
         provider=row["provider"],
+        chapter_title=row["chapter_title"],
     )
 
 
@@ -2107,4 +2266,5 @@ def _step_from_row(row: sqlite3.Row, versions: list[StepVersion]) -> StepRecord:
         rewrite=bool(row["rewrite"]),
         editor=_editor_from_json(row["editor_json"]),
         accepting=bool(row["accepting"]),
+        chapter_title=row["chapter_title"],
     )

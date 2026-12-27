@@ -5,8 +5,9 @@ import re
 import shutil
 import zipfile
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
+from longform_writer.chapters import record_label
 from longform_writer.lore import ADDED_FOLDER, CANON_FILE, lore_size, tokens_label
 
 if TYPE_CHECKING:
@@ -86,7 +87,7 @@ def story_markdown(run: RunRecord, steps: Sequence[StepRecord], *, with_prompt: 
         f"*{run.genre_name} · {', '.join(models_used(steps))} · {run.created_at:%Y-%m-%d}*",
         *([_quote(run.story_prompt)] if with_prompt else []),
     ]
-    body = "\n\n---\n\n".join(f"## Chapter {r.step.chapter_number}\n\n{r.output}" for r in chapters)
+    body = "\n\n---\n\n".join(f"## {record_label(r)}\n\n{r.output}" for r in chapters)
     return "\n\n".join(header) + "\n\n" + body + "\n"
 
 
@@ -169,21 +170,40 @@ def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
     return previous.sees_all_at(origin.created_at) if origin else previous.writer_sees_all
 
 
-def parts_label(steps: Sequence[PlannedStep]) -> str:
+def parts_label(steps: Sequence[PlannedStep | StepRecord]) -> str:
     """E.g. 'Final plan, Characters, Chapters 1–3, 5': chapters by number, in runs."""
-    names = [s.label for s in steps if s.kind != "chapter" or s.chapter_number is None]
-    numbers = sorted(
-        s.chapter_number for s in steps if s.kind == "chapter" and s.chapter_number is not None
+
+    def step_of(item: PlannedStep | StepRecord) -> PlannedStep:
+        step = getattr(item, "step", None)
+        return cast("PlannedStep", step) if step is not None else cast("PlannedStep", item)
+
+    names = [
+        record_label(s)
+        for s in steps
+        if step_of(s).kind != "chapter" or step_of(s).chapter_number is None
+    ]
+    chapters = sorted(
+        (
+            s
+            for s in steps
+            if step_of(s).kind == "chapter" and step_of(s).chapter_number is not None
+        ),
+        key=lambda s: step_of(s).chapter_number or 0,
     )
+    numbers = [step_of(s).chapter_number for s in chapters]
     if numbers:
-        spans: list[list[int]] = []
-        for number in numbers:
-            if spans and number == spans[-1][-1] + 1:
-                spans[-1].append(number)
-            else:
-                spans.append([number])
-        listed = ", ".join(str(s[0]) if len(s) == 1 else f"{s[0]}–{s[-1]}" for s in spans)
-        names.append(f"{'Chapter' if len(numbers) == 1 else 'Chapters'} {listed}")
+        if any(getattr(s, "display_title", None) for s in chapters):
+            names.extend(record_label(s) for s in chapters)
+        else:
+            spans: list[list[int]] = []
+            for number in numbers:
+                assert number is not None
+                if spans and number == spans[-1][-1] + 1:
+                    spans[-1].append(number)
+                else:
+                    spans.append([number])
+            listed = ", ".join(str(s[0]) if len(s) == 1 else f"{s[0]}–{s[-1]}" for s in spans)
+            names.append(f"{'Chapter' if len(numbers) == 1 else 'Chapters'} {listed}")
     return ", ".join(names)
 
 
@@ -271,7 +291,7 @@ def revisions_markdown(steps: Sequence[StepRecord]) -> str:
     for record in steps:
         if len(record.versions) < 2:
             continue
-        parts = [f"## {record.step.label}"]
+        parts = [f"## {record_label(record)}"]
         for v in record.versions:
             tokens = f" · {v.input_tokens} in / {v.output_tokens} out" if v.input_tokens else ""
             via = f" via {v.provider}" if v.provider else ""
@@ -367,6 +387,11 @@ def metadata(
                 and r.versions
                 and chapter_saw_all(run.previous_story, r)
             ],
+            **(
+                {"chapter_titles": list(run.previous_story.chapter_titles)}
+                if any(run.previous_story.chapter_titles)
+                else {}
+            ),
         }
         if run.previous_story
         else None,
@@ -393,7 +418,8 @@ def metadata(
             {
                 "index": r.step.index,
                 "name": r.step.name,
-                "label": r.step.label,
+                "label": record_label(r),
+                "chapter_title": r.chapter_title,
                 "kind": r.step.kind,
                 "prompt_name": r.step.prompt_name,
                 "model": r.text_model,  # the one that wrote its text
@@ -413,6 +439,7 @@ def metadata(
                         "source": v.source,
                         "model": v.model_id,
                         "provider": v.provider,
+                        "chapter_title": v.chapter_title,
                         "feedback": v.feedback,
                         "edits": [asdict(edit) for edit in v.edits],
                         # an editor pass in review: everything it proposed, and the outcome

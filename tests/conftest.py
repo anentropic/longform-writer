@@ -69,6 +69,7 @@ MINIMAL_PROMPTS = {
     "chapter_last": "Finish with chapter {chapter_number}.\n\n{genre_guidance}",
     "editor": "Edit this {genre_name} chapter.",
     "editor_deslop": "De-slop this {genre_name} chapter.",
+    "chapter_title": "Title chapter {chapter_number} of {story_title}.\n\n{chapter}",
     "revise": "Revise it: {feedback}",
     "revise_story": "Revise this {genre_name} story.",
 }

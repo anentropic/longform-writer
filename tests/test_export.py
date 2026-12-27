@@ -434,3 +434,36 @@ async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspac
             "reason": "Tense.",
         }
     ]
+
+
+async def test_titled_chapters_display_with_word_numbers_and_metadata(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    for index, title in ((3, "The Rain"), (4, None), (5, "The End")):
+        repo.add_version(
+            "run1",
+            index,
+            source="writer",
+            model_id="run/model",
+            output=f"Prose {index}.",
+            chapter_title=title,
+        )
+        repo.promote_step("run1", index, output=f"Prose {index}.")
+        if title is not None:
+            repo.edit_step("run1", index, output=f"Edited {index}.")
+    run = repo.get_run("run1")
+    assert run is not None
+    steps = repo.get_steps("run1")
+    story = story_markdown(run, steps)
+    assert "## Chapter One - The Rain\n\nEdited 3." in story
+    assert "## Chapter 2\n\nProse 4." in story
+    assert "## Chapter Three - The End\n\nEdited 5." in story
+
+    meta = metadata(run, steps)["steps"]
+    assert (meta[2]["label"], meta[2]["chapter_title"]) == ("Chapter One - The Rain", "The Rain")
+    assert meta[2]["versions"][0]["chapter_title"] == "The Rain"
+    revisions = revisions_markdown(steps)
+    assert "## Chapter One - The Rain" in revisions
+    assert "## Chapter Three - The End" in revisions
+    assert "## Chapter 4" not in revisions

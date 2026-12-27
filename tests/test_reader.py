@@ -373,3 +373,25 @@ class TestMadeBy:
         repo.restore_steps("run1", 1, [(index, "Chapter 1 of The Last Witness.")])
         page = page_html(repo, "story/run1/1")
         assert "<dt>Editor</dt>" not in page
+
+
+class TestChapterTitles:
+    def test_titled_chapters_display_in_the_cover_toc_and_pager(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        write_story(repo, workspace, "run1", "The Last Witness")
+        index = next(r.step.index for r in repo.get_steps("run1") if r.step.chapter_number == 2)
+        repo.set_chapter_title("run1", index, "The Rain")
+
+        cover = page_html(repo, "story/run1")
+        assert 'data-nav="story/run1/2">Chapter Two - The Rain</a>' in cover
+        assert 'data-nav="story/run1/1">Chapter 1</a>' in cover
+
+        chapter = page_html(repo, "story/run1/2")
+        assert '<h2 class="reader-chapter-title">Chapter Two - The Rain</h2>' in chapter
+        pager = chapter[chapter.index('<nav class="reader-pager">') :]
+        assert 'data-nav="story/run1/3" class="reader-next">Chapter 3 →</a>' in pager
+        previous = page_html(repo, "story/run1/1")
+        assert (
+            'data-nav="story/run1/2" class="reader-next">Chapter Two - The Rain →</a>' in previous
+        )

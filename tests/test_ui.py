@@ -1485,6 +1485,7 @@ VIEW = [
     "edit_step",
     "save_edit",
     "published",
+    "fill_titles",
     "chapter_nav",
     "restore_choice",
     "restore",
@@ -3715,11 +3716,12 @@ def edit_tab(values: list[Any]) -> dict[str, Any]:
 
 def loaded_edit(values: list[Any]) -> dict[str, Any]:
     """`load_edit`'s outputs by name."""
-    text, fields, title, teaser, synopsis, notes, loaded = values
+    text, fields, title, teaser, synopsis, notes, chapter_title, loaded = values
     return {
         "text": text,
         "fields": fields,
         "finalise": (title, teaser, synopsis, notes),
+        "chapter_title": chapter_title,
         "loaded": loaded,
     }
 
@@ -4056,3 +4058,94 @@ def test_tabs(repo: Repository, workspace: Workspace, jobs: JobManager) -> None:
         "Workspace": "workspace",
         "Library": "library",
     }
+
+
+def test_edit_a_chapters_title_by_hand(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
+    create_run(repo, workspace)
+    jobs.submit("run1")
+    jobs.wait("run1", timeout=10)
+    app = build_app(workspace, repo, jobs)
+    load, save = handler(app, "load_edit"), handler(app, "save_edit")
+
+    shown = load("run1", 3)
+    assert shown[6].visible and shown[6].value == ""
+    loaded = shown[-1]
+    assert loaded.chapter_title is None
+    prose = loaded.text
+
+    saved = save("run1", loaded, prose, "", "", "", "", "The Rain")
+    assert saved.chapter_title == "The Rain"
+    chapter = repo.get_steps("run1")[2]
+    assert (chapter.chapter_title, len(chapter.versions)) == ("The Rain", 1)
+    assert ("Chapter One - The Rain", 3) in rendered(app)["edit_step"]["choices"]
+
+    # opening it shows the title; saving it unchanged does nothing
+    loaded = load("run1", 3)[-1]
+    assert loaded.chapter_title == "The Rain" and load("run1", 3)[6].value == "The Rain"
+    assert save("run1", loaded, prose, "", "", "", "", "The Rain") == loaded
+    assert len(repo.get_steps("run1")[2].versions) == 1
+
+    # change it, then remove it, both without adding prose versions
+    loaded = load("run1", 3)[-1]
+    assert save("run1", loaded, prose, "", "", "", "", "A New Title").chapter_title == (
+        "A New Title"
+    )
+    loaded = load("run1", 3)[-1]
+    save("run1", loaded, prose, "", "", "", "", "")
+    chapter = repo.get_steps("run1")[2]
+    assert (chapter.chapter_title, len(chapter.versions)) == (None, 1)
+
+    # a prose edit carries the title field with it (and the title can change with it)
+    loaded = load("run1", 3)[-1]
+    save("run1", loaded, "My own prose.", "", "", "", "", "Kept Title")
+    chapter = repo.get_steps("run1")[2]
+    assert (chapter.output, chapter.chapter_title) == ("My own prose.", "Kept Title")
+    assert [(v.source, v.chapter_title, v.output) for v in chapter.versions] == [
+        ("writer", None, "[run/model] Write chapter 1."),
+        ("manual", "Kept Title", "My own prose."),
+    ]
+
+
+def test_backfill_titles_button_and_background_action(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    llm = FakeLLM(
+        reply=lambda model, prompt: (
+            "Title: Backfilled Title"
+            if prompt.startswith("Title chapter")
+            else f"[{model}] {prompt}"
+        )
+    )
+    background = JobManager(repo, llm, max_concurrent=1)
+    try:
+        background.submit("run1")
+        background.wait("run1", timeout=10)
+        app = build_app(workspace, repo, background)
+        before = repo.get_steps("run1")
+        versions = {r.step.index: len(r.versions) for r in before}
+        attempts = {r.step.index: r.attempts for r in before}
+
+        view = rendered(app)
+        assert view["fill_titles"].visible and view["fill_titles"].interactive
+        repo.set_status("run1", "running")
+        assert not rendered(app)["fill_titles"].interactive
+        repo.set_status("run1", "completed")
+        assert rendered(app)["fill_titles"].interactive
+
+        handler(app, "backfill_titles")("run1")
+        background.wait("run1", timeout=10)
+        steps = repo.get_steps("run1")
+        assert [r.chapter_title for r in steps if r.step.kind == "chapter"] == [
+            "Backfilled Title"
+        ] * 3
+        assert {r.step.index: len(r.versions) for r in steps} == versions
+        assert {r.step.index: r.attempts for r in steps} == attempts
+        assert "<h1" not in rendered(app)["story"]  # markdown, not HTML
+        assert "## Chapter One - Backfilled Title" in rendered(app)["story"]
+        assert "Chapter One - Backfilled Title" in rendered(app)["chapter_nav"]
+        assert not rendered(app)["fill_titles"].interactive  # all titled now
+    finally:
+        background.shutdown()

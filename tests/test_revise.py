@@ -39,6 +39,7 @@ from longform_writer.revise import (
     restore_before_round,
     revise_story,
     start_redo,
+    story_context,
     target_choices,
     text_as_of,
 )
@@ -1231,3 +1232,29 @@ class TestTelemetry:
 
 def logged(llm: FakeLLM, repo: Repository) -> Callable[[str], LoggedModel]:
     return lambda model_id: LoggedModel(llm(model_id), record=repo.record_request)
+
+
+def test_titled_chapter_labels_resolve_by_number_and_words() -> None:
+    parts = ["Final plan", "Chapter Three - The Rain"]
+    assert resolve_part(parts, "Chapter Three - The Rain") == "Chapter Three - The Rain"
+    assert resolve_part(parts, "Chapter 3") == "Chapter Three - The Rain"
+    assert resolve_part(parts, "3") == "Chapter Three - The Rain"
+    assert resolve_part(parts, "Chapter Three") == "Chapter Three - The Rain"
+
+
+async def test_round_edits_keep_the_chapters_title(repo: Repository, workspace: Workspace) -> None:
+    create_run(repo, workspace)
+    repo.add_version(
+        "run1", 3, source="writer", model_id="run/model", output="One two.", chapter_title="Rain"
+    )
+    repo.promote_step("run1", 3, output="One two.")
+    number = repo.start_round("run1", "chat", "rev/model", request="Fix.", targets=[3])
+    repo.add_round_edits("run1", number, [(3, StepEdit("One", "Uno", "Spanish."))])
+    repo.finish_round("run1", number, status="ready")
+    assert apply_decisions(repo, "run1", number, {1}) == {1: "applied"}
+    chapter = repo.get_steps("run1")[2]
+    assert (chapter.chapter_title, chapter.output) == ("Rain", "Uno two.")
+    assert chapter.versions[-1].source == "revision"
+    assert chapter.versions[-1].chapter_title == "Rain"
+    # the chat sees the titled heading in the story context it is given
+    assert "## Chapter One - Rain" in story_context(repo.get_steps("run1"), [])

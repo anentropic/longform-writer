@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import yaml
 
+from longform_writer.chapters import record_label
 from longform_writer.export import file_stem, slug, story_title
 from longform_writer.reader import (
     chapter_params,
@@ -183,7 +184,7 @@ def write_markdown(repo: Repository, docs: Path) -> list[dict[str, Any]]:
                     story_title(run): [
                         f"{folders[run.id]}/index.md",
                         *(
-                            {r.step.label: f"{folders[run.id]}/{r.step.chapter_number}.md"}
+                            {record_label(r): f"{folders[run.id]}/{r.step.chapter_number}.md"}
                             for r in chapters
                         ),
                     ]
@@ -517,7 +518,7 @@ def _cover(
     chapters = written_chapters(steps)
     if chapters:
         toc = "\n".join(
-            f"{i}. [{_text(r.step.label)}]({r.step.chapter_number}.md) "
+            f"{i}. [{_text(record_label(r))}]({r.step.chapter_number}.md) "
             f"· {word_count(r.output):,} words"
             for i, r in enumerate(chapters, 1)
         )
@@ -537,11 +538,12 @@ def _cover(
 def _chapter(run: RunRecord, record: StepRecord, *, genre_link: str | None = None) -> str:
     """A chapter's page; `genre_link` is a markdown link to its story's genre's page."""
     back = f"[{_text(story_title(run))}](index.md)"
+    label = record_label(record)
     parts = [
-        _front_matter(record.step.label),
+        _front_matter(label),
         # .library-chapter: site.css sets what follows as the chapter's own words
         f"{genre_link + ' · ' if genre_link else ''}{back}\n{{: .library-meta .library-chapter }}",
-        f"# {_text(record.step.label)}",
+        f"# {_text(label)}",
         _params(chapter_params(run, record)),
         (record.output or "").strip(),
     ]

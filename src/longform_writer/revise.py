@@ -11,6 +11,7 @@ version, which Accept then promotes. Accept's own editor pass is such a round, w
 
 import asyncio
 import logging
+import re
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING
 
@@ -28,6 +29,7 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError, UnexpectedModelBehavior
 
+from longform_writer.chapters import number_words, record_label
 from longform_writer.domain import RequestSettings, StepEdit, StepSettings, Usage
 from longform_writer.editor import (
     Edit,
@@ -43,6 +45,7 @@ from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
     LORE_KINDS,
     Sleep,
+    backfill_titles,
     call_with_http_retries,
     chapter_editor,
     describe_model_failure,
@@ -89,6 +92,13 @@ REVISABLE_STATUSES: frozenset[RunStatus] = frozenset(
     {"completed", "awaiting_review", "cancelled", "interrupted", "failed"}
 )
 
+# backfilling existing chapters' titles is revision work (see `pipeline.backfill_titles`)
+backfill_chapter_titles = backfill_titles
+generate_chapter_titles = backfill_titles
+fill_chapter_titles = backfill_titles
+fill_titles = backfill_titles
+title_chapters = backfill_titles
+
 
 class RevisionError(Exception):
     """A round failed for a reason that reads well as it is (no exception type needed)."""
@@ -126,19 +136,59 @@ def _check_reply(ctx: RunContext[dict[str, str]], reply: ReviseReply) -> ReviseR
     return reply
 
 
+_PART_DECORATION = " \t\r\n#*_>\"'“”‘’"
+_CHAPTER_REF = re.compile(r"^chapter\s+([a-z0-9][a-z0-9 -]*?)(?:\s+[-–—:]\s+.*)?$")
+
+
+def _part_key(text: str) -> str:
+    return " ".join(text.strip(_PART_DECORATION).split()).casefold()
+
+
+def _chapter_ref(text: str) -> int | None:
+    """The chapter number a loose reference names (e.g. `3`, `Chapter Three`, `3 - Title`)."""
+    flat = _part_key(text)
+    number: str | None = None
+    if m := _CHAPTER_REF.match(flat):
+        number = m.group(1).strip()
+    elif flat.isdigit():
+        number = flat
+    elif flat.split(" - ", 1)[0].strip().isdigit():
+        number = flat.split(" - ", 1)[0].strip()
+    elif " " not in flat and not flat.startswith("chapter"):
+        number = flat  # a bare word number, e.g. `three`
+    if number is None:
+        return None
+    if number.isdigit():
+        return int(number)
+    word = number.replace(" ", "-").casefold()
+    for n in range(1, 1000):
+        if number_words(n).replace(" ", "-").casefold() == word:
+            return n
+        if number_words(n).casefold() == number:
+            return n
+    return None
+
+
+def part_chapter(part: str) -> int | None:
+    """The chapter number a displayed part label names, if it's a chapter's."""
+    return _chapter_ref(_part_key(part))
+
+
 def resolve_part(parts: Collection[str], name: str) -> str | None:
     """
     The part (a step's label) an edit's `part` names, if one of `parts`.
 
-    Case, spacing and markdown decoration don't matter, and a bare number is a chapter's.
+    Case, spacing and markdown decoration don't matter; a chapter's number also matches
+    its titled label, in digits or words (e.g. `3`, `Chapter 3`, `Chapter Three`).
     """
-
-    def key(text: str) -> str:
-        flat = " ".join(text.strip().strip("#*_").split()).casefold()
-        return f"chapter {flat}" if flat.isdigit() else flat
-
-    wanted = key(name)
-    return next((part for part in parts if key(part) == wanted), None)
+    wanted = _part_key(name)
+    found = next((part for part in parts if _part_key(part) == wanted), None)
+    if found is not None:
+        return found
+    number = _chapter_ref(name)
+    if number is None:
+        return None
+    return next((part for part in parts if part_chapter(part) == number), None)
 
 
 def reply_problems(parts: Mapping[str, str], edits: Sequence[PartEdit]) -> list[str]:
@@ -172,7 +222,7 @@ def chapters_of(steps: Sequence[StepRecord]) -> dict[int, StepRecord]:
 
 def target_choices(steps: Sequence[StepRecord]) -> list[tuple[str, int]]:
     """The steps a Revise chat round can be given to edit, as (label, index)."""
-    return [(r.step.label, r.step.index) for r in steps if _editable(r)]
+    return [(record_label(r), r.step.index) for r in steps if _editable(r)]
 
 
 def _editable(record: StepRecord) -> bool:
@@ -224,7 +274,7 @@ def targets_note(current: RevisionRound, steps: Sequence[StepRecord]) -> str:
     """
     if current.targets is None:
         return ""
-    by_index = {r.step.index: r.step for r in steps}
+    by_index = {r.step.index: r for r in steps}
     named = [by_index[i] for i in sorted(current.targets) if i in by_index]
     return f"(You may edit: {parts_label(named) or 'nothing'}.)\n\n"
 
@@ -243,7 +293,7 @@ def story_context(
         return r.status == "done" or (r.status == "review" and r.step.index in targets)
 
     plan = [
-        f"## {r.step.label}\n\n{r.latest_text}"
+        f"## {record_label(r)}\n\n{r.latest_text}"
         for r in steps
         if r.step.kind != "chapter"
         and shown(r)
@@ -251,7 +301,7 @@ def story_context(
         and (r.step.name in context_steps or r.step.index in targets)
     ]
     chapters = [
-        f"## {r.step.label}\n\n{r.latest_text}"
+        f"## {record_label(r)}\n\n{r.latest_text}"
         for r in steps
         if r.step.kind == "chapter" and shown(r) and r.latest_text
     ]
@@ -277,7 +327,7 @@ def chat_history(
     reopened (`reopen_round`) and decided on again update it: by number if they came from the
     last reply, else as reconsidered earlier edits.
     """
-    labels = {r.step.index: r.step.label for r in steps}
+    labels = {r.step.index: record_label(r) for r in steps}
     origins = _reopened_origins(rounds)
     history: list[ModelMessage] = []
     last: dict[int, RevisionEdit] = {}  # the last reply's edits, by number, as decided
@@ -386,7 +436,7 @@ async def revise_story(
 
     async def work(run: RunRecord, current: RevisionRound, spent: _Spent) -> RoundStatus:
         steps = repo.get_steps(run_id)
-        editable = {r.step.label: r for r in round_targets(current, steps)}
+        editable = {record_label(r): r for r in round_targets(current, steps)}
         instructions = (
             _run_prompt(workspace, run, REVISE_STORY_PROMPT)
             + "\n\n"
@@ -516,7 +566,7 @@ async def editor_pass(
                 "Run %s round %d: editor pass, %s on %s",
                 run_id,
                 round_number,
-                record.step.label,
+                record_label(record),
                 editor.model_id,
             )
             tag = RequestTag(
@@ -551,6 +601,7 @@ async def editor_pass(
                     source="editor",
                     model_id=editor.model_id,
                     output=chapter,
+                    chapter_title=record.display_title,
                 )
             nonlocal proposed
             proposed += len(edits)
@@ -566,14 +617,14 @@ async def editor_pass(
                 ):
                     retryable_errors.append(False)
                     reason = http_refusal_reason(e) if isinstance(e, ModelHTTPError) else None
-                    logger.warning("Editor pass on %s refused", record.step.label)
+                    logger.warning("Editor pass on %s refused", record_label(record))
                     errors.append(
-                        f"{record.step.label}: {refusal_problem(current.model_id, reason)}"
+                        f"{record_label(record)}: {refusal_problem(current.model_id, reason)}"
                     )
                 else:
                     retryable_errors.append(isinstance(e, ModelHTTPError))
-                    logger.warning("Editor pass on %s failed: %s", record.step.label, e)
-                    errors.append(f"{record.step.label}: {type(e).__name__}: {e}")
+                    logger.warning("Editor pass on %s failed: %s", record_label(record), e)
+                    errors.append(f"{record_label(record)}: {type(e).__name__}: {e}")
         status: RoundStatus = "ready" if proposed else ("failed" if errors else "done")
         error = "; ".join(errors) or None
         repo.finish_round(
@@ -608,7 +659,7 @@ def _redo_edits(
     if current.redo_of is None:
         return None
     source = next((r for r in repo.get_rounds(run_id) if r.round == current.redo_of), None)
-    labels = {r.step.index: r.step.label for r in repo.get_steps(run_id)}
+    labels = {r.step.index: record_label(r) for r in repo.get_steps(run_id)}
     redo: dict[int, list[tuple[str, StepEdit, str | None]]] = {}
     for e in source.edits if source else []:
         if e.status == "redo":
@@ -758,7 +809,7 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
     if source.kind == "chat":
         allowed |= {r.step.index for r in round_targets(source, steps)}
     targets = [r.step.index for r in steps if _editable(r) and r.step.index in allowed]
-    labels = {r.step.index: r.step.label for r in steps}
+    labels = {r.step.index: record_label(r) for r in steps}
     return repo.start_round(
         run_id,
         source.kind,
@@ -930,7 +981,7 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
         if _editable(r) and r.finished_at is not None and r.finished_at <= applied_at
     ]
     then = {r.step.index: text_as_of(r, applied_at, before=True) for r in steps}
-    if lost := [r.step.label for r in steps if then[r.step.index] is None]:
+    if lost := [record_label(r) for r in steps if then[r.step.index] is None]:
         raise ValueError(
             f"Can't restore: the text of {', '.join(lost)} from before round {round_number} "
             "wasn't kept (it was revised before version history kept original text)"
