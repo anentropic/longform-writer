@@ -658,14 +658,22 @@ def with_attached_lore(added: Sequence[PlannedStep], lore: Lore) -> list[Planned
     `added`, for a story added to a setting once written: the lore in full in a lore step.
 
     Its planning steps never saw the lore, so the first lore step's prompt opens with it,
-    and a later one sees it in that step's replay. A new setting with no lore yet is told
-    so instead, and its first story gathers the whole initial canon.
+    and a later one sees it in that step's replay. A new setting with no lore yet tells its
+    Setting lore step to gather the whole initial canon instead.
     """
     steps = list(added)
-    first = next((i for i, step in enumerate(steps) if step.kind in LORE_KINDS), None)
-    if first is not None:
-        prefix = lore_block(lore) if lore.files else NO_SETTING_LORE_YET
-        steps[first] = replace(steps[first], prompt=f"{prefix}\n\n{steps[first].prompt}")
+    if lore.files:
+        first = next((i for i, step in enumerate(steps) if step.kind in LORE_KINDS), None)
+        if first is not None:
+            steps[first] = replace(
+                steps[first], prompt=f"{lore_block(lore)}\n\n{steps[first].prompt}"
+            )
+    else:
+        setting = next((i for i, step in enumerate(steps) if step.kind == "setting_lore"), None)
+        if setting is not None:
+            steps[setting] = replace(
+                steps[setting], prompt=f"{NO_SETTING_LORE_YET}\n\n{steps[setting].prompt}"
+            )
     return steps
 
 
@@ -885,8 +893,9 @@ async def _process_step(
     if (pending := record.pending_feedback) is not None:
         await _revise(repo, run, steps, record, pending, model_factory, sleep)
         steps, record = current()
-    # a step put back in review (`review_step`) is reviewed in a one-shot run too
-    if run.mode == "interactive" or record.status == "review":
+    # a step put back in review (`review_step`) is reviewed in a one-shot run too, and one
+    # that must be reviewed (`review_required`) pauses again if cancelled and continued
+    if run.mode == "interactive" or record.status == "review" or record.review_required:
         if record.status != "review":
             repo.set_step_status(run.id, index, "review")
         return True

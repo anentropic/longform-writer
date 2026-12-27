@@ -122,12 +122,13 @@ from longform_writer.setting_review import (
     RESOLUTION_NEW,
     ConflictDecision,
     EntryDecision,
+    SettingLoreEntry,
     decide_review,
     review_lore,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
     from datetime import datetime
 
     from longform_writer.config import EditorStyle, PipelineStep, ReasoningEffort, Workspace
@@ -135,6 +136,7 @@ if TYPE_CHECKING:
     from longform_writer.domain import (
         EditorSettings,
         EditStatus,
+        PendingSettingLore,
         PlannedStep,
         RevisionEdit,
         RevisionRound,
@@ -1017,7 +1019,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             "edit their wording, and resolve contradictions with earlier "
                             "stories here. Accepting never changes the story chapters."
                         )
-                        # "setting id:digest" of drafts and additions: cards rebuild only
+                        # "setting id|digest" of drafts and additions: cards rebuild only
                         # when the text awaiting review changes, keeping unsaved edits
                         setting_review_key = gr.State("")
 
@@ -1110,7 +1112,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                         label="Replacement text for that earlier addition",
                                     )
                                     target.change(
-                                        lambda chosen, texts=old_texts: texts.get(chosen or "", ""),
+                                        lambda chosen, texts=old_texts: _target_replacement(
+                                            texts, chosen
+                                        ),
                                         inputs=target,
                                         outputs=replacement,
                                     )
@@ -1120,74 +1124,17 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             ] + [component for _, *controls in conflicts for component in controls]
 
                             def accept_lore_review(*values: Any) -> str:
-                                offset = 0
-                                entry_decisions: list[EntryDecision] = []
-                                for entry, _keep, _body in entries:
-                                    entry_decisions.append(
-                                        EntryDecision(
-                                            entry,
-                                            bool(values[offset]),
-                                            str(values[offset + 1] or ""),
-                                        )
-                                    )
-                                    offset += 2
-                                decisions: list[ConflictDecision] = []
-                                for conflict, *_controls in conflicts:
-                                    resolution, new_lore, target_id, replacement = values[
-                                        offset : offset + 4
-                                    ]
-                                    offset += 4
-                                    decisions.append(
-                                        ConflictDecision(
-                                            conflict,
-                                            str(resolution),
-                                            str(new_lore or ""),
-                                            str(target_id or ""),
-                                            str(replacement or ""),
-                                        )
-                                    )
-                                try:
-                                    decided = decide_review(entry_decisions, decisions, earlier)
-                                except ValueError as e:
-                                    raise gr.Error(str(e)) from e
                                 with review_lock:
-                                    run = repo.get_run(pending.run_id)
-                                    if (
-                                        run is None
-                                        or run.status != "awaiting_review"
-                                        or jobs.is_active(run.id)
-                                    ):
-                                        raise gr.Error(
-                                            "That story's Setting lore is no longer waiting "
-                                            "for review"
-                                        )
-                                    for edit in decided.edits:
-                                        earlier_run = repo.get_run(edit.run_id)
-                                        if earlier_run is None or jobs.is_active(edit.run_id):
-                                            raise gr.Error(
-                                                "An earlier addition is busy; try again when "
-                                                "its story is idle"
-                                            )
-                                    try:
-                                        repo.accept_setting_lore(
-                                            pending.run_id,
-                                            pending.step_index,
-                                            expected=pending.text,
-                                            output=decided.output,
-                                            edits=decided.edits,
-                                        )
-                                    except ValueError as e:
-                                        raise gr.Error(str(e)) from e
-                                    jobs.submit(pending.run_id)
-                                gr.Info(
-                                    f"Accepted {pending.title}'s Setting lore"
-                                    + (
-                                        f", revising {len(decided.edits)} earlier addition(s)"
-                                        if decided.edits
-                                        else ""
+                                    return _accept_lore_review(
+                                        repo,
+                                        jobs,
+                                        setting_id=setting_id,
+                                        pending=pending,
+                                        entries=[entry for entry, _, _ in entries],
+                                        conflicts=[conflict for conflict, *_ in conflicts],
+                                        earlier=earlier,
+                                        values=values,
                                     )
-                                )
-                                return _setting_review_key(repo, setting_id)
 
                             accept_btn = gr.Button("Accept reviewed addition", variant="primary")
                             accept_btn.click(
@@ -1203,11 +1150,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             if repo.get_setting(setting_id) is None:
                                 gr.Markdown("*That setting no longer exists.*")
                                 return
-                            pending = [
-                                p
-                                for p in repo.pending_setting_lore(setting_id)
-                                if not jobs.is_active(p.run_id)
-                            ]
+                            pending = repo.pending_setting_lore(setting_id)
                             if not pending:
                                 gr.Markdown(
                                     "*Nothing is waiting for review. Add a story to this "
@@ -2208,6 +2151,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             with review_lock:
                 run, record = step_in_review(run_id)
+                if record.step.kind == "setting_lore" and record.review_required:
+                    raise gr.Error(
+                        "Review and accept this story's Setting lore in the Lore tab, so its "
+                        "entries can be curated"
+                    )
                 # a version brought back by Restore is the editor's if it was
                 latest = record.lineage[-1] if record.versions else None
                 if finish:
@@ -3247,8 +3195,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     )
                 repo.attach_to_setting(run.id, lore)
                 repo.replace_steps_from(run.id, start, with_attached_lore(added, lore))
-                # written, then paused like any reviewed step, even in a one-shot story
-                repo.set_step_status(run.id, setting_step.index, "review")
+                # written, then paused for review in the Lore tab, even in a one-shot story
+                repo.set_review_required(run.id, setting_step.index)
                 jobs.submit(run.id)
             gr.Info(
                 f"Added {story_title(run)} to {setting.name}: review its Setting lore before "
@@ -3819,8 +3767,11 @@ def _review_lines(record: StepRecord, steps: Sequence[StepRecord]) -> list[str]:
     ]
     if record.step.kind == "setting_lore":
         lines.append(
-            "Review its entries and contradictions with earlier stories in the **Lore** tab "
-            "before accepting it."
+            "Review its entries and contradictions with earlier stories, then accept it in "
+            "the **Lore** tab."
+            if record.review_required
+            else "Review its entries and contradictions with earlier stories in the **Lore** "
+            "tab before accepting it."
         )
     if changed := changed_since_draft(steps, record):
         lines.append(
@@ -4845,6 +4796,84 @@ def _setting_review_key(repo: Repository, setting_id: str | None) -> str:
     )
     digest = hashlib.sha256(repr(state).encode()).hexdigest()[:16]
     return f"{setting_id}|{digest}"
+
+
+def _lore_review_decisions(
+    entries: Sequence[SettingLoreEntry],
+    conflicts: Sequence[str],
+    values: Sequence[Any],
+) -> tuple[list[EntryDecision], list[ConflictDecision]]:
+    """Map a review card's values, in input order, to entry and conflict decisions."""
+    expected = 2 * len(entries) + 4 * len(conflicts)
+    if len(values) != expected:
+        raise ValueError("The review form changed: reload the setting's review")
+    offset = 0
+    entry_decisions: list[EntryDecision] = []
+    for entry in entries:
+        keep, body = values[offset], values[offset + 1]
+        entry_decisions.append(EntryDecision(entry, bool(keep), str(body or "")))
+        offset += 2
+    decisions: list[ConflictDecision] = []
+    for conflict in conflicts:
+        resolution, new_lore, target_id, replacement = values[offset : offset + 4]
+        offset += 4
+        decisions.append(
+            ConflictDecision(
+                conflict,
+                str(resolution or ""),
+                str(new_lore or ""),
+                str(target_id or ""),
+                str(replacement or ""),
+            )
+        )
+    return entry_decisions, decisions
+
+
+def _target_replacement(old_texts: Mapping[str, str], chosen: str | None) -> str:
+    """The chosen earlier addition's current text, to start its replacement box."""
+    return old_texts.get(chosen or "", "")
+
+
+def _accept_lore_review(
+    repo: Repository,
+    jobs: JobManager,
+    *,
+    setting_id: str,
+    pending: PendingSettingLore,
+    entries: Sequence[SettingLoreEntry],
+    conflicts: Sequence[str],
+    earlier: dict[str, tuple[int, str]],
+    values: Sequence[Any],
+) -> str:
+    """Accept one Lore-tab review from its card's values; return the review key it changes to."""
+    try:
+        entry_decisions, conflict_decisions = _lore_review_decisions(entries, conflicts, values)
+        decided = decide_review(entry_decisions, conflict_decisions, earlier)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    run = repo.get_run(pending.run_id)
+    if run is None or run.status != "awaiting_review" or jobs.is_active(run.id):
+        raise gr.Error("That story's Setting lore is no longer waiting for review")
+    for edit in decided.edits:
+        earlier_run = repo.get_run(edit.run_id)
+        if earlier_run is None or jobs.is_active(edit.run_id):
+            raise gr.Error("An earlier addition is busy; try again when its story is idle")
+    try:
+        repo.accept_setting_lore(
+            pending.run_id,
+            pending.step_index,
+            expected=pending.text,
+            output=decided.output,
+            edits=decided.edits,
+        )
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    jobs.submit(pending.run_id)
+    gr.Info(
+        f"Accepted {pending.title}'s Setting lore"
+        + (f", revising {len(decided.edits)} earlier addition(s)" if decided.edits else "")
+    )
+    return _setting_review_key(repo, setting_id)
 
 
 def _stories_view(

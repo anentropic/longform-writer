@@ -210,6 +210,8 @@ class StepRecord:
     versions: list[StepVersion] = field(default_factory=list[StepVersion])
     # reopened to be written again (e.g. Redo Finalise), though it already has versions
     rewrite: bool = False
+    # pauses for review before it's promoted, even in a one-shot run, until accepted
+    review_required: bool = False
     # a chapter's own editor (from Step settings), else the story's
     editor: EditorSettings | None = None
     # in review: accepted once the editor's round on it is decided (Accept with an editor)

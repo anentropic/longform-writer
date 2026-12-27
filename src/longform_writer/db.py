@@ -52,7 +52,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS steps (
     review_from INTEGER,
     editor_json TEXT,
     accepting INTEGER NOT NULL DEFAULT 0,
+    review_required INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, step_index)
 );
 CREATE TABLE IF NOT EXISTS step_versions (
@@ -555,7 +556,18 @@ _MIGRATIONS = {
     ],
     # an editor pass's style (NULL: each chapter's editor's own)
     28: ["ALTER TABLE revision_rounds ADD COLUMN editor_style TEXT"],
+    # a step that pauses for review even in a one-shot run, until accepted (an attached
+    # story's Setting lore, curated in the Lore tab before it becomes an addition)
+    29: ["ALTER TABLE steps ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0"],
 }
+
+# a step's latest draft text (mirrors `StepRecord.latest_text` for versions with text)
+_LATEST_TEXT = """(
+    SELECT v.output FROM step_versions v
+    WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
+        AND v.output IS NOT NULL
+    ORDER BY v.version DESC LIMIT 1
+)"""
 
 _RUN_SELECT = """
 SELECT runs.*,
@@ -1229,6 +1241,16 @@ class Repository:
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
+    def set_review_required(self, run_id: str, step_index: int, *, required: bool = True) -> None:
+        """Have a step wait for review before it's promoted, whatever the run's mode."""
+        now = _ts(_now())
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE steps SET review_required = ? WHERE run_id = ? AND step_index = ?",
+                (int(required), run_id, step_index),
+            )
+            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
     def promote_step(
         self, run_id: str, step_index: int, *, output: str, finalise: Finalise | None = None
     ) -> None:
@@ -1238,17 +1260,8 @@ class Repository:
         `finalise` is a title step's parsed reply, saved in the same transaction so a step
         can't end up `done` without it.
         """
-        now = _ts(_now())
         with self._connect() as conn:
-            conn.execute(
-                """UPDATE steps SET status = 'done', output = ?, accepting = 0,
-                    started_at = COALESCE(started_at, ?), finished_at = ?
-                WHERE run_id = ? AND step_index = ?""",
-                (output, now, now, run_id, step_index),
-            )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
-            if finalise is not None:
-                _save_finalise(conn, run_id, finalise)
+            _promote(conn, run_id, step_index, output, _now().isoformat(), finalise)
 
     def edit_step(
         self, run_id: str, step_index: int, *, output: str, finalise: Finalise | None = None
@@ -1259,20 +1272,8 @@ class Repository:
         A done step's output becomes it (and `finalise` the run's, for a title step); a step
         in review keeps it as its latest version, which Accept promotes.
         """
-        now = _ts(_now())
         with self._connect() as conn:
-            _keep_baseline(conn, run_id, step_index)
-            _insert_version(
-                conn, run_id, step_index, "manual", MANUAL_MODEL_ID, output, (), _NO_USAGE, now
-            )
-            cursor = conn.execute(
-                """UPDATE steps SET output = ?
-                WHERE run_id = ? AND step_index = ? AND status = 'done'""",
-                (output, run_id, step_index),
-            )
-            if cursor.rowcount and finalise is not None:
-                _save_finalise(conn, run_id, finalise)
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+            _save_manual(conn, run_id, step_index, output, _now().isoformat(), finalise=finalise)
 
     def set_mode(self, run_id: str, mode: RunMode) -> None:
         with self._connect() as conn:
@@ -1681,12 +1682,9 @@ class Repository:
         """
         with self._connect() as conn:
             rows = conn.execute(
-                """SELECT runs.id, runs.custom_title, runs.title, runs.story_prompt,
+                f"""SELECT runs.id, runs.custom_title, runs.title, runs.story_prompt,
                     runs.genre_name, steps.step_index, steps.output,
-                    (SELECT v.output FROM step_versions v
-                        WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
-                            AND v.output IS NOT NULL
-                        ORDER BY v.version DESC LIMIT 1) AS draft
+                    {_LATEST_TEXT} AS draft
                 FROM run_lore
                 JOIN runs ON runs.id = run_lore.run_id
                 JOIN steps ON steps.run_id = runs.id AND steps.kind = 'setting_lore'
@@ -1697,7 +1695,7 @@ class Repository:
             ).fetchall()
         pending: list[PendingSettingLore] = []
         for row in rows:
-            text = row["draft"] if row["draft"] is not None else row["output"]
+            text = _latest_text(row["draft"], row["output"])
             if text is None:
                 continue
             pending.append(
@@ -1727,18 +1725,16 @@ class Repository:
 
         `expected` must still be the draft the reviewer saw. Each edit's `expected` must
         still be the earlier addition's output, and that step must be done: a partial or
-        stale resolution changes nothing. Every resulting text is saved as a manual version,
-        so the originals remain in version history.
+        stale resolution changes nothing. Refuses while the draft or an addition's story
+        has open rounds, a revision is pending, or is being written again. Every resulting
+        text is saved as a manual version, so the originals remain in version history.
         """
-        now = _ts(_now())
+        now = _now().isoformat()
         with self._connect() as conn:
             row = conn.execute(
-                """SELECT steps.status, steps.kind, steps.output, runs.status AS run_status,
-                    run_lore.setting_id,
-                    (SELECT v.output FROM step_versions v
-                        WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
-                            AND v.output IS NOT NULL
-                        ORDER BY v.version DESC LIMIT 1) AS draft
+                f"""SELECT steps.status, steps.kind, steps.output, steps.rewrite,
+                    runs.status AS run_status, run_lore.setting_id,
+                    {_LATEST_TEXT} AS draft
                 FROM steps
                 JOIN runs ON runs.id = steps.run_id
                 LEFT JOIN run_lore ON run_lore.run_id = steps.run_id
@@ -1749,7 +1745,11 @@ class Repository:
                 raise ValueError("That Setting lore step no longer exists")
             if row["status"] != "review" or row["run_status"] != "awaiting_review":
                 raise ValueError("That Setting lore is no longer waiting for review")
-            current = row["draft"] if row["draft"] is not None else row["output"]
+            if _has_open_rounds(conn, run_id):
+                raise ValueError("Decide on the proposed edits first")
+            if _step_being_written(conn, run_id, step_index, bool(row["rewrite"])):
+                raise ValueError("That Setting lore is being written: wait for it")
+            current = _latest_text(row["draft"], row["output"])
             if current != expected:
                 raise ValueError(
                     "The Setting lore draft changed since it was shown: review it again"
@@ -1763,7 +1763,8 @@ class Repository:
                     raise ValueError("The same Setting lore addition can only be revised once")
                 seen.add(key)
                 target = conn.execute(
-                    """SELECT steps.kind, steps.status, steps.output, run_lore.setting_id
+                    """SELECT steps.kind, steps.status, steps.output, steps.rewrite,
+                        runs.status AS run_status, run_lore.setting_id
                     FROM steps
                     JOIN runs ON runs.id = steps.run_id
                     LEFT JOIN run_lore ON run_lore.run_id = steps.run_id
@@ -1780,6 +1781,16 @@ class Repository:
                     raise ValueError(
                         "An earlier addition this resolution would revise is not finished"
                     )
+                if (
+                    target["run_status"] in ("pending", "running")
+                    or _has_open_rounds(conn, edit.run_id)
+                    or _step_being_written(
+                        conn, edit.run_id, edit.step_index, bool(target["rewrite"])
+                    )
+                ):
+                    raise ValueError(
+                        "An earlier addition is busy: try again when its story is idle"
+                    )
                 if target["output"] != edit.expected:
                     raise ValueError(
                         "An earlier addition changed since this review was opened: reload it"
@@ -1787,34 +1798,9 @@ class Repository:
                 if not edit.output.strip():
                     raise ValueError("An earlier addition cannot be made empty")
             for edit in edits:
-                _keep_baseline(conn, edit.run_id, edit.step_index)
-                _insert_version(
-                    conn,
-                    edit.run_id,
-                    edit.step_index,
-                    "manual",
-                    MANUAL_MODEL_ID,
-                    edit.output,
-                    (),
-                    _NO_USAGE,
-                    now,
-                )
-                conn.execute(
-                    "UPDATE steps SET output = ? WHERE run_id = ? AND step_index = ?",
-                    (edit.output, edit.run_id, edit.step_index),
-                )
-                conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, edit.run_id))
-            _keep_baseline(conn, run_id, step_index)
-            _insert_version(
-                conn, run_id, step_index, "manual", MANUAL_MODEL_ID, output, (), _NO_USAGE, now
-            )
-            conn.execute(
-                """UPDATE steps SET status = 'done', output = ?, accepting = 0, rewrite = 0,
-                    finished_at = ?, review_from = NULL
-                WHERE run_id = ? AND step_index = ?""",
-                (output, now, run_id, step_index),
-            )
-            conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+                _save_manual(conn, edit.run_id, edit.step_index, edit.output, now)
+            _save_manual(conn, run_id, step_index, output, now)
+            _promote(conn, run_id, step_index, output, now)
 
     def runs_with_lore(self) -> set[str]:
         """The ids of the runs with lore: set in a setting, or written from config.yaml's."""
@@ -1983,6 +1969,79 @@ def _keep_baseline(conn: sqlite3.Connection, run_id: str, step_index: int) -> No
         _insert_version(
             conn, run_id, step_index, "writer", row[0], row[1], (), _NO_USAGE, row[2] or _ts(_now())
         )
+
+
+def _save_manual(
+    conn: sqlite3.Connection,
+    run_id: str,
+    step_index: int,
+    output: str,
+    now: str,
+    *,
+    finalise: Finalise | None = None,
+) -> None:
+    """Save the user's `output` as a manual version; a done step's output becomes it."""
+    _keep_baseline(conn, run_id, step_index)
+    _insert_version(conn, run_id, step_index, "manual", MANUAL_MODEL_ID, output, (), _NO_USAGE, now)
+    cursor = conn.execute(
+        """UPDATE steps SET output = ?
+        WHERE run_id = ? AND step_index = ? AND status = 'done'""",
+        (output, run_id, step_index),
+    )
+    if cursor.rowcount and finalise is not None:
+        _save_finalise(conn, run_id, finalise)
+    conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+
+
+def _promote(
+    conn: sqlite3.Connection,
+    run_id: str,
+    step_index: int,
+    output: str,
+    now: str,
+    finalise: Finalise | None = None,
+) -> None:
+    """Make `output` a done step's, ending any review, and touch the run."""
+    conn.execute(
+        """UPDATE steps SET status = 'done', output = ?, accepting = 0, rewrite = 0,
+            review_from = NULL, started_at = COALESCE(started_at, ?), finished_at = ?
+        WHERE run_id = ? AND step_index = ?""",
+        (output, now, now, run_id, step_index),
+    )
+    conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
+    if finalise is not None:
+        _save_finalise(conn, run_id, finalise)
+
+
+def _latest_text(draft: str | None, output: str | None) -> str | None:
+    """A step's latest version with text, else its promoted output (as `latest_text`)."""
+    return draft if draft is not None else output
+
+
+def _has_open_rounds(conn: sqlite3.Connection, run_id: str) -> bool:
+    """Whether `run_id` has a revision round still working or awaiting a decision."""
+    return (
+        conn.execute(
+            """SELECT 1 FROM revision_rounds
+            WHERE run_id = ? AND status IN ('working', 'ready') LIMIT 1""",
+            (run_id,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _step_being_written(
+    conn: sqlite3.Connection, run_id: str, step_index: int, rewrite: bool
+) -> bool:
+    """Whether `step_index` is being written again: rewritten, or waiting on a revision."""
+    if rewrite:
+        return True
+    latest = conn.execute(
+        """SELECT output FROM step_versions
+        WHERE run_id = ? AND step_index = ? ORDER BY version DESC LIMIT 1""",
+        (run_id, step_index),
+    ).fetchone()
+    return latest is not None and latest["output"] is None
 
 
 def _add_usage(conn: sqlite3.Connection, run_id: str, step_index: int, usage: Usage) -> None:
@@ -2233,6 +2292,7 @@ def _step_from_row(row: sqlite3.Row, versions: list[StepVersion]) -> StepRecord:
         cache_read_tokens=row["cache_read_tokens"],
         versions=versions,
         rewrite=bool(row["rewrite"]),
+        review_required=bool(row["review_required"]),
         editor=_editor_from_json(row["editor_json"]),
         accepting=bool(row["accepting"]),
     )
