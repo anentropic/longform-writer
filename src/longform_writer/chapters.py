@@ -1,6 +1,7 @@
 """Chapter titles: parsing, formatting and presentation helpers."""
 
 import re
+from typing import Any
 
 _CHAPTER_TITLE_LINE = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?Title(?:\*\*|__)?\s*:[ \t]*(.*)$", re.I
@@ -109,9 +110,9 @@ def chapter_heading(number: int, title: str | None) -> str:
     return f"Chapter {number}"
 
 
-def chapter_label(step: object, title: str | None) -> str:
+def chapter_label(step: Any, title: str | None) -> str:
     """A step's display label, with its chapter number written out when it has a title."""
-    label = str(getattr(step, "label"))
+    label = str(step.label)
     number = getattr(step, "chapter_number", None)
     kind = getattr(step, "kind", None)
     if kind == "chapter" and isinstance(number, int):
