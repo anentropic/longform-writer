@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -562,17 +562,15 @@ _MIGRATIONS = {
     ],
     # an editor pass's style (NULL: each chapter's editor's own)
     28: ["ALTER TABLE revision_rounds ADD COLUMN editor_style TEXT"],
-    # chapter titles apart from prose; retryable HTTP failures; and a step that pauses
-    # for review even in a one-shot run, until accepted (an attached story's Setting lore)
-    29: [
+    # a step that pauses for review even in a one-shot run, until accepted (an attached
+    # story's Setting lore, curated in the Lore tab before it becomes an addition)
+    29: ["ALTER TABLE steps ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0"],
+    # chapter titles apart from prose, and retryable HTTP failures
+    30: [
         "ALTER TABLE steps ADD COLUMN chapter_title TEXT",
         "ALTER TABLE step_versions ADD COLUMN chapter_title TEXT",
-        "ALTER TABLE steps ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE runs ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE revision_rounds ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
-        "UPDATE runs SET retryable = 1 WHERE status = 'failed' AND error LIKE 'ModelHTTPError%'",
-        """UPDATE revision_rounds SET retryable = 1
-            WHERE status = 'failed' AND error LIKE 'ModelHTTPError%'""",
     ],
 }
 
