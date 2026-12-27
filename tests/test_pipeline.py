@@ -41,6 +41,7 @@ from longform_writer.pipeline import (
     changed_since_draft,
     clean_output,
     generate_run,
+    is_http_failure,
     parse_finalise,
     plan_completion,
     plan_editor,
@@ -254,6 +255,23 @@ def record(step: PlannedStep, output: str | None) -> StepRecord:
         started_at=None,
         finished_at=None,
     )
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        ("ModelHTTPError: status_code: 402, model_name: m, message: Out of quota", True),
+        ("Chapter 1: ModelHTTPError: status_code: 503, model_name: m", True),
+        ("RefusedError: Step 3 refused by m's safety filter", False),
+        ("ModelHTTPError: status_code: 403, message: flagged by moderation", False),
+        ("ModelHTTPError: status_code: 403, message: content_filter", False),
+        ("ModelHTTPError: status_code: 403, message: restricted content", False),
+        ("StepFailedError: Step 3 failed after 2 attempts", False),
+        (None, False),
+    ],
+)
+def test_is_http_failure(error: str | None, expected: bool) -> None:
+    assert is_http_failure(error) is expected
 
 
 class TestBuildHistory:

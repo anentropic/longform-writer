@@ -12,6 +12,7 @@ import gradio as gr
 import gradio.themes as gr_themes
 import pytest
 from pydantic_ai import ModelMessage, ModelResponse, TextPart
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from longform_writer.config import load_workspace
@@ -1451,6 +1452,7 @@ VIEW = [
     "header",
     "continue",
     "stop",
+    "retry",
     "delete",
     "confirm_delete",
     "work_header",
@@ -1804,6 +1806,74 @@ class TestReview:
             jobs.wait("run1", timeout=10)
             assert len(llm.editor_calls) == 3
             assert repo.get_steps("run1")[3].status == "done"
+        finally:
+            jobs.shutdown()
+
+    def test_retry_an_accepts_editor_pass_after_an_http_error(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        attempts = 0
+
+        def edits(_message: str) -> Edits:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ModelHTTPError(402, "ed/model")
+            return []
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            chapter = repo.get_steps("run1")[2]
+            assert chapter.status == "review" and chapter.accepting
+            view = rendered(app)
+            assert view["retry"].visible and view["retry"].interactive
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[2].status == "done"
+            assert repo.get_steps("run1")[3].status == "review"
+            assert not rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_another_request_clears_kept_accepting(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        def edits(_message: str) -> Edits:
+            raise ModelHTTPError(402, "ed/model")
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[2].accepting
+
+            # instead of Retry, ask the chat: the chapter isn't accepted on afterwards
+            send(app, SUGGEST_EDITS, [3], "Tighten.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            chapter = repo.get_steps("run1")[2]
+            assert (chapter.status, chapter.accepting) == ("review", False)
+            assert not rendered(app)["retry"].visible
         finally:
             jobs.shutdown()
 
@@ -3137,6 +3207,252 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
+    def test_retry_a_failed_chat_request(self, repo: Repository, workspace: Workspace) -> None:
+        attempts = 0
+
+        def revise(_message: str) -> Reply:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ModelHTTPError(402, "rev/model")
+            return VERB_EDITS
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=revise))
+        try:
+            assert not rendered(app)["retry"].visible
+            send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model", "high", 2500, 0.3, 0.2)
+            jobs.wait("run1", timeout=10)
+            view = rendered(app)
+            assert view["retry"].visible and view["retry"].interactive
+            (failed,) = repo.get_rounds("run1")
+            assert failed.status == "failed" and "ModelHTTPError" in (failed.error or "")
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            rounds = repo.get_rounds("run1")
+            assert [r.status for r in rounds] == ["failed", "ready"]
+            retried = rounds[-1]
+            assert (
+                retried.kind,
+                retried.model_id,
+                retried.request,
+                retried.targets,
+                retried.reasoning,
+                retried.max_tokens,
+                retried.temperature,
+                retried.min_p,
+            ) == (
+                "chat",
+                "rev/model",
+                "Past tense.",
+                CHAPTERS,
+                "high",
+                2500,
+                0.3,
+                0.2,
+            )
+            view = rendered(app)
+            assert not view["retry"].visible
+            assert view["key"] == "run1:2"
+        finally:
+            jobs.shutdown()
+
+    def test_retry_a_failed_editor_pass(self, repo: Repository, workspace: Workspace) -> None:
+        attempts = 0
+
+        def edits(_message: str) -> Edits:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ModelHTTPError(402, "pass/ed")
+            return []
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(edits=edits))
+        try:
+            send(
+                app,
+                EDITOR,
+                [3],
+                "Tighten.",
+                "pass/ed",
+                "high",
+                2500,
+                0.3,
+                0.2,
+                editor_style="deslop",
+            )
+            jobs.wait("run1", timeout=10)
+            (failed,) = repo.get_rounds("run1")
+            assert failed.status == "failed" and "ModelHTTPError" in (failed.error or "")
+            assert rendered(app)["retry"].visible
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            rounds = repo.get_rounds("run1")
+            assert [r.status for r in rounds] == ["failed", "done"]
+            retried = rounds[-1]
+            assert (
+                retried.kind,
+                retried.model_id,
+                retried.request,
+                retried.targets,
+                retried.reasoning,
+                retried.max_tokens,
+                retried.temperature,
+                retried.min_p,
+                retried.editor_style,
+            ) == ("editor", "pass/ed", "Tighten.", [3], "high", 2500, 0.3, 0.2, "deslop")
+            assert not rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_a_partly_finished_editor_pass_can_still_be_retried(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        attempts = 0
+
+        def edits(_message: str) -> Edits:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ModelHTTPError(402, "ed/model")
+            return []
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(edits=edits))
+        try:
+            repo.review_step("run1", 4)
+            send(app, EDITOR, [3, 4], "", "ed/model")
+            jobs.wait("run1", timeout=10)
+            rounds = repo.get_rounds("run1")
+            assert rounds[0].status == "failed" and "ModelHTTPError" in (rounds[0].error or "")
+            # the editor left Chapter 2 in review an unchanged editor version
+            versions = repo.get_steps("run1")[3].versions
+            assert versions[-1].source == "editor"
+            assert versions[-1].output == versions[-2].output
+            assert rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_retry_a_failed_rewrite(self, repo: Repository, workspace: Workspace) -> None:
+        attempts = 0
+
+        def reply(model_id: str, prompt: str) -> str:
+            nonlocal attempts
+            if prompt.startswith("Revise it:"):
+                attempts += 1
+                if attempts == 1:
+                    raise ModelHTTPError(402, model_id)
+            return f"[{model_id}] {prompt}"
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(reply=reply))
+        try:
+            send(app, REWRITE, [3], "Darker.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "failed"
+            assert run.error is not None and "ModelHTTPError" in run.error
+            view = rendered(app)
+            assert view["retry"].visible and view["retry"].interactive
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "awaiting_review"
+            chapter = repo.get_steps("run1")[2]
+            assert chapter.latest_text == "[rev/model] Revise it: Darker."
+            assert not rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_no_retry_for_a_stale_round(self, repo: Repository, workspace: Workspace) -> None:
+        def revise(_message: str) -> Reply:
+            raise ModelHTTPError(402, "rev/model")
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=revise))
+        try:
+            send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            assert rendered(app)["retry"].visible
+
+            send(app, REWRITE, [3], "Darker.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            assert not rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_retry_prefers_a_newer_failed_run(self, repo: Repository, workspace: Workspace) -> None:
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _: VERB_EDITS))
+        try:
+            number = repo.start_round("run1", "chat", "rev/model", request="Past tense.")
+            repo.finish_round(
+                "run1",
+                number,
+                status="failed",
+                error="ModelHTTPError: status_code: 402, model_name: rev/model",
+            )
+            repo.set_status(
+                "run1",
+                "failed",
+                error="ModelHTTPError: status_code: 402, model_name: run/model",
+            )
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "completed"
+            assert len(repo.get_rounds("run1")) == 1
+        finally:
+            jobs.shutdown()
+
+    def test_retry_prefers_a_newer_failed_round(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _: VERB_EDITS))
+        try:
+            repo.set_status(
+                "run1",
+                "failed",
+                error="ModelHTTPError: status_code: 402, model_name: run/model",
+            )
+            with sqlite3.connect(repo.path) as conn:
+                conn.execute(
+                    "UPDATE runs SET finished_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+                    ("run1",),
+                )
+            number = repo.start_round("run1", "chat", "rev/model", request="Past tense.")
+            repo.finish_round(
+                "run1",
+                number,
+                status="failed",
+                error="ModelHTTPError: status_code: 402, model_name: rev/model",
+            )
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            rounds = repo.get_rounds("run1")
+            assert [r.status for r in rounds] == ["failed", "ready"]
+            assert rounds[-1].request == "Past tense."
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "failed"
+        finally:
+            jobs.shutdown()
+
+    def test_no_retry_for_a_refused_request(self, repo: Repository, workspace: Workspace) -> None:
+        def refuse(_message: str) -> Reply:
+            raise ModelHTTPError(403, "rev/model", body="Request flagged by moderation")
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=refuse))
+        try:
+            send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            (current,) = repo.get_rounds("run1")
+            assert current.status == "failed" and (current.error or "").startswith("refused")
+            assert not rendered(app)["retry"].visible
+            with pytest.raises(gr.Error, match="no failed request"):
+                handler(app, "retry_request")("run1")
+        finally:
+            jobs.shutdown()
+
     def test_a_running_revision_can_be_cancelled(
         self, repo: Repository, workspace: Workspace
     ) -> None:
@@ -3170,6 +3486,7 @@ class TestRevise:
             assert run is not None and run.status == "completed"
             view = rendered(app)
             assert not view["stop"].visible and view["delete"].visible
+            assert not view["retry"].visible
         finally:
             jobs.shutdown()
 

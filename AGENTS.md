@@ -107,7 +107,10 @@ Private Python application (not a published library). Docs live in README.md onl
   config.yaml's); `revise.accept_if_decided` promotes it once its rounds are decided (after a
   decision, and from the round job's `then`, which carries the run on). An editor round leaves
   each chapter in review it went over an `editor` version, even unchanged, so Accept doesn't
-  run it again. A failed round clears `accepting`. `StepRecord.pending` is a feedback version
+  run it again. A failed round clears `accepting`, unless it failed with an HTTP error the
+  Write tab's Retry can repeat as a new round (`revise.retry_round`), keeping it so Retry
+  resumes the Accept (other requests and review actions clear it). `StepRecord.pending` is a
+  feedback version
   without text yet: the review actions wait while there is one, or a round is open. Editor
   versions with `proposals`/`editor_json` are from before schema 22 (migrated: undecided ones
   became rounds), kept for history.

@@ -1034,7 +1034,8 @@ class Repository:
             )
             _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
-                "UPDATE steps SET rewrite = 0 WHERE run_id = ? AND step_index = ?",
+                """UPDATE steps SET rewrite = 0, accepting = 0
+                WHERE run_id = ? AND step_index = ?""",
                 (run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
@@ -1065,6 +1066,10 @@ class Repository:
                 VALUES (?, ?, (SELECT COALESCE(MAX(version), 0) + 1 FROM step_versions
                     WHERE run_id = ? AND step_index = ?), 'feedback', ?, ?, ?, ?)""",
                 (run_id, step_index, run_id, step_index, model_id, feedback, prompt, now),
+            )
+            conn.execute(
+                "UPDATE steps SET accepting = 0 WHERE run_id = ? AND step_index = ?",
+                (run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1119,7 +1124,7 @@ class Repository:
             ).fetchone()
             if output is None:
                 conn.execute(
-                    """UPDATE steps SET status = 'pending', rewrite = 1
+                    """UPDATE steps SET status = 'pending', rewrite = 1, accepting = 0
                     WHERE run_id = ? AND step_index = ?""",
                     (run_id, step_index),
                 )
@@ -1146,7 +1151,8 @@ class Repository:
                         now,
                     )
                 conn.execute(
-                    """UPDATE steps SET status = 'done', rewrite = 0, review_from = NULL
+                    """UPDATE steps SET status = 'done', rewrite = 0, review_from = NULL,
+                        accepting = 0
                     WHERE run_id = ? AND step_index = ?""",
                     (run_id, step_index),
                 )
@@ -1176,7 +1182,8 @@ class Repository:
         with self._connect() as conn:
             _set_step_model(conn, run_id, step_index, model_id, settings)
             conn.execute(
-                "UPDATE steps SET rewrite = 1 WHERE run_id = ? AND step_index = ?",
+                """UPDATE steps SET rewrite = 1, accepting = 0
+                WHERE run_id = ? AND step_index = ?""",
                 (run_id, step_index),
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (_ts(_now()), run_id))
@@ -1297,6 +1304,7 @@ class Repository:
         min_p: float | None = None,
         redo_of: int | None = None,
         editor_style: EditorStyle | None = None,
+        keep_accepting: bool = False,
     ) -> int:
         """
         Open a `working` revision round; returns its number.
@@ -1305,9 +1313,13 @@ class Repository:
         `max_tokens`, `temperature`, `min_p`: the round's own (None: the default; a max_tokens
         of 0: no limit). `redo_of`: the round whose edits sent back it asks for again.
         `editor_style`: an editor pass's (None: each chapter's editor's own).
+        `keep_accepting`: the round carries on an Accept (`Accept`, retry, redo) that the step
+        in review is waiting on; any other round abandons it.
         """
         now = _ts(_now())
         with self._connect() as conn:
+            if not keep_accepting:
+                _unaccept(conn, run_id)
             (number,) = conn.execute(
                 "SELECT COALESCE(MAX(round), 0) + 1 FROM revision_rounds WHERE run_id = ?",
                 (run_id,),
@@ -1368,8 +1380,13 @@ class Repository:
         usage: Usage = _NO_USAGE,
         error: str | None = None,
         provider: str | None = None,
+        keep_accepting: bool = False,
     ) -> None:
-        """Record a round's outcome; a failed one isn't accepted on (see `_unaccept`)."""
+        """
+        Record a round's outcome; a failed one isn't accepted on (see `_unaccept`).
+
+        `keep_accepting`: a failed HTTP round may be retried, so leave the step accepting.
+        """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
@@ -1378,7 +1395,7 @@ class Repository:
                 WHERE run_id = ? AND round = ?""",
                 (status, reply, error, *usage, provider, run_id, round_number),
             )
-            if status == "failed":
+            if status == "failed" and not keep_accepting:
                 _unaccept(conn, run_id)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
@@ -1910,8 +1927,8 @@ def _set_done_output(conn: sqlite3.Connection, run_id: str, step_index: int, out
 
 
 def _unaccept(conn: sqlite3.Connection, run_id: str) -> None:
-    """A run's step in review isn't to be accepted after all: its editor's round failed."""
-    conn.execute("UPDATE steps SET accepting = 0 WHERE run_id = ? AND status = 'review'", (run_id,))
+    """A run's step isn't to be accepted after all: its editor's round failed or was abandoned."""
+    conn.execute("UPDATE steps SET accepting = 0 WHERE run_id = ?", (run_id,))
 
 
 def _set_step_model(
@@ -1937,7 +1954,7 @@ def _set_step_model(
 def _review(conn: sqlite3.Connection, run_id: str, step_index: int, *, rewrite: bool) -> None:
     """Put a written step back in review, and its run waiting for it."""
     conn.execute(
-        """UPDATE steps SET status = 'review', rewrite = ?, review_from = (
+        """UPDATE steps SET status = 'review', rewrite = ?, accepting = 0, review_from = (
             SELECT MAX(version) FROM step_versions v
             WHERE v.run_id = steps.run_id AND v.step_index = steps.step_index
         ) WHERE run_id = ? AND step_index = ?""",
@@ -1990,6 +2007,10 @@ def _save_manual(
     )
     if cursor.rowcount and finalise is not None:
         _save_finalise(conn, run_id, finalise)
+    conn.execute(
+        "UPDATE steps SET accepting = 0 WHERE run_id = ? AND step_index = ?",
+        (run_id, step_index),
+    )
     conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
 

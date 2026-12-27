@@ -74,6 +74,7 @@ from longform_writer.pipeline import (
     chapter_max_tokens,
     editor_to_run,
     format_finalise,
+    is_http_failure,
     needs_writing,
     parse_finalise,
     plan_completion,
@@ -108,6 +109,7 @@ from longform_writer.revise import (
     parts_label,
     reopen_round,
     restore_before_round,
+    retry_round,
     revise_max_tokens,
     revise_story,
     stale_after_chapters,
@@ -558,6 +560,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                                     "Continue", variant="primary", visible=False
                                 )
                                 stop_btn = gr.Button("Stop", variant="stop", visible=False)
+                                retry_btn = gr.Button("Retry", variant="primary", visible=False)
                             work_header = gr.Markdown()
                             work_chat = gr.Chatbot(
                                 label="Conversation",
@@ -1478,6 +1481,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             settings_choices = _settings_choices(steps)
             new_focus = f"{run.id}:{review.step.index if review else '-'}"
             restorable = review or _single(steps, chosen)
+            retry = _retry_kind(run, steps, rounds, active=active)
             return [
                 current,
                 table,
@@ -1490,6 +1494,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     interactive=open_round is None,
                 ),
                 gr.Button(visible=active),
+                gr.Button(
+                    "Retry",
+                    variant="primary",
+                    visible=retry is not None,
+                    interactive=retry is not None,
+                ),
                 gr.Button(visible=not active),
                 gr.Button(visible=False),
                 _work_header(run, review, steps, open_round, idle=idle),
@@ -1543,6 +1553,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             run_header,
             continue_btn,
             stop_btn,
+            retry_btn,
             delete_btn,
             confirm_delete_btn,
             work_header,
@@ -2173,6 +2184,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         editor.model_id,
                         targets=[record.step.index],
                         reasoning=editor.settings.reasoning,
+                        keep_accepting=True,
                     )
                     submit_round(
                         run.id, number, lambda f: editor_pass(repo, workspace, run.id, number, f)
@@ -2264,6 +2276,33 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 f"Restored version {number} of {step.label}"
                 + (f", on {model}" if model != step.model_id else "")
             )
+
+        def retry_request(run_id: str | None) -> None:
+            """Send the last HTTP-failed request again, as a new round or the run's job."""
+            with review_lock:
+                run = repo.get_run(run_id) if run_id else None
+                if run is None:
+                    raise gr.Error("That run no longer exists")
+                if run.status in ACTIVE_STATUSES or jobs.is_active(run.id):
+                    raise gr.Error("Retrying is available once nothing is being written")
+                rounds = repo.get_rounds(run.id)
+                if any(r.status in ("working", "ready") for r in rounds):
+                    raise gr.Error("Decide on the proposed edits first")
+                steps = repo.get_steps(run.id)
+                kind = _retry_kind(run, steps, rounds, active=False)
+                if kind is None:
+                    raise gr.Error("There's no failed request to retry")
+                if kind == "round":
+                    source = rounds[-1]
+                    try:
+                        number = retry_round(repo, run.id, source.round)
+                    except ValueError as e:
+                        raise gr.Error(str(e)) from e
+                    work = editor_pass if source.kind == "editor" else revise_story
+                    submit_round(run.id, number, lambda f: work(repo, workspace, run.id, number, f))
+                    gr.Info(f"Retrying round #{source.round}")
+                    return
+            continue_run(run.id)
 
         def check_efforts(models: Iterable[tuple[str, ReasoningEffort | None]]) -> None:
             """Refuse a reasoning effort a model's `efforts` in config.yaml don't list."""
@@ -3258,6 +3297,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         stop_btn.click(stop, inputs=selected_run).then(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
+        retry_btn.click(retry_request, inputs=selected_run).success(
+            force_render, inputs=render_inputs, outputs=view_outputs
+        )
         work_boxes: list[Any] = [
             work_model,
             work_reasoning,
@@ -3695,6 +3737,51 @@ _EDIT_ICONS = {
     "stale": "⚠️ stale",
     "redo": "🔁",
 }
+
+
+def _round_is_stale(last: RevisionRound, steps: Sequence[StepRecord]) -> bool:
+    """Whether the story changed since the round opened, so its request is out of date."""
+    for step in steps:
+        previous = step.output if not step.versions else None
+        for version in step.versions:
+            changed = version.output is not None and version.output != previous
+            if version.created_at > last.created_at and (version.source != "editor" or changed):
+                return True
+            if version.output is not None:
+                previous = version.output
+    if last.targets is None:
+        return False
+    by_index = {step.step.index: step for step in steps}
+    return any(
+        (target := by_index.get(index)) is None or target.status not in ("done", "review")
+        for index in last.targets
+    )
+
+
+def _retry_kind(
+    run: RunRecord,
+    steps: Sequence[StepRecord],
+    rounds: Sequence[RevisionRound],
+    *,
+    active: bool,
+) -> str | None:
+    """What Retry repeats: `"round"` or `"run"` for the latest HTTP failure, else None."""
+    if active or run.status not in REVISABLE_STATUSES:
+        return None
+    if any(r.status in ("working", "ready") for r in rounds):
+        return None
+    last = rounds[-1] if rounds else None
+    failed_round = (
+        last is not None
+        and last.status == "failed"
+        and is_http_failure(last.error)
+        and not _round_is_stale(last, steps)
+    )
+    if run.status == "failed" and is_http_failure(run.error):
+        if failed_round and run.finished_at is not None and last.created_at > run.finished_at:
+            return "round"
+        return "run"
+    return "round" if failed_round else None
 
 
 def _work_header(
