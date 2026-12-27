@@ -37,6 +37,7 @@ from longform_writer.revise import (
     reply_problems,
     resolve_part,
     restore_before_round,
+    retry_round,
     revise_story,
     start_redo,
     story_context,
@@ -1258,3 +1259,52 @@ async def test_round_edits_keep_the_chapters_title(repo: Repository, workspace: 
     assert chapter.versions[-1].chapter_title == "Rain"
     # the chat sees the titled heading in the story context it is given
     assert "## Chapter One - Rain" in story_context(repo.get_steps("run1"), [])
+
+
+def test_retry_round_copies_a_failed_rounds_request_and_settings(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    number = repo.start_round(
+        "run1",
+        "editor",
+        "ed/model",
+        request="Tighter.",
+        targets=[3],
+        reasoning="high",
+        max_tokens=1200,
+        temperature=0.3,
+        min_p=0.2,
+        redo_of=4,
+        editor_style="deslop",
+    )
+    repo.finish_round("run1", number, status="failed", error="ModelHTTPError: status_code: 402")
+    retried = retry_round(repo, "run1", number)
+    original, again = repo.get_rounds("run1")
+    assert again.round == retried and again.status == "working"
+    assert (
+        again.kind,
+        again.model_id,
+        again.request,
+        again.targets,
+        again.reasoning,
+        again.max_tokens,
+        again.temperature,
+        again.min_p,
+        again.redo_of,
+        again.editor_style,
+    ) == (
+        original.kind,
+        original.model_id,
+        original.request,
+        original.targets,
+        original.reasoning,
+        original.max_tokens,
+        original.temperature,
+        original.min_p,
+        original.redo_of,
+        original.editor_style,
+    )
+    repo.finish_round("run1", retried, status="done")
+    with pytest.raises(ValueError, match="hasn't failed"):
+        retry_round(repo, "run1", retried)

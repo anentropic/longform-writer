@@ -1775,3 +1775,19 @@ def test_a_sequels_previous_story_titles_display_and_replay() -> None:
     assert previous_story_block(old) == (
         'The full text of the previous story, "No Titles":\n\n## Chapter 1\n\nOne.'
     )
+
+
+@pytest.mark.anyio
+async def test_regenerating_without_a_title_line_keeps_the_chapters_title(
+    repo: Repository, workspace: Workspace
+) -> None:
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, FakeLLM())
+    repo.set_chapter_title(run_id, 3, "The Rain")
+    repo.review_step(run_id, 3)
+    repo.regenerate_step(
+        run_id, 3, model_id="run/model", settings=repo.get_steps(run_id)[2].step.settings
+    )
+    await generate_run(run_id, repo, FakeLLM())
+    chapter = repo.get_steps(run_id)[2]
+    assert (chapter.status, chapter.versions[-1].chapter_title) == ("review", "The Rain")

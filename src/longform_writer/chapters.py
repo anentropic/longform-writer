@@ -1,12 +1,14 @@
 """Chapter titles: parsing, formatting and presentation helpers."""
 
 import re
-from typing import Any
+from typing import Protocol
+
+from longform_writer.domain import PlannedStep, StepRecord
 
 _CHAPTER_TITLE_LINE = re.compile(
     r"^\s*(?:#{1,6}\s*)?(?:\*\*|__)?Title(?:\*\*|__)?\s*:[ \t]*(.*)$", re.I
 )
-_DECORATION = " \t\r\n#*_>\"'“”‘’"
+TITLE_DECORATION = " \t\r\n#*_>\"'“”‘’"
 _MAX_TITLE = 120
 
 _ONES = (
@@ -36,10 +38,10 @@ _TENS = ("", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eigh
 
 def normalize_title(text: str) -> str | None:
     """A model's title as one clean line, or None if nothing is left."""
-    cleaned = " ".join(text.split()).strip(_DECORATION)
+    cleaned = " ".join(text.split()).strip(TITLE_DECORATION)
     if not cleaned:
         return None
-    return cleaned[:_MAX_TITLE].rstrip(_DECORATION) or None
+    return cleaned[:_MAX_TITLE].rstrip(TITLE_DECORATION) or None
 
 
 def parse_chapter(text: str) -> tuple[str | None, str]:
@@ -99,6 +101,18 @@ def number_words(number: int) -> str:
     return str(number)
 
 
+def _word_key(text: str) -> str:
+    return "-".join(text.casefold().replace("-", " ").split())
+
+
+_WORD_NUMBERS: dict[str, int] = {_word_key(number_words(n)): n for n in range(1, 1000)}
+
+
+def word_number_value(text: str) -> int | None:
+    """The number an English word number names (e.g. `twenty-three` -> 23), if any."""
+    return _WORD_NUMBERS.get(_word_key(text))
+
+
 def _word_number(number: int) -> str:
     return "-".join(part.capitalize() for part in number_words(number).split(" "))
 
@@ -110,17 +124,31 @@ def chapter_heading(number: int, title: str | None) -> str:
     return f"Chapter {number}"
 
 
-def chapter_label(step: Any, title: str | None) -> str:
+class LabeledStep(Protocol):
+    @property
+    def label(self) -> str: ...
+
+    @property
+    def kind(self) -> str: ...
+
+    @property
+    def chapter_number(self) -> int | None: ...
+
+
+def chapter_label(step: LabeledStep, title: str | None) -> str:
     """A step's display label, with its chapter number written out when it has a title."""
-    label = str(step.label)
-    number = getattr(step, "chapter_number", None)
-    kind = getattr(step, "kind", None)
-    if kind == "chapter" and isinstance(number, int):
-        return chapter_heading(number, title)
-    return label
+    if step.kind == "chapter" and isinstance(step.chapter_number, int):
+        return chapter_heading(step.chapter_number, title)
+    return step.label
 
 
-def record_label(record: object) -> str:
+def step_of(item: PlannedStep | StepRecord) -> PlannedStep:
+    """The planned step behind a step or step record."""
+    return item.step if isinstance(item, StepRecord) else item
+
+
+def record_label(record: PlannedStep | StepRecord) -> str:
     """A step or step record's display label, using a chapter's title when it has one."""
-    step = getattr(record, "step", record)
-    return chapter_label(step, getattr(record, "display_title", None))
+    if isinstance(record, StepRecord):
+        return chapter_label(record.step, record.display_title)
+    return chapter_label(record, None)

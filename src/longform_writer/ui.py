@@ -2103,30 +2103,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     )
             gr.Info("Filling in chapter titles…")
 
-        def fill_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def fill_chapter_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def title_chapters(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def generate_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def generate_chapter_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def backfill_chapter_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def fill_in_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
-        def add_titles(run_id: str | None) -> None:
-            backfill_titles(run_id)
-
         def restore_version(
             run_id: str | None, indexes: list[int] | None, version: int | None
         ) -> None:
@@ -2722,7 +2698,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if record is None or current is None:
                     raise gr.Error("This step can't be edited now")
                 label = _edit_label(record)
-                if current != loaded.text:
+                is_chapter = record.step.kind == "chapter"
+                current_title = record.display_title if is_chapter else None
+                if current != loaded.text or (is_chapter and current_title != loaded.chapter_title):
                     raise gr.Error(
                         f"{label} has changed since you opened it. Copy your changes, then "
                         "Discard changes to load the new text"
@@ -2739,7 +2717,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 output = (text or "").strip()
                 if not output:
                     raise gr.Error("The text is empty")
-                is_chapter = record.step.kind == "chapter"
                 if is_chapter:
                     wanted_title = (
                         loaded.chapter_title
@@ -3402,21 +3379,6 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
         fill_titles_btn.click(backfill_titles, inputs=selected_run).success(
             force_render, inputs=render_inputs, outputs=view_outputs
         )
-        # aliases for callers that name the action differently (hidden buttons register them)
-        with gr.Row(visible=False):
-            for alias in (
-                fill_titles,
-                fill_chapter_titles,
-                title_chapters,
-                generate_titles,
-                generate_chapter_titles,
-                backfill_chapter_titles,
-                fill_in_titles,
-                add_titles,
-            ):
-                gr.Button(visible=False).click(alias, inputs=selected_run).success(
-                    force_render, inputs=render_inputs, outputs=view_outputs
-                )
         save_title_btn.click(
             save_title, inputs=[selected_run, title_box], outputs=title_box
         ).success(force_render, inputs=render_inputs, outputs=view_outputs)
@@ -4331,7 +4293,7 @@ def _chapter_nav(steps: Sequence[StepRecord]) -> str:
         return ""
     links = "".join(
         f'<a href="#" data-chapter="{r.step.chapter_number}">'
-        + (f"Ch {r.step.chapter_number}" if not r.display_title else record_label(r))
+        + (f"Ch {r.step.chapter_number}" if not r.display_title else html.escape(record_label(r)))
         + "</a>"
         for r in chapters
     )

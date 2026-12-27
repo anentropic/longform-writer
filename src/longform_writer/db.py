@@ -6,6 +6,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from enum import Enum
 from typing import TYPE_CHECKING, Any, cast
 
 from longform_writer.chapters import normalize_title
@@ -597,8 +598,16 @@ _RUN_TABLES = (
 )
 
 _NO_USAGE = Usage()
-# omitted chapter_title: keep the step's current title (an explicit None clears it)
-_KEEP_TITLE: Any = object()
+
+
+class _KeepTitle(Enum):
+    """Omitted `chapter_title`: keep the step's current title (an explicit None clears it)."""
+
+    KEEP = "keep"
+
+
+_KEEP_TITLE = _KeepTitle.KEEP
+type TitleChoice = str | None | _KeepTitle
 # the model_id of versions the user wrote (`manual`)
 MANUAL_MODEL_ID = "you"
 
@@ -970,15 +979,12 @@ class Repository:
         usage: Usage = _NO_USAGE,
         edits: Sequence[StepEdit] = (),
         provider: str | None = None,
-        chapter_title: str | None | object = _KEEP_TITLE,
+        chapter_title: TitleChoice = _KEEP_TITLE,
     ) -> None:
         """Save a writer or editor output; a writer's also counts as one of the attempts."""
         now = _ts(_now())
         with self._connect() as conn:
-            if chapter_title is _KEEP_TITLE:
-                title = _current_title(conn, run_id, step_index)
-            else:
-                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
+            title = _resolve_title(conn, run_id, step_index, chapter_title)
             _insert_version(
                 conn,
                 run_id,
@@ -1104,20 +1110,12 @@ class Repository:
         output: str,
         usage: Usage = _NO_USAGE,
         provider: str | None = None,
-        chapter_title: str | None | object = _KEEP_TITLE,
+        chapter_title: TitleChoice = _KEEP_TITLE,
     ) -> None:
         """Save the revision a pending feedback version was waiting for."""
         now = _ts(_now())
         with self._connect() as conn:
-            if chapter_title is _KEEP_TITLE:
-                row = conn.execute(
-                    """SELECT chapter_title FROM step_versions
-                    WHERE run_id = ? AND step_index = ? AND version = ?""",
-                    (run_id, step_index, version),
-                ).fetchone()
-                title = cast("str | None", row["chapter_title"]) if row is not None else None
-            else:
-                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
+            title = _resolve_title(conn, run_id, step_index, chapter_title)
             conn.execute(
                 """UPDATE step_versions SET output = ?, input_tokens = ?, output_tokens = ?,
                     cache_read_tokens = ?, text_at = ?, provider = ?, chapter_title = ?
@@ -1289,7 +1287,7 @@ class Repository:
         *,
         output: str,
         finalise: Finalise | None = None,
-        chapter_title: str | None | object = _KEEP_TITLE,
+        chapter_title: TitleChoice = _KEEP_TITLE,
     ) -> None:
         """
         Mark the step done with `output`, its latest version's.
@@ -1300,15 +1298,7 @@ class Repository:
         """
         now = _ts(_now())
         with self._connect() as conn:
-            if chapter_title is _KEEP_TITLE:
-                row = conn.execute(
-                    """SELECT chapter_title FROM step_versions
-                    WHERE run_id = ? AND step_index = ? ORDER BY version DESC LIMIT 1""",
-                    (run_id, step_index),
-                ).fetchone()
-                title = cast("str | None", row["chapter_title"]) if row is not None else None
-            else:
-                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
+            title = _resolve_title(conn, run_id, step_index, chapter_title)
             conn.execute(
                 """UPDATE steps SET status = 'done', output = ?, chapter_title = ?, accepting = 0,
                     started_at = COALESCE(started_at, ?), finished_at = ?
@@ -1326,7 +1316,7 @@ class Repository:
         *,
         output: str,
         finalise: Finalise | None = None,
-        chapter_title: str | None | object = _KEEP_TITLE,
+        chapter_title: TitleChoice = _KEEP_TITLE,
     ) -> None:
         """
         Save the user's own text for a step, as a `manual` version.
@@ -1339,10 +1329,7 @@ class Repository:
         now = _ts(_now())
         with self._connect() as conn:
             _keep_baseline(conn, run_id, step_index)
-            if chapter_title is _KEEP_TITLE:
-                title = _current_title(conn, run_id, step_index)
-            else:
-                title = normalize_title(chapter_title) if isinstance(chapter_title, str) else None
+            title = _resolve_title(conn, run_id, step_index, chapter_title)
             _insert_version(
                 conn,
                 run_id,
@@ -1368,11 +1355,20 @@ class Repository:
             )
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
-    def set_chapter_title(self, run_id: str, step_index: int, title: str | None) -> None:
+    def set_chapter_title(
+        self,
+        run_id: str,
+        step_index: int,
+        title: str | None,
+        *,
+        usage: Usage = _NO_USAGE,
+    ) -> None:
         """
         Save a completed chapter's title without creating a prose version (backfill).
 
         The latest version gets the title too, so Restore and history keep it with the text.
+        `usage` adds a title request's tokens to the step (failed attempts are recorded
+        already; the successful one has no version to carry it).
         """
         now = _ts(_now())
         title = normalize_title(title) if title else None
@@ -1391,6 +1387,8 @@ class Repository:
                     WHERE run_id = ? AND step_index = ?)""",
                 (title, run_id, step_index, run_id, step_index),
             )
+            if usage.input_tokens or usage.output_tokens or usage.cache_read_tokens:
+                _add_usage(conn, run_id, step_index, usage)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def set_mode(self, run_id: str, mode: RunMode) -> None:
@@ -1880,6 +1878,18 @@ def _insert_version(
             chapter_title,
         ),
     )
+
+
+def _resolve_title(
+    conn: sqlite3.Connection,
+    run_id: str,
+    step_index: int,
+    chapter_title: TitleChoice,
+) -> str | None:
+    """A caller's title argument, or the step's current title when omitted."""
+    if chapter_title is _KEEP_TITLE:
+        return _current_title(conn, run_id, step_index)
+    return normalize_title(chapter_title) if isinstance(chapter_title, str) else None
 
 
 def _current_title(conn: sqlite3.Connection, run_id: str, step_index: int) -> str | None:

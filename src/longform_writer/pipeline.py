@@ -1031,6 +1031,9 @@ async def _write(
     )
     reply = clean_output(result.output)
     title, prose = parse_chapter(reply) if step.kind == "chapter" else (None, reply)
+    if step.kind == "chapter" and title is None:
+        # a regenerate or rewrite whose reply omits the title line keeps the step's title
+        title = record.display_title
     repo.add_version(
         run.id,
         step.index,
@@ -1413,6 +1416,8 @@ async def backfill_titles(
             settings = step.settings
             if model_id != step.model_id:
                 settings = replace(settings, extras=dict(workspace.config.models.get(model_id, {})))
+            if workspace.config.effort_problem(model_id, settings.reasoning) is not None:
+                settings = replace(settings, reasoning=None)
             model_settings = make_model_settings(
                 settings, session_id=session_id(run.id, "title", model_id)
             )
@@ -1426,7 +1431,7 @@ async def backfill_titles(
                     return "empty title" + _quote(clean_output(result.output))
                 return None
 
-            result, _usage, _provider = await _attempts(
+            result, usage, _provider = await _attempts(
                 repo,
                 run,
                 step,
@@ -1443,16 +1448,15 @@ async def backfill_titles(
             title = parse_title(clean_output(result.output))
             if title is None:
                 raise StepFailedError(f"Step {step.index} ({step.label}) gave no title")
-            repo.set_chapter_title(run.id, step.index, title)
+            repo.set_chapter_title(run.id, step.index, title, usage=usage)
         except Exception as e:
+            if not isinstance(e, StepFailedError):
+                repo.record_failed_attempt(
+                    run.id,
+                    step.index,
+                    note=f"title attempt: {type(e).__name__}: {e}",
+                    count_attempt=False,
+                )
             logger.warning("Title backfill for run %s step %d failed: %s", run.id, step.index, e)
             failures[step.index] = f"{type(e).__name__}: {e}"
     return failures
-
-
-# aliases for callers that name the action rather than the storage helper
-backfill_chapter_titles = backfill_titles
-generate_chapter_titles = backfill_titles
-fill_chapter_titles = backfill_titles
-fill_titles = backfill_titles
-title_chapters = backfill_titles

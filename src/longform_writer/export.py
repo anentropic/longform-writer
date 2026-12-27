@@ -5,9 +5,9 @@ import re
 import shutil
 import zipfile
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
-from longform_writer.chapters import record_label
+from longform_writer.chapters import record_label, step_of
 from longform_writer.lore import ADDED_FOLDER, CANON_FILE, lore_size, tokens_label
 
 if TYPE_CHECKING:
@@ -172,11 +172,6 @@ def chapter_saw_all(previous: PreviousStory, record: StepRecord) -> bool:
 
 def parts_label(steps: Sequence[PlannedStep | StepRecord]) -> str:
     """E.g. 'Final plan, Characters, Chapters 1–3, 5': chapters by number, in runs."""
-
-    def step_of(item: PlannedStep | StepRecord) -> PlannedStep:
-        step = getattr(item, "step", None)
-        return cast("PlannedStep", step) if step is not None else cast("PlannedStep", item)
-
     names = [
         record_label(s)
         for s in steps

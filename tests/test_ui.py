@@ -41,7 +41,9 @@ from longform_writer.ui import (
     _comment_box,
     _fingerprint,
     _guidance_slots,
+    _is_http_failure,
     _redo_box,
+    _retry_kind,
     _round_title,
     _settings_label,
     build_app,
@@ -4149,3 +4151,77 @@ def test_backfill_titles_button_and_background_action(
         assert not rendered(app)["fill_titles"].interactive  # all titled now
     finally:
         background.shutdown()
+
+
+def test_chapter_nav_escapes_a_titles_html(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
+    create_run(repo, workspace)
+    jobs.submit("run1")
+    jobs.wait("run1", timeout=10)
+    repo.set_chapter_title("run1", 3, "Fish <and> Chips")
+    nav = rendered(build_app(workspace, repo, jobs))["chapter_nav"]
+    assert "Chapter One - Fish &lt;and&gt; Chips" in nav
+    assert "<and>" not in nav
+    assert "Chapter One - Fish" in rendered(build_app(workspace, repo, jobs))["story"]
+
+
+def test_saving_an_edit_refuses_when_the_title_changed_meanwhile(
+    repo: Repository, workspace: Workspace, jobs: JobManager
+) -> None:
+    create_run(repo, workspace)
+    jobs.submit("run1")
+    jobs.wait("run1", timeout=10)
+    app = build_app(workspace, repo, jobs)
+    loaded = handler(app, "load_edit")("run1", 3)[-1]
+    repo.set_chapter_title("run1", 3, "The Storm")
+    with pytest.raises(gr.Error, match="has changed since you opened it"):
+        handler(app, "save_edit")("run1", loaded, loaded.text + " More.", "", "", "", "", "")
+    chapter = repo.get_steps("run1")[2]
+    assert (chapter.chapter_title, chapter.output) == ("The Storm", "[run/model] Write chapter 1.")
+
+
+def test_retry_kind_prefers_the_latest_failed_request(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    steps = repo.get_steps("run1")
+    repo.set_status("run1", "completed")
+    number = repo.start_round("run1", "chat", "rev/model", request="Fix.")
+    repo.finish_round("run1", number, status="failed", error="ModelHTTPError: status_code: 402")
+    run = repo.get_run("run1")
+    assert run is not None
+    assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) == "round"
+
+    # a later version means the failed round isn't the latest activity
+    repo.add_version("run1", 3, source="writer", model_id="run/model", output="New.")
+    steps = repo.get_steps("run1")
+    run = repo.get_run("run1")
+    assert run is not None
+    assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) is None
+
+    # a run that failed over HTTP after the old round retries the run instead
+    repo.set_status("run1", "failed", error="ModelHTTPError: status_code: 500")
+    run = repo.get_run("run1")
+    assert run is not None
+    assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) == "run"
+
+
+def test_retry_kind_ignores_refusals_and_cancelled_runs(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    steps = repo.get_steps("run1")
+    repo.set_status("run1", "failed", error="RefusedError: refused by model's safety filter")
+    run = repo.get_run("run1")
+    assert run is not None
+    assert not _is_http_failure(run.error)
+    assert _retry_kind(run, steps, [], active=False) is None
+    repo.set_status("run1", "failed", error="cancelled")
+    run = repo.get_run("run1")
+    assert run is not None
+    assert _retry_kind(run, steps, [], active=False) is None
+    repo.set_status("run1", "failed", error="ModelHTTPError: status_code: 402")
+    run = repo.get_run("run1")
+    assert run is not None and _retry_kind(run, steps, [], active=False) == "run"
+    assert _retry_kind(run, steps, [], active=True) is None

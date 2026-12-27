@@ -29,7 +29,11 @@ from pydantic_ai import (
 )
 from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError, UnexpectedModelBehavior
 
-from longform_writer.chapters import number_words, record_label
+from longform_writer.chapters import (
+    TITLE_DECORATION,
+    record_label,
+    word_number_value,
+)
 from longform_writer.domain import RequestSettings, StepEdit, StepSettings, Usage
 from longform_writer.editor import (
     Edit,
@@ -45,7 +49,6 @@ from longform_writer.llm import make_model_settings, providers_of, session_id
 from longform_writer.pipeline import (
     LORE_KINDS,
     Sleep,
-    backfill_titles,
     call_with_http_retries,
     chapter_editor,
     describe_model_failure,
@@ -92,13 +95,6 @@ REVISABLE_STATUSES: frozenset[RunStatus] = frozenset(
     {"completed", "awaiting_review", "cancelled", "interrupted", "failed"}
 )
 
-# backfilling existing chapters' titles is revision work (see `pipeline.backfill_titles`)
-backfill_chapter_titles = backfill_titles
-generate_chapter_titles = backfill_titles
-fill_chapter_titles = backfill_titles
-fill_titles = backfill_titles
-title_chapters = backfill_titles
-
 
 class RevisionError(Exception):
     """A round failed for a reason that reads well as it is (no exception type needed)."""
@@ -136,12 +132,11 @@ def _check_reply(ctx: RunContext[dict[str, str]], reply: ReviseReply) -> ReviseR
     return reply
 
 
-_PART_DECORATION = " \t\r\n#*_>\"'“”‘’"
 _CHAPTER_REF = re.compile(r"^chapter\s+([a-z0-9][a-z0-9 -]*?)(?:\s+[-–—:]\s+.*)?$")
 
 
 def _part_key(text: str) -> str:
-    return " ".join(text.strip(_PART_DECORATION).split()).casefold()
+    return " ".join(text.strip(TITLE_DECORATION).split()).casefold()
 
 
 def _chapter_ref(text: str) -> int | None:
@@ -160,18 +155,12 @@ def _chapter_ref(text: str) -> int | None:
         return None
     if number.isdigit():
         return int(number)
-    word = number.replace(" ", "-").casefold()
-    for n in range(1, 1000):
-        if number_words(n).replace(" ", "-").casefold() == word:
-            return n
-        if number_words(n).casefold() == number:
-            return n
-    return None
+    return word_number_value(number)
 
 
 def part_chapter(part: str) -> int | None:
     """The chapter number a displayed part label names, if it's a chapter's."""
-    return _chapter_ref(_part_key(part))
+    return _chapter_ref(part)
 
 
 def resolve_part(parts: Collection[str], name: str) -> str | None:
