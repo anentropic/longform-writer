@@ -571,9 +571,7 @@ async def editor_pass(
                         f"{record.step.label}: {refusal_problem(current.model_id, reason)}"
                     )
                 else:
-                    retryable_errors.append(
-                        isinstance(e, ModelHTTPError) and not is_refusal_error(e)
-                    )
+                    retryable_errors.append(isinstance(e, ModelHTTPError))
                     logger.warning("Editor pass on %s failed: %s", record.step.label, e)
                     errors.append(f"{record.step.label}: {type(e).__name__}: {e}")
         status: RoundStatus = "ready" if proposed else ("failed" if errors else "done")
@@ -773,6 +771,7 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
         min_p=source.min_p,
         redo_of=round_number,
         editor_style=source.editor_style,
+        keep_accepting=True,
     )
 
 
@@ -874,6 +873,7 @@ def retry_round(repo: Repository, run_id: str, round_number: int) -> int:
         min_p=source.min_p,
         redo_of=source.redo_of,
         editor_style=source.editor_style,
+        keep_accepting=True,
     )
 
 

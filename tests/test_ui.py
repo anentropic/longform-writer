@@ -1847,6 +1847,36 @@ class TestReview:
         finally:
             jobs.shutdown()
 
+    def test_another_request_clears_kept_accepting(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        def edits(_message: str) -> Edits:
+            raise ModelHTTPError(402, "ed/model")
+
+        llm = FakeLLM(edits=edits)
+        jobs = JobManager(repo, llm, max_concurrent=1)
+        try:
+            create_run(repo, workspace, mode="interactive", editor=make_editor(workspace))
+            jobs.submit("run1")
+            jobs.wait("run1", timeout=10)
+            app = build_app(workspace, repo, jobs)
+            for _ in range(2):
+                handler(app, "accept_review")("run1")
+                jobs.wait("run1", timeout=10)
+
+            handler(app, "accept_review")("run1")
+            jobs.wait("run1", timeout=10)
+            assert repo.get_steps("run1")[2].accepting
+
+            # instead of Retry, ask the chat: the chapter isn't accepted on afterwards
+            send(app, SUGGEST_EDITS, [3], "Tighten.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            chapter = repo.get_steps("run1")[2]
+            assert (chapter.status, chapter.accepting) == ("review", False)
+            assert not rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
     def test_ask_the_editor_again_for_some_of_its_edits(
         self, repo: Repository, workspace: Workspace
     ) -> None:
@@ -3307,9 +3337,7 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
-    def test_no_retry_for_a_refused_or_cancelled_request(
-        self, repo: Repository, workspace: Workspace
-    ) -> None:
+    def test_no_retry_for_a_refused_request(self, repo: Repository, workspace: Workspace) -> None:
         def refuse(_message: str) -> Reply:
             raise ModelHTTPError(403, "rev/model", body="Request flagged by moderation")
 

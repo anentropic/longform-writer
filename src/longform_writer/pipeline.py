@@ -112,19 +112,15 @@ def is_refusal_error(error: ModelHTTPError) -> bool:
     return any(word in text for word in _REFUSAL_WORDS) or "restricted content" in text
 
 
-_HTTP_FAILURE = re.compile(
-    r"modelhttperror|status_code|http\s+error|http\s*(?:status)?\s*[:=]?\s*\d{3}", re.IGNORECASE
-)
 _REFUSAL_FAILURE = re.compile(
-    r"refus|safety filter|moderation|flagged|content filter", re.IGNORECASE
+    "|".join(re.escape(word) for word in (*_REFUSAL_WORDS, "restricted content")),
+    re.IGNORECASE,
 )
 
 
 def is_http_failure(error: str | None) -> bool:
-    """Whether an error says a request failed over HTTP (e.g. out of quota), not a refusal."""
-    if not error or _REFUSAL_FAILURE.search(error):
-        return False
-    return bool(_HTTP_FAILURE.search(error))
+    """Whether an error is a `ModelHTTPError` (e.g. out of quota), not a refusal."""
+    return bool(error and "ModelHTTPError" in error and not _REFUSAL_FAILURE.search(error))
 
 
 def http_refusal_reason(error: ModelHTTPError) -> str:

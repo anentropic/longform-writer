@@ -1112,7 +1112,7 @@ class TestRoundsOnTheStepInReview:
     ) -> None:
         run_id = await paused_at_chapter_2(repo, workspace, FakeLLM())
         repo.set_accepting(run_id, 4, accepting=True)
-        number = repo.start_round(run_id, "editor", "ed/model", targets=[4])
+        number = repo.start_round(run_id, "editor", "ed/model", targets=[4], keep_accepting=True)
         await editor_pass(repo, workspace, run_id, number, FakeLLM(edits=shout))
         assert not accept_if_decided(repo, run_id)  # its edits wait for a decision
 
@@ -1137,7 +1137,7 @@ class TestRoundsOnTheStepInReview:
     ) -> None:
         run_id = await paused_at_chapter_2(repo, workspace, FakeLLM())
         repo.set_accepting(run_id, 4, accepting=True)
-        number = repo.start_round(run_id, "editor", "ed/model", targets=[4])
+        number = repo.start_round(run_id, "editor", "ed/model", targets=[4], keep_accepting=True)
         bad = FakeLLM(edits=lambda _m: [{"find": "nowhere", "replace": "x", "reason": "r"}])
         await editor_pass(repo, workspace, run_id, number, bad)
 

@@ -2016,6 +2016,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                         editor.model_id,
                         targets=[record.step.index],
                         reasoning=editor.settings.reasoning,
+                        keep_accepting=True,
                     )
                     submit_round(
                         run.id, number, lambda f: editor_pass(repo, workspace, run.id, number, f)
@@ -3530,6 +3531,19 @@ _EDIT_ICONS = {
 }
 
 
+def _round_is_stale(last: RevisionRound, steps: Sequence[StepRecord]) -> bool:
+    """Whether steps changed since the round opened, so its request is out of date."""
+    if any(v.created_at > last.created_at for step in steps for v in step.versions):
+        return True
+    if last.targets is None:
+        return False
+    by_index = {step.step.index: step for step in steps}
+    return any(
+        (target := by_index.get(index)) is None or target.status not in ("done", "review")
+        for index in last.targets
+    )
+
+
 def _retry_kind(
     run: RunRecord,
     steps: Sequence[StepRecord],
@@ -3537,22 +3551,23 @@ def _retry_kind(
     *,
     active: bool,
 ) -> str | None:
-    """What Retry repeats: `"round"` or `"run"` for an HTTP failure, else None."""
+    """What Retry repeats: `"round"` or `"run"` for the latest HTTP failure, else None."""
     if active or run.status not in REVISABLE_STATUSES:
         return None
     if any(r.status in ("working", "ready") for r in rounds):
         return None
-    review = next((r for r in steps if r.status == "review"), None)
-    writing = review is not None and (review.pending is not None or review.rewrite)
-    if run.status == "failed":
-        if is_http_failure(run.error):
-            return "run"
-        if writing:
-            return None
     last = rounds[-1] if rounds else None
-    if last is not None and last.status == "failed" and is_http_failure(last.error):
-        return "round"
-    return None
+    failed_round = (
+        last is not None
+        and last.status == "failed"
+        and is_http_failure(last.error)
+        and not _round_is_stale(last, steps)
+    )
+    if run.status == "failed" and is_http_failure(run.error):
+        if failed_round and run.finished_at is not None and last.created_at > run.finished_at:
+            return "round"
+        return "run"
+    return "round" if failed_round else None
 
 
 def _work_header(
