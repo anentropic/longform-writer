@@ -1,7 +1,5 @@
 """Tests for chapter title parsing, formatting and presentation."""
 
-from dataclasses import dataclass
-
 from longform_writer.chapters import (
     chapter_heading,
     chapter_label,
@@ -11,6 +9,7 @@ from longform_writer.chapters import (
     parse_chapter,
     parse_title,
 )
+from longform_writer.domain import PlannedStep, StepKind, StepSettings
 
 
 def test_parse_chapter_splits_a_leading_title_only_with_prose() -> None:
@@ -46,14 +45,23 @@ def test_chapter_headings_use_words_only_when_titled() -> None:
     assert number_words(23) == "twenty-three"
 
 
-@dataclass
-class _Step:
-    label: str = "Chapter 3"
-    kind: str = "chapter"
-    chapter_number: int | None = 3
+def _step(
+    label: str = "Chapter 3", kind: StepKind = "chapter", number: int | None = 3
+) -> PlannedStep:
+    return PlannedStep(
+        index=1,
+        name="chapters",
+        kind=kind,
+        label=label,
+        chapter_number=number,
+        prompt_name="chapter",
+        prompt="",
+        model_id="m",
+        settings=StepSettings(None, None, None, 5),
+    )
 
 
 def test_chapter_label_leaves_nonchapters_alone() -> None:
-    assert chapter_label(_Step(), "The Rain") == "Chapter Three - The Rain"
-    assert chapter_label(_Step(), None) == "Chapter 3"
-    assert chapter_label(_Step(label="Plan", kind="prompt", chapter_number=None), None) == "Plan"
+    assert chapter_label(_step(), "The Rain") == "Chapter Three - The Rain"
+    assert chapter_label(_step(), None) == "Chapter 3"
+    assert chapter_label(_step(label="Plan", kind="prompt", number=None), None) == "Plan"

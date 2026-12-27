@@ -1,7 +1,6 @@
 """Chapter titles: parsing, formatting and presentation helpers."""
 
 import re
-from typing import Protocol
 
 from longform_writer.domain import PlannedStep, StepRecord
 
@@ -124,18 +123,7 @@ def chapter_heading(number: int, title: str | None) -> str:
     return f"Chapter {number}"
 
 
-class LabeledStep(Protocol):
-    @property
-    def label(self) -> str: ...
-
-    @property
-    def kind(self) -> str: ...
-
-    @property
-    def chapter_number(self) -> int | None: ...
-
-
-def chapter_label(step: LabeledStep, title: str | None) -> str:
+def chapter_label(step: PlannedStep, title: str | None) -> str:
     """A step's display label, with its chapter number written out when it has a title."""
     if step.kind == "chapter" and isinstance(step.chapter_number, int):
         return chapter_heading(step.chapter_number, title)

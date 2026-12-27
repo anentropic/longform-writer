@@ -12,7 +12,7 @@ document.addEventListener("click", (event) => {
   const target =
     wanted === "top"
       ? story
-      : (chapters.find((h) => h.textContent.trim().startsWith(`Chapter ${wanted}`)) ??
+      : (chapters.find((h) => h.textContent.trim() === `Chapter ${wanted}`) ??
         chapters[Number(wanted) - 1]);
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   target?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
