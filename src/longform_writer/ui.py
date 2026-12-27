@@ -3533,7 +3533,12 @@ _EDIT_ICONS = {
 
 def _round_is_stale(last: RevisionRound, steps: Sequence[StepRecord]) -> bool:
     """Whether steps changed since the round opened, so its request is out of date."""
-    if any(v.created_at > last.created_at for step in steps for v in step.versions):
+    # editor versions from the round itself don't change a chapter's text
+    if any(
+        v.created_at > last.created_at and v.source != "editor"
+        for step in steps
+        for v in step.versions
+    ):
         return True
     if last.targets is None:
         return False

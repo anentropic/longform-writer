@@ -3337,6 +3337,79 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
+    def test_no_retry_for_a_stale_round(self, repo: Repository, workspace: Workspace) -> None:
+        def revise(_message: str) -> Reply:
+            raise ModelHTTPError(402, "rev/model")
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=revise))
+        try:
+            send(app, SUGGEST_EDITS, CHAPTERS, "Past tense.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            assert rendered(app)["retry"].visible
+
+            send(app, REWRITE, [3], "Darker.", "rev/model")
+            jobs.wait("run1", timeout=10)
+            assert not rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
+    def test_retry_prefers_a_newer_failed_run(self, repo: Repository, workspace: Workspace) -> None:
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _: VERB_EDITS))
+        try:
+            number = repo.start_round("run1", "chat", "rev/model", request="Past tense.")
+            repo.finish_round(
+                "run1",
+                number,
+                status="failed",
+                error="ModelHTTPError: status_code: 402, model_name: rev/model",
+            )
+            repo.set_status(
+                "run1",
+                "failed",
+                error="ModelHTTPError: status_code: 402, model_name: run/model",
+            )
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "completed"
+            assert len(repo.get_rounds("run1")) == 1
+        finally:
+            jobs.shutdown()
+
+    def test_retry_prefers_a_newer_failed_round(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(revise=lambda _: VERB_EDITS))
+        try:
+            repo.set_status(
+                "run1",
+                "failed",
+                error="ModelHTTPError: status_code: 402, model_name: run/model",
+            )
+            with sqlite3.connect(repo.path) as conn:
+                conn.execute(
+                    "UPDATE runs SET finished_at = '2000-01-01T00:00:00+00:00' WHERE id = ?",
+                    ("run1",),
+                )
+            number = repo.start_round("run1", "chat", "rev/model", request="Past tense.")
+            repo.finish_round(
+                "run1",
+                number,
+                status="failed",
+                error="ModelHTTPError: status_code: 402, model_name: rev/model",
+            )
+
+            handler(app, "retry_request")("run1")
+            jobs.wait("run1", timeout=10)
+            rounds = repo.get_rounds("run1")
+            assert [r.status for r in rounds] == ["failed", "ready"]
+            assert rounds[-1].request == "Past tense."
+            run = repo.get_run("run1")
+            assert run is not None and run.status == "failed"
+        finally:
+            jobs.shutdown()
+
     def test_no_retry_for_a_refused_request(self, repo: Repository, workspace: Workspace) -> None:
         def refuse(_message: str) -> Reply:
             raise ModelHTTPError(403, "rev/model", body="Request flagged by moderation")
