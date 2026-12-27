@@ -7,16 +7,39 @@ import gradio as gr
 import pytest
 
 from longform_writer.config import load_workspace
-from longform_writer.domain import Lore, NewRun, Setting, StepEdit, StepRecord
+from longform_writer.domain import (
+    Lore,
+    NewRun,
+    Setting,
+    SettingLoreEdit,
+    StepEdit,
+    StepRecord,
+)
 from longform_writer.jobs import JobManager
 from longform_writer.lore import LoreError, contradictions, load_setting, without_contradictions
-from longform_writer.pipeline import generate_run, plan_steps
+from longform_writer.pipeline import NO_SETTING_LORE_YET, generate_run, plan_steps
 from longform_writer.revise import apply_decisions
+from longform_writer.setting_review import (
+    RESOLUTION_CUSTOM,
+    RESOLUTION_EXISTING,
+    RESOLUTION_LEAVE,
+    RESOLUTION_NEW,
+    ConflictDecision,
+    EntryDecision,
+    SettingLoreEntry,
+    decide_review,
+    format_lore,
+    review_lore,
+)
 from longform_writer.ui import (
     CONTRADICTIONS_REQUEST,
     NO_SETTING,
     PLAN_CONTRADICTIONS_REQUEST,
     SUGGEST_EDITS,
+    _accept_lore_review,
+    _lore_review_decisions,
+    _setting_review_key,
+    _target_replacement,
     build_app,
 )
 
@@ -171,6 +194,20 @@ class TestLoadSetting:
     def test_needs_some_lore(self, tmp_path: Path) -> None:
         with pytest.raises(LoreError, match="has no lore"):
             load_setting(Setting("World"), tmp_path)
+        # only a setting with no lore at all can be seeded by its first added story
+        assert load_setting(Setting("World"), tmp_path, allow_empty=True).files == ()
+        (tmp_path / "empty").mkdir()
+        with pytest.raises(LoreError, match="No markdown files"):
+            load_setting(Setting("World", folder="empty"), tmp_path, allow_empty=True)
+        from datetime import UTC, datetime
+
+        from longform_writer.domain import SettingAddition
+
+        unticked = SettingAddition(
+            "r1", "Bell", "A tower.", False, datetime(2026, 10, 18, tzinfo=UTC)
+        )
+        with pytest.raises(LoreError, match="has no lore"):
+            load_setting(Setting("World"), tmp_path, [unticked], allow_empty=True)
 
 
 class TestContradictions:
@@ -257,6 +294,182 @@ class TestContradictions:
         text = f"**Places**\n\n- A.\n\n{heading}\n\n- Chapter 2 calls the sea salt."
         assert contradictions(text) == "- Chapter 2 calls the sea salt."
         assert without_contradictions(text) == "**Places**\n\n- A."
+
+
+class TestSettingLoreReview:
+    def test_splits_entries_by_topic_and_conflicts(self) -> None:
+        text = (
+            "## Places\n\n- The tower.\n  Built of stone.\n- The harbour.\n\n"
+            "**Contradictions**\n\n- The sea is salt, not sweet.\n- The bell is bronze."
+        )
+        review = review_lore(text)
+        assert review.entries == (
+            SettingLoreEntry("Places", "The tower.\n  Built of stone."),
+            SettingLoreEntry("Places", "The harbour."),
+        )
+        assert review.conflicts == (
+            "The sea is salt, not sweet.",
+            "The bell is bronze.",
+        )
+
+    def test_formats_entries_by_topic_and_keeps_unresolved_conflicts(self) -> None:
+        entries = [
+            SettingLoreEntry("Places", "The tower."),
+            SettingLoreEntry("Beliefs", "The sea is sweet.\nIt is prayed to."),
+            SettingLoreEntry("Places", "The harbour."),
+        ]
+        text = format_lore(entries, ["A chapter says otherwise."])
+        assert text == (
+            "**Places**\n\n- The tower.\n- The harbour.\n\n"
+            "**Beliefs**\n\n- The sea is sweet.\n  It is prayed to.\n\n"
+            "**Contradictions**\n\n- A chapter says otherwise."
+        )
+        assert review_lore(text).entries == (
+            entries[0],
+            entries[2],
+            SettingLoreEntry("Beliefs", "The sea is sweet.\n  It is prayed to."),
+        )
+        assert format_lore(entries, []) == (
+            "**Places**\n\n- The tower.\n- The harbour.\n\n"
+            "**Beliefs**\n\n- The sea is sweet.\n  It is prayed to."
+        )
+
+    def test_numbered_and_nested_lists_stay_one_entry_or_conflict_each(self) -> None:
+        text = (
+            "**Orders**\n\n1. First order.\n2. Second order.\n   With a continuation.\n\n"
+            "- The Order of the Bell:\n  - Founded after the flood (ch. 2)\n"
+            "  - Fell (ch. 3)\n\n"
+            "**Contradictions**\n\n1. The sea is salt.\n2. The bell is bronze.\n"
+            "- Chapter 4 disputes both:\n  - the sea is sweet\n  - the bell is iron"
+        )
+        review = review_lore(text)
+        assert review.entries == (
+            SettingLoreEntry("Orders", "First order."),
+            SettingLoreEntry("Orders", "Second order.\n   With a continuation."),
+            SettingLoreEntry(
+                "Orders",
+                "The Order of the Bell:\n  - Founded after the flood (ch. 2)\n  - Fell (ch. 3)",
+            ),
+        )
+        assert review.conflicts == (
+            "The sea is salt.",
+            "The bell is bronze.",
+            "Chapter 4 disputes both:\n  - the sea is sweet\n  - the bell is iron",
+        )
+        # formatting keeps the nested list under its parent, and it parses back the same
+        formatted = format_lore(list(review.entries), list(review.conflicts))
+        assert "- The Order of the Bell:\n  - Founded after the flood (ch. 2)\n" in formatted
+        assert review_lore(formatted) == review
+
+    def test_decide_review_curates_and_resolves_every_way(self) -> None:
+        entries = [
+            EntryDecision(SettingLoreEntry("Places", "The tower."), True, " The old tower. "),
+            EntryDecision(SettingLoreEntry("Places", "The harbour."), False, "Ignored."),
+        ]
+        conflicts = [
+            ConflictDecision("The sea is salt.", RESOLUTION_LEAVE),
+            ConflictDecision("The bell is iron.", RESOLUTION_EXISTING),
+            ConflictDecision(
+                "The moon is two.",
+                RESOLUTION_NEW,
+                "The moon is one.",
+                "first",
+                "The moon is one, as the new story says.",
+            ),
+            ConflictDecision(
+                "The river runs north.",
+                RESOLUTION_CUSTOM,
+                "The river runs south, by decree.",
+            ),
+        ]
+        decision = decide_review(entries, conflicts, {"first": (7, "The moon is two.")})
+        assert decision.output == (
+            "**Places**\n\n- The old tower.\n\n"
+            "**Setting resolutions**\n\n"
+            "- The moon is one.\n- The river runs south, by decree.\n\n"
+            "**Contradictions**\n\n- The sea is salt."
+        )
+        assert decision.edits == (
+            SettingLoreEdit(
+                "first",
+                7,
+                "The moon is two.",
+                "The moon is one, as the new story says.",
+            ),
+        )
+
+    def test_decide_review_refuses_an_incomplete_or_duplicate_choice(self) -> None:
+        entry = SettingLoreEntry("Places", "The tower.")
+        earlier = {"first": (3, "Before.")}
+        cases = [
+            (
+                [EntryDecision(entry, True, " ")],
+                [],
+                {},
+                "Give Entry 1 its wording",
+            ),
+            ([EntryDecision(entry, False, "The tower.")], [], {}, "Keep at least one"),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_NEW)],
+                {},
+                "Write the canon entry",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_CUSTOM, "New.", "gone", "After.")],
+                earlier,
+                "not editable",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_CUSTOM, "New.", "first", " ")],
+                earlier,
+                "Give the revised text",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_CUSTOM, "New.", "first", "Before.")],
+                earlier,
+                "Change the earlier addition's text",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [
+                    ConflictDecision("One.", RESOLUTION_CUSTOM, "A.", "first", "After."),
+                    ConflictDecision("Two.", RESOLUTION_CUSTOM, "B.", "first", "Again."),
+                ],
+                earlier,
+                "Two resolutions revise the same earlier addition",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", "nonsense")],
+                {},
+                "Choose how to resolve",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_LEAVE, "", "first", "After.")],
+                earlier,
+                "to revise an earlier addition",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_EXISTING, "", "first", "After.")],
+                earlier,
+                "to revise an earlier addition",
+            ),
+            (
+                [EntryDecision(entry, True, "The tower.")],
+                [ConflictDecision("A clash.", RESOLUTION_LEAVE, "", "", "After.")],
+                {},
+                "to revise an earlier addition",
+            ),
+        ]
+        for entries, conflicts, earlier_map, message in cases:
+            with pytest.raises(ValueError, match=message):
+                decide_review(entries, conflicts, earlier_map)
 
 
 @pytest.mark.anyio
@@ -366,6 +579,420 @@ def test_only_a_story_in_a_setting_adds_to_one(setting_workspace: Workspace) -> 
     assert "setting_lore" not in [s.kind for s in steps]
 
 
+class TestLoreReviewTab:
+    def test_card_values_map_to_entries_and_conflicts_in_order(self) -> None:
+        entries = [
+            SettingLoreEntry("Places", "The tower."),
+            SettingLoreEntry("Places", "The harbour."),
+        ]
+        conflicts = ["The sea is salt.", "The bell is bronze."]
+        values = [
+            True,
+            " The old tower. ",
+            False,
+            "Ignored.",
+            RESOLUTION_LEAVE,
+            "",
+            "",
+            "",
+            RESOLUTION_CUSTOM,
+            " The sea is sweet. ",
+            "first",
+            "The tower stands.",
+        ]
+        entry_decisions, conflict_decisions = _lore_review_decisions(entries, conflicts, values)
+        assert entry_decisions == [
+            EntryDecision(entries[0], True, " The old tower. "),
+            EntryDecision(entries[1], False, "Ignored."),
+        ]
+        assert conflict_decisions == [
+            ConflictDecision("The sea is salt.", RESOLUTION_LEAVE),
+            ConflictDecision(
+                "The bell is bronze.",
+                RESOLUTION_CUSTOM,
+                " The sea is sweet. ",
+                "first",
+                "The tower stands.",
+            ),
+        ]
+        with pytest.raises(ValueError, match="review form changed"):
+            _lore_review_decisions(entries, conflicts, values[:-1])
+
+    def test_target_replacement_starts_from_the_chosen_additions_text(self) -> None:
+        old = {"first": "The sea is sweet.", "second": "A tower."}
+        assert _target_replacement(old, "second") == "A tower."
+        assert _target_replacement(old, "") == ""
+        assert _target_replacement(old, None) == ""
+
+    @pytest.mark.anyio
+    async def test_accept_maps_values_revises_earlier_and_re_reviews(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        await generate_run(
+            new_run(
+                repo, setting_workspace, "first", setting_lore(repo, setting_workspace, setting)
+            ),
+            repo,
+            setting_llm(),
+        )
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        llm = setting_llm()
+        manager = JobManager(repo, llm, max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            (pending,) = repo.pending_setting_lore(setting.id)
+            assert pending.run_id == "outside"
+            review = review_lore(pending.text)
+            assert [e.text for e in review.entries] == [
+                "The bell tower at the harbour's mouth (chapter 1)."
+            ]
+            assert len(review.conflicts) == 1
+            earlier = {
+                a.run_id: (a.step_index, a.text)
+                for a in repo.setting_additions(setting.id)
+                if a.run_id != pending.run_id and a.included and a.step_status == "done"
+            }
+            assert list(earlier) == ["first"]
+            revised = "**Places**\n\n- The bell tower, rebuilt (chapter 1)."
+            accepted = (
+                "**Places**\n\n- The bell tower at the harbour's mouth (chapter 1).\n\n"
+                "**Setting resolutions**\n\n- The sea is salt, in this story's account."
+            )
+            before_key = _setting_review_key(repo, setting.id)
+            key = _accept_lore_review(
+                repo,
+                manager,
+                setting_id=setting.id,
+                pending=pending,
+                entries=review.entries,
+                conflicts=review.conflicts,
+                earlier=earlier,
+                values=[
+                    True,
+                    "The bell tower at the harbour's mouth (chapter 1).",
+                    RESOLUTION_CUSTOM,
+                    "The sea is salt, in this story's account.",
+                    "first",
+                    revised,
+                ],
+            )
+            manager.wait("outside", timeout=10)
+            assert key != before_key
+            assert repo.pending_setting_lore(setting.id) == []
+            assert {a.run_id: a.text for a in repo.setting_additions(setting.id)} == {
+                "first": revised,
+                "outside": accepted,
+            }
+
+            # putting an accepted addition back in review shows accepted=True, and can be
+            # curated again from the Lore tab without losing the original versions
+            repo.review_step("outside", pending.step_index)
+            (again,) = repo.pending_setting_lore(setting.id)
+            assert again.accepted is True
+            review = review_lore(again.text)
+            assert review.conflicts == ()
+            assert _accept_lore_review(
+                repo,
+                manager,
+                setting_id=setting.id,
+                pending=again,
+                entries=review.entries,
+                conflicts=review.conflicts,
+                earlier={},
+                values=[True, "Changed wording.", True, "Keep the resolution."],
+            )
+            manager.wait("outside", timeout=10)
+            step = repo.get_steps("outside")[-1]
+            assert step.output == (
+                "**Places**\n\n- Changed wording.\n\n"
+                "**Setting resolutions**\n\n- Keep the resolution."
+            )
+            assert [v.source for v in step.versions] == ["writer", "manual", "manual"]
+        finally:
+            manager.shutdown()
+
+    @pytest.mark.anyio
+    async def test_accept_refuses_busy_runs_and_bad_status(
+        self,
+        repo: Repository,
+        setting_workspace: Workspace,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        await generate_run(
+            new_run(
+                repo, setting_workspace, "first", setting_lore(repo, setting_workspace, setting)
+            ),
+            repo,
+            setting_llm(),
+        )
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        manager = JobManager(repo, setting_llm(), max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            (pending,) = repo.pending_setting_lore(setting.id)
+            review = review_lore(pending.text)
+            entry = review.entries[0]
+            first_step = repo.get_steps("first")[-1]
+            earlier = {"first": (first_step.step.index, first_step.output or "")}
+            values = [
+                True,
+                entry.text,
+                RESOLUTION_CUSTOM,
+                "New canon.",
+                "first",
+                "**Places**\n\n- Revised.",
+            ]
+            busy: set[str] = set()
+            monkeypatch.setattr(manager, "is_active", lambda run_id: run_id in busy)
+            busy.add("outside")
+            with pytest.raises(gr.Error, match="no longer waiting for review"):
+                _accept_lore_review(
+                    repo,
+                    manager,
+                    setting_id=setting.id,
+                    pending=pending,
+                    entries=review.entries,
+                    conflicts=review.conflicts,
+                    earlier=earlier,
+                    values=values,
+                )
+            busy.clear()
+            busy.add("first")
+            with pytest.raises(gr.Error, match="earlier addition is busy"):
+                _accept_lore_review(
+                    repo,
+                    manager,
+                    setting_id=setting.id,
+                    pending=pending,
+                    entries=review.entries,
+                    conflicts=review.conflicts,
+                    earlier=earlier,
+                    values=values,
+                )
+            busy.clear()
+            assert repo.pending_setting_lore(setting.id) == [pending]
+            repo.set_status("outside", "failed")
+            with pytest.raises(gr.Error, match="no longer waiting for review"):
+                _accept_lore_review(
+                    repo,
+                    manager,
+                    setting_id=setting.id,
+                    pending=pending,
+                    entries=review.entries,
+                    conflicts=review.conflicts,
+                    earlier=earlier,
+                    values=values,
+                )
+            repo.set_status("outside", "awaiting_review")
+            assert repo.pending_setting_lore(setting.id) == [pending]
+        finally:
+            manager.shutdown()
+
+    @pytest.mark.anyio
+    async def test_accepting_setting_lore_refuses_open_rounds_and_pending_work(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        await generate_run(
+            new_run(
+                repo, setting_workspace, "first", setting_lore(repo, setting_workspace, setting)
+            ),
+            repo,
+            setting_llm(),
+        )
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        manager = JobManager(repo, setting_llm(), max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            (pending,) = repo.pending_setting_lore(setting.id)
+            first_step = repo.get_steps("first")[-1]
+            accepted = "**Places**\n\n- Accepted."
+            edit = SettingLoreEdit(
+                "first", first_step.step.index, first_step.output or "", "**Places**\n\n- Revised."
+            )
+
+            number = repo.start_round("outside", "chat", "rev/model", request="Changes")
+            with pytest.raises(ValueError, match="Decide on the proposed edits first"):
+                repo.accept_setting_lore(
+                    "outside", pending.step_index, expected=ADDED, output=accepted
+                )
+            repo.finish_round("outside", number, status="done")
+
+            repo.add_feedback(
+                "outside",
+                pending.step_index,
+                model_id="run/model",
+                feedback="Fix it.",
+                prompt="Revise.",
+            )
+            with pytest.raises(ValueError, match="is being written"):
+                repo.accept_setting_lore(
+                    "outside", pending.step_index, expected=ADDED, output=accepted
+                )
+            record = repo.get_steps("outside")[-1]
+            assert record.pending is not None
+            repo.fill_version("outside", pending.step_index, record.pending.version, output=ADDED)
+
+            repo.regenerate_step(
+                "outside",
+                pending.step_index,
+                model_id="run/model",
+                settings=record.step.settings,
+            )
+            with pytest.raises(ValueError, match="is being written"):
+                repo.accept_setting_lore(
+                    "outside", pending.step_index, expected=ADDED, output=accepted
+                )
+            repo.add_version(
+                "outside",
+                pending.step_index,
+                source="writer",
+                model_id="run/model",
+                output=ADDED,
+            )
+
+            number = repo.start_round("first", "chat", "rev/model", request="Earlier")
+            with pytest.raises(ValueError, match="earlier addition is busy"):
+                repo.accept_setting_lore(
+                    "outside",
+                    pending.step_index,
+                    expected=ADDED,
+                    output=accepted,
+                    edits=[edit],
+                )
+            repo.finish_round("first", number, status="done")
+
+            repo.add_feedback(
+                "first",
+                first_step.step.index,
+                model_id="run/model",
+                feedback="Fix.",
+                prompt="Revise.",
+            )
+            with pytest.raises(ValueError, match="earlier addition is busy"):
+                repo.accept_setting_lore(
+                    "outside",
+                    pending.step_index,
+                    expected=ADDED,
+                    output=accepted,
+                    edits=[edit],
+                )
+            first_record = repo.get_steps("first")[-1]
+            assert first_record.pending is not None
+            repo.fill_version(
+                "first",
+                first_step.step.index,
+                first_record.pending.version,
+                output=edit.expected,
+            )
+
+            repo.set_status("first", "running")
+            with pytest.raises(ValueError, match="earlier addition is busy"):
+                repo.accept_setting_lore(
+                    "outside",
+                    pending.step_index,
+                    expected=ADDED,
+                    output=accepted,
+                    edits=[edit],
+                )
+            repo.set_status("first", "completed")
+
+            repo.accept_setting_lore(
+                "outside",
+                pending.step_index,
+                expected=ADDED,
+                output=accepted,
+                edits=[edit],
+            )
+            assert repo.get_steps("first")[-1].output == "**Places**\n\n- Revised."
+            assert {a.run_id: a.text for a in repo.setting_additions(setting.id)} == {
+                "first": "**Places**\n\n- Revised.",
+                "outside": accepted,
+            }
+        finally:
+            manager.shutdown()
+
+    @pytest.mark.anyio
+    async def test_cancelling_review_then_continuing_still_pauses_attached_lore(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        manager = JobManager(repo, setting_llm(), max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            (pending,) = repo.pending_setting_lore(setting.id)
+            step = repo.get_steps("outside")[-1]
+            assert (step.status, step.output, step.review_required) == ("review", None, True)
+            repo.cancel_review("outside", step.step.index)
+            cancelled = repo.get_steps("outside")[-1]
+            assert (cancelled.status, cancelled.rewrite) == ("pending", True)
+            manager.submit("outside")
+            manager.wait("outside", timeout=10)
+        finally:
+            manager.shutdown()
+        run = repo.get_run("outside")
+        assert run is not None and run.status == "awaiting_review"
+        paused = repo.get_steps("outside")[-1]
+        assert (paused.status, paused.output, paused.review_required) == ("review", None, True)
+        assert repo.setting_additions(setting.id) == []
+        (again,) = repo.pending_setting_lore(setting.id)
+        assert (again.run_id, again.text, again.accepted) == ("outside", ADDED, False)
+        repo.accept_setting_lore("outside", pending.step_index, expected=pending.text, output=ADDED)
+        assert [a.run_id for a in repo.setting_additions(setting.id)] == ["outside"]
+
+    @pytest.mark.anyio
+    async def test_attached_story_lore_steps_review_one_at_a_time(
+        self, repo: Repository, setting_workspace: Workspace, tmp_path: Path
+    ) -> None:
+        full = load_workspace(
+            write_workspace(
+                tmp_path / "full",
+                config=SETTING_CONFIG.replace(
+                    "  setting_lore:\n",
+                    "  story_lore:\n    type: story_lore\n    label: Story lore\n  setting_lore:\n",
+                ),
+                prompts={**SETTING_PROMPTS, "story_lore": "Recap the story."},
+            )
+        )
+        setting = Setting("World")
+        repo.save_setting(setting)
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        llm = setting_llm()
+        manager = JobManager(repo, llm, max_concurrent=1)
+        try:
+            repo.set_mode("outside", "interactive")
+            app = build_app(full, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+        finally:
+            manager.shutdown()
+        steps = repo.get_steps("outside")
+        story, lore = steps[-2], steps[-1]
+        assert [story.step.kind, lore.step.kind] == ["story_lore", "setting_lore"]
+        assert (story.status, story.review_required) == ("review", False)
+        assert (lore.status, lore.review_required) == ("pending", True)
+        assert NO_SETTING_LORE_YET in lore.step.prompt
+        assert NO_SETTING_LORE_YET not in story.step.prompt
+        assert repo.pending_setting_lore(setting.id) == []
+        run = repo.get_run("outside")
+        assert run is not None and run.status == "awaiting_review"
+
+
 class TestLoreTab:
     @pytest.mark.anyio
     async def test_unticking_a_story_keeps_its_lore_from_new_stories(
@@ -417,6 +1044,24 @@ class TestLoreTab:
 
             form = handler(app, "attach_story")(setting.id, "outside")
             manager.wait("outside", timeout=10)
+            # the draft waits for review and is not an addition yet
+            run = repo.get_run("outside")
+            assert run is not None and run.status == "awaiting_review" and run.lore is not None
+            assert [(a.run_id, a.included) for a in repo.setting_additions(setting.id)] == [
+                ("inside", True)
+            ]
+            (pending,) = repo.pending_setting_lore(setting.id)
+            assert (pending.run_id, pending.text, pending.accepted) == (
+                "outside",
+                ADDED,
+                False,
+            )
+            with pytest.raises(gr.Error, match="Lore tab"):
+                handler(app, "accept_review")("outside")
+            assert repo.get_steps("outside")[-1].status == "review"
+            repo.accept_setting_lore("outside", pending.step_index, expected=ADDED, output=ADDED)
+            manager.submit("outside")
+            manager.wait("outside", timeout=10)
         finally:
             manager.shutdown()
         run = repo.get_run("outside")
@@ -437,6 +1082,272 @@ class TestLoreTab:
         ]
         assert form[13].choices == []
         assert "added to the setting once written" in rendered(app, "outside")["summary"]
+
+    @pytest.mark.anyio
+    async def test_an_empty_setting_takes_its_first_lore_from_an_added_story(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World")
+        repo.save_setting(setting)
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        chapters = {
+            r.step.index: (r.output, [v.output for v in r.versions])
+            for r in repo.get_steps("outside")
+            if r.step.kind == "chapter"
+        }
+        llm = setting_llm()
+        manager = JobManager(repo, llm, max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            with pytest.raises(LoreError, match="has no lore"):
+                setting_lore(repo, setting_workspace, setting)
+            assert _setting_review_key(repo, setting.id) == _setting_review_key(repo, setting.id)
+            before = _setting_review_key(repo, setting.id)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            run = repo.get_run("outside")
+            assert run is not None
+            assert (run.status, run.lore is not None, run.lore.files if run.lore else None) == (
+                "awaiting_review",
+                True,
+                (),
+            )
+            assert repo.setting_additions(setting.id) == []
+            assert (
+                "Review its entries and contradictions" in rendered(app, "outside")["work_header"]
+            )
+            (pending,) = repo.pending_setting_lore(setting.id)
+            assert (pending.run_id, pending.text, pending.accepted) == (
+                "outside",
+                ADDED,
+                False,
+            )
+            assert _setting_review_key(repo, setting.id) != before
+            lore_prompt = next(
+                user_prompts(m)[-1]
+                for _, m in llm.calls
+                if "Add to the setting." in user_prompts(m)[-1]
+            )
+            assert lore_prompt.startswith(NO_SETTING_LORE_YET)
+            assert "The setting's lore, in full" not in lore_prompt
+
+            accepted = "**Places**\n\n- The bell tower at the harbour's mouth (chapter 1)."
+            repo.accept_setting_lore("outside", pending.step_index, expected=ADDED, output=accepted)
+            manager.submit("outside")
+            manager.wait("outside", timeout=10)
+        finally:
+            manager.shutdown()
+        run = repo.get_run("outside")
+        assert run is not None and run.status == "completed" and run.lore is not None
+        assert (run.lore.setting_id, run.lore.attached, run.lore.files) == (setting.id, True, ())
+        (added,) = repo.setting_additions(setting.id)
+        assert (added.run_id, added.text, added.included) == ("outside", accepted, True)
+        # the draft (with the excluded entries and contradictions) stays in version history
+        step = repo.get_steps("outside")[-1]
+        assert step.step.kind == "setting_lore" and step.status == "done"
+        assert [v.output for v in step.versions] == [ADDED, accepted]
+        assert {
+            r.step.index: (r.output, [v.output for v in r.versions])
+            for r in repo.get_steps("outside")
+            if r.step.kind == "chapter"
+        } == chapters
+        # the setting's next story reads the accepted addition
+        assert setting_lore(repo, setting_workspace, setting).files == (
+            ("added-by-stories/01 The Last Witness.md", f"# The Last Witness\n\n{accepted}"),
+        )
+
+    @pytest.mark.anyio
+    async def test_resolving_a_contradiction_revises_only_an_earlier_setting_lore(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        await generate_run(
+            new_run(
+                repo,
+                setting_workspace,
+                "first",
+                setting_lore(repo, setting_workspace, setting),
+            ),
+            repo,
+            setting_llm(),
+        )
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        first_before = repo.get_run("first")
+        assert first_before is not None and first_before.lore is not None
+        chapter_state = {
+            r.step.index: (r.output, [v.output for v in r.versions])
+            for r in repo.get_steps("first")
+            if r.step.kind == "chapter"
+        }
+        manager = JobManager(repo, setting_llm(), max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            (pending,) = repo.pending_setting_lore(setting.id)
+            assert pending.run_id == "outside"
+            earlier_step = repo.get_steps("first")[-1]
+            revised = (
+                "**Places**\n\n- The bell tower at the harbour's mouth (chapter 1).\n\n"
+                "**Beliefs**\n\n- The sea is salt, not sweet: see chapter 2."
+            )
+            accepted = (
+                "**Setting resolutions**\n\n- The sea is salt, as chapter 2 says; the tower "
+                "stands as before."
+            )
+            outside_before = repo.get_run("outside")
+            assert outside_before is not None and outside_before.lore is not None
+            repo.accept_setting_lore(
+                "outside",
+                pending.step_index,
+                expected=ADDED,
+                output=accepted,
+                edits=[SettingLoreEdit("first", earlier_step.step.index, ADDED, revised)],
+            )
+            manager.submit("outside")
+            manager.wait("outside", timeout=10)
+        finally:
+            manager.shutdown()
+        first_lore = repo.get_steps("first")[-1]
+        assert first_lore.output == revised
+        assert [v.output for v in first_lore.versions] == [ADDED, revised]
+        assert (first_lore.versions[0].source, first_lore.versions[-1].source) == (
+            "writer",
+            "manual",
+        )
+        assert {
+            r.step.index: (r.output, [v.output for v in r.versions])
+            for r in repo.get_steps("first")
+            if r.step.kind == "chapter"
+        } == chapter_state
+        # snapshots on both existing runs stay as they were
+        first_after = repo.get_run("first")
+        assert first_after is not None and first_after.lore is not None
+        assert (
+            first_after.lore.files
+            == first_before.lore.files
+            == (("canon.md", "The sea is sweet."),)
+        )
+        outside_after = repo.get_run("outside")
+        assert outside_after is not None and outside_after.lore is not None
+        # it was attached while the first addition was still the original one
+        original = (
+            "canon.md",
+            "The sea is sweet.",
+        )
+        added = (
+            "added-by-stories/01 The Last Witness.md",
+            "# The Last Witness\n\n**Places**\n\n- The bell tower at the harbour's mouth "
+            "(chapter 1).",
+        )
+        assert outside_after.lore.files == outside_before.lore.files == (original, added)
+        assert [(a.run_id, a.text, a.included) for a in repo.setting_additions(setting.id)] == [
+            ("first", revised, True),
+            ("outside", accepted, True),
+        ]
+        # the next story reads both revised additions, and neither contradiction
+        files = dict(setting_lore(repo, setting_workspace, setting).files)
+        assert files["added-by-stories/01 The Last Witness.md"] == (
+            "# The Last Witness\n\n" + revised
+        )
+        assert files["added-by-stories/02 The Last Witness.md"] == (
+            "# The Last Witness\n\n" + accepted
+        )
+
+    @pytest.mark.anyio
+    async def test_accepting_setting_lore_is_all_or_nothing_when_stale(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        for run_id in ("first", "second"):
+            await generate_run(
+                new_run(
+                    repo,
+                    setting_workspace,
+                    run_id,
+                    setting_lore(repo, setting_workspace, setting),
+                ),
+                repo,
+                setting_llm(),
+            )
+        first_step = repo.get_steps("first")[-1]
+        second_step = repo.get_steps("second")[-1]
+        repo.edit_step("first", first_step.step.index, output="**Places**\n\n- One.")
+        repo.edit_step("second", second_step.step.index, output="**Places**\n\n- Two.")
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        manager = JobManager(repo, setting_llm(), max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            (pending,) = repo.pending_setting_lore(setting.id)
+            assert pending.run_id == "outside"
+            first_versions = [v.output for v in repo.get_steps("first")[-1].versions]
+            second_versions = [v.output for v in repo.get_steps("second")[-1].versions]
+            # one stale edit refuses the whole acceptance, including the valid edit
+            with pytest.raises(ValueError, match="earlier addition changed"):
+                repo.accept_setting_lore(
+                    "outside",
+                    pending.step_index,
+                    expected=ADDED,
+                    output="**Places**\n\n- Accepted.",
+                    edits=[
+                        SettingLoreEdit(
+                            "first",
+                            first_step.step.index,
+                            "**Places**\n\n- One.",
+                            "**Places**\n\n- One revised.",
+                        ),
+                        SettingLoreEdit(
+                            "second",
+                            second_step.step.index,
+                            "**Places**\n\n- Stale.",
+                            "**Places**\n\n- Two revised.",
+                        ),
+                    ],
+                )
+            assert [v.output for v in repo.get_steps("first")[-1].versions] == first_versions
+            assert [v.output for v in repo.get_steps("second")[-1].versions] == second_versions
+            assert (repo.get_steps("outside")[-1].status, repo.get_steps("outside")[-1].output) == (
+                "review",
+                None,
+            )
+            assert [p.run_id for p in repo.pending_setting_lore(setting.id)] == ["outside"]
+
+            # a draft changed since the review card was built is refused too
+            with pytest.raises(ValueError, match="draft changed"):
+                repo.accept_setting_lore(
+                    "outside",
+                    pending.step_index,
+                    expected="**Places**\n\n- Another draft.",
+                    output="**Places**\n\n- Accepted.",
+                )
+            # an earlier addition now in review isn't edited underneath its own review
+            repo.review_step("first", first_step.step.index)
+            assert [(p.run_id, p.accepted) for p in repo.pending_setting_lore(setting.id)] == [
+                ("first", True),
+                ("outside", False),
+            ]
+            with pytest.raises(ValueError, match="is not finished"):
+                repo.accept_setting_lore(
+                    "outside",
+                    pending.step_index,
+                    expected=ADDED,
+                    output="**Places**\n\n- Accepted.",
+                    edits=[
+                        SettingLoreEdit(
+                            "first",
+                            first_step.step.index,
+                            "**Places**\n\n- One.",
+                            "**Places**\n\n- One revised.",
+                        )
+                    ],
+                )
+            assert [v.output for v in repo.get_steps("first")[-1].versions] == first_versions
+        finally:
+            manager.shutdown()
 
     def test_a_row_is_chosen_by_its_name(
         self, repo: Repository, setting_workspace: Workspace, jobs: JobManager

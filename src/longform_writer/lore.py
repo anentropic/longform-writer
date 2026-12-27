@@ -74,12 +74,17 @@ def load_setting(
     additions: Sequence[SettingAddition] = (),
     chosen: Collection[str] | None = None,
     shown: Collection[str] | None = None,
+    *,
+    allow_empty: bool = False,
 ) -> Lore:
     """
     A setting's lore as a story in it reads it: its folder's, its canon, and its additions.
 
     Only the additions `included` are read, each as a file of its own after the canon: those
     of the stories `chosen` (run ids), if given, else as the Lore tab ticks them.
+    `allow_empty` is for adding a story to a setting that has no lore at all (no folder, canon
+    or stories added): its Setting lore then gathers everything, rather than refusing to
+    attach. A folder with no markdown in it still isn't allowed to pass as empty.
     """
     additions = with_chosen(additions, chosen, shown)
     folder = setting_folder(setting, base)
@@ -103,7 +108,8 @@ def load_setting(
         )
         for n, a in enumerate(read, 1)
     )
-    if not files:
+    empty = allow_empty and folder is None and not setting.canon.strip() and not additions
+    if not files and not empty:
         raise LoreError(f"The setting {setting.name} has no lore: give it a folder or canon")
     return replace(
         lore,

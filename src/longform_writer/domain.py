@@ -211,6 +211,8 @@ class StepRecord:
     versions: list[StepVersion] = field(default_factory=list[StepVersion])
     # reopened to be written again (e.g. Redo Finalise), though it already has versions
     rewrite: bool = False
+    # pauses for review before it's promoted, even in a one-shot run, until accepted
+    review_required: bool = False
     # a chapter's own editor (from Step settings), else the story's
     editor: EditorSettings | None = None
     # in review: accepted once the editor's round on it is decided (Accept with an editor)
@@ -483,6 +485,29 @@ class SettingAddition:
     text: str
     included: bool  # read by the setting's new stories (a copy's starts excluded)
     created_at: datetime
+    step_index: int = 0
+    step_status: StepStatus = "done"
+
+
+@dataclass(frozen=True)
+class PendingSettingLore:
+    """A story's Setting lore draft waiting in review before it becomes an addition."""
+
+    run_id: str
+    title: str
+    step_index: int
+    text: str
+    accepted: bool  # this is a re-review of an addition the setting already reads
+
+
+@dataclass(frozen=True)
+class SettingLoreEdit:
+    """An agreed revision to an earlier addition, applied when a draft is accepted."""
+
+    run_id: str
+    step_index: int
+    expected: str
+    output: str
 
 
 def new_genre_id() -> str:

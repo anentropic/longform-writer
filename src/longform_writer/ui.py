@@ -121,9 +121,20 @@ from longform_writer.revise import (
     target_choices,
     text_as_of,
 )
+from longform_writer.setting_review import (
+    RESOLUTION_CUSTOM,
+    RESOLUTION_EXISTING,
+    RESOLUTION_LEAVE,
+    RESOLUTION_NEW,
+    ConflictDecision,
+    EntryDecision,
+    SettingLoreEntry,
+    decide_review,
+    review_lore,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Iterable, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping, Sequence
     from datetime import datetime
 
     from longform_writer.config import EditorStyle, PipelineStep, ReasoningEffort, Workspace
@@ -131,6 +142,7 @@ if TYPE_CHECKING:
     from longform_writer.domain import (
         EditorSettings,
         EditStatus,
+        PendingSettingLore,
         PlannedStep,
         RevisionEdit,
         RevisionRound,
@@ -949,8 +961,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     "with what the setting's earlier stories added to it (their **Setting "
                     "lore** step's), when it starts. A story keeps the lore it was written "
                     "with, so changing or deleting a setting here leaves it alone. A story "
-                    "finished outside a setting can be added to one: its Setting lore step is "
-                    "written then, from the setting's lore."
+                    "finished outside a setting can be added to one, even an empty one: its "
+                    "Setting lore step is written then, from the setting's lore, and waits "
+                    "for your review below before it becomes an addition."
                 )
                 # the id of the setting the form is editing (None: a new one)
                 editing_setting = gr.State(None)
@@ -1013,10 +1026,160 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                             value=None,
                             label="Add a story to it",
                             info="A story finished without a setting: its Setting lore is "
-                            "written now, from this setting's lore, and listed above once it is",
+                            "written for review below, from this setting's lore, and listed "
+                            "above once you accept it",
                             visible=False,
                         )
                         attach_story_btn = gr.Button("Add story", visible=False)
+                        gr.Markdown(
+                            "### Review Setting lore\n\nA story's Setting lore is written "
+                            "for review before it becomes an addition. Choose its entries, "
+                            "edit their wording, and resolve contradictions with earlier "
+                            "stories here. Accepting never changes the story chapters."
+                        )
+                        # "setting id|digest" of drafts and additions: cards rebuild only
+                        # when the text awaiting review changes, keeping unsaved edits
+                        setting_review_key = gr.State("")
+
+                        def render_setting_review(setting_id: str, pending: Any) -> None:
+                            additions = repo.setting_additions(setting_id)
+                            review = review_lore(pending.text)
+                            status = (
+                                "reconsidering an addition the setting already reads"
+                                if pending.accepted
+                                else "waiting to become an addition"
+                            )
+                            gr.Markdown(f"#### {pending.title}\n\n*Setting lore is {status}.*")
+                            entries = []
+                            for number, entry in enumerate(review.entries, 1):
+                                with gr.Row(equal_height=True):
+                                    keep = gr.Checkbox(
+                                        value=True,
+                                        label=f"Entry {number}",
+                                        info=entry.topic or None,
+                                        scale=0,
+                                        min_width=120,
+                                    )
+                                    body = gr.Textbox(
+                                        value=entry.text,
+                                        lines=min(6, max(1, entry.text.count("\n") + 1)),
+                                        max_lines=12,
+                                        label="Wording",
+                                        scale=4,
+                                    )
+                                entries.append((entry, keep, body))
+                            targets = [
+                                a
+                                for a in additions
+                                if a.run_id != pending.run_id
+                                and a.included
+                                and a.step_status == "done"
+                            ]
+                            target_labels = dict(
+                                zip(
+                                    (a.run_id for a in targets),
+                                    _addition_labels(targets),
+                                    strict=True,
+                                )
+                            )
+                            earlier = {a.run_id: (a.step_index, a.text) for a in targets}
+                            old_texts = {key: value[1] for key, value in earlier.items()}
+                            target_choices = [
+                                ("None: amend folder lore or Canon separately", ""),
+                                *((target_labels[a.run_id], a.run_id) for a in targets),
+                            ]
+                            conflicts = []
+                            for number, conflict in enumerate(review.conflicts, 1):
+                                with gr.Group():
+                                    gr.Markdown(f"**Contradiction {number}**\n\n{conflict}")
+                                    action = gr.Radio(
+                                        [
+                                            (
+                                                "Keep existing setting lore",
+                                                RESOLUTION_EXISTING,
+                                            ),
+                                            ("Use this story's account", RESOLUTION_NEW),
+                                            (
+                                                "Write a custom resolution",
+                                                RESOLUTION_CUSTOM,
+                                            ),
+                                            ("Leave unresolved", RESOLUTION_LEAVE),
+                                        ],
+                                        value=RESOLUTION_LEAVE,
+                                        label="Resolution",
+                                    )
+                                    new_text = gr.Textbox(
+                                        lines=2,
+                                        max_lines=8,
+                                        label="Setting lore entry to add",
+                                        info="For 'Use this story's account' or a custom "
+                                        "resolution. It joins this addition under "
+                                        "'Setting resolutions'.",
+                                    )
+                                    target = gr.Dropdown(
+                                        target_choices,
+                                        value=None,
+                                        label="Earlier addition to revise",
+                                        info="For 'Use this story's account' or a custom "
+                                        "resolution: edit its complete text below. It "
+                                        "becomes a new version; its chapters don't change.",
+                                    )
+                                    replacement = gr.Textbox(
+                                        lines=8,
+                                        max_lines=30,
+                                        label="Replacement text for that earlier addition",
+                                    )
+                                    target.change(
+                                        lambda chosen, texts=old_texts: _target_replacement(
+                                            texts, chosen
+                                        ),
+                                        inputs=target,
+                                        outputs=replacement,
+                                    )
+                                conflicts.append((conflict, action, new_text, target, replacement))
+                            inputs: list[Any] = [
+                                component for _, keep, body in entries for component in (keep, body)
+                            ] + [component for _, *controls in conflicts for component in controls]
+
+                            def accept_lore_review(*values: Any) -> str:
+                                with review_lock:
+                                    return _accept_lore_review(
+                                        repo,
+                                        jobs,
+                                        setting_id=setting_id,
+                                        pending=pending,
+                                        entries=[entry for entry, _, _ in entries],
+                                        conflicts=[conflict for conflict, *_ in conflicts],
+                                        earlier=earlier,
+                                        values=values,
+                                    )
+
+                            accept_btn = gr.Button("Accept reviewed addition", variant="primary")
+                            accept_btn.click(
+                                accept_lore_review, inputs=inputs, outputs=setting_review_key
+                            )
+
+                        @gr.render(inputs=setting_review_key, triggers=[setting_review_key.change])  # ty: ignore[dynamic-function-decorator-return] -- gradio leaves render untyped
+                        def setting_lore_review(key: str | None) -> None:
+                            if not key:
+                                gr.Markdown("*Choose a setting above to review its lore.*")
+                                return
+                            setting_id = key.split("|", 1)[0]
+                            if repo.get_setting(setting_id) is None:
+                                gr.Markdown("*That setting no longer exists.*")
+                                return
+                            pending = repo.pending_setting_lore(setting_id)
+                            if not pending:
+                                gr.Markdown(
+                                    "*Nothing is waiting for review. Add a story to this "
+                                    "setting to write what it adds; you can also put an "
+                                    "earlier Setting lore back in review from the story's "
+                                    "Write tab.*"
+                                )
+                                return
+                            for draft in pending:
+                                with gr.Group():
+                                    render_setting_review(setting_id, draft)
 
             with gr.Tab("Library", id="library") as library_tab:
                 with gr.Row():
@@ -2017,6 +2180,11 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             with review_lock:
                 run, record = step_in_review(run_id)
+                if record.step.kind == "setting_lore" and record.review_required:
+                    raise gr.Error(
+                        "Review and accept this story's Setting lore in the Lore tab, so its "
+                        "entries can be curated"
+                    )
                 # a version brought back by Restore is the editor's if it was
                 latest = record.lineage[-1] if record.versions else None
                 if finish:
@@ -3096,8 +3264,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             """
             Add a story finished without lore to the setting the form's editing.
 
-            The story now reads the setting's lore as it is (only in the steps run from now),
-            and its Setting lore step is written from it, adding to the setting.
+            The story now reads the setting's lore as it is (only in the steps run from now).
+            Its Setting lore is written to review first: accepting or editing that draft adds
+            it to the setting. A new setting with no lore yet takes its first lore from the
+            first story added.
             """
             setting = repo.get_setting(editing) if editing else None
             if setting is None:
@@ -3121,7 +3291,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                     raise gr.Error("Decide on the story's proposed edits first")
                 try:
                     lore = load_setting(
-                        setting, workspace.config_dir, repo.setting_additions(setting.id)
+                        setting,
+                        workspace.config_dir,
+                        repo.setting_additions(setting.id),
+                        allow_empty=True,
                     )
                 except LoreError as e:
                     raise gr.Error(str(e)) from e
@@ -3129,16 +3302,20 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 start, added = plan_completion(
                     workspace, replace(run, lore=lore), repo.get_steps(run.id)
                 )
-                if not any(step.kind == "setting_lore" for step in added):
+                setting_step = next((step for step in added if step.kind == "setting_lore"), None)
+                if setting_step is None:
                     raise gr.Error(
                         "The pipeline in config.yaml has no `type: setting_lore` step after "
                         "this story's last step, to write what it adds to the setting"
                     )
                 repo.attach_to_setting(run.id, lore)
                 repo.replace_steps_from(run.id, start, with_attached_lore(added, lore))
+                # written, then paused for review in the Lore tab, even in a one-shot story
+                repo.set_review_required(run.id, setting_step.index)
                 jobs.submit(run.id)
             gr.Info(
-                f"Added {story_title(run)} to {setting.name}: its Setting lore is being written"
+                f"Added {story_title(run)} to {setting.name}: review its Setting lore before "
+                "it becomes part of the setting"
             )
             return setting_form(setting)
 
@@ -3446,9 +3623,25 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             attach_story_box,
             attach_story_btn,
         ]
-        setting_list.select(select_setting, inputs=setting_ids, outputs=setting_form_outputs)
-        new_setting_btn.click(new_setting, outputs=setting_form_outputs)
-        copy_setting_btn.click(copy_setting, inputs=editing_setting, outputs=setting_form_outputs)
+
+        def sync_setting_review(setting_id: str | None) -> str:
+            return _setting_review_key(repo, setting_id)
+
+        def refresh_setting_review(current: str | None) -> Any:
+            if not current:
+                return gr.update()
+            fresh = _setting_review_key(repo, current.split("|", 1)[0])
+            return fresh if fresh != current else gr.update()
+
+        setting_list.select(select_setting, inputs=setting_ids, outputs=setting_form_outputs).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
+        new_setting_btn.click(new_setting, outputs=setting_form_outputs).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
+        copy_setting_btn.click(
+            copy_setting, inputs=editing_setting, outputs=setting_form_outputs
+        ).then(sync_setting_review, inputs=editing_setting, outputs=setting_review_key)
         save_setting_btn.click(
             save_setting,
             inputs=[
@@ -3460,7 +3653,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 setting_canon_box,
             ],
             outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
-        ).then(setting_stories, inputs=lore_choice, outputs=stories_view)
+        ).then(setting_stories, inputs=lore_choice, outputs=stories_view).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
         delete_setting_btn.click(
             confirm_delete_setting, outputs=[delete_setting_btn, confirm_delete_setting_btn]
         )
@@ -3468,22 +3663,35 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             delete_setting,
             inputs=[editing_setting, lore_choice],
             outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
-        ).then(setting_stories, inputs=lore_choice, outputs=stories_view)
+        ).then(setting_stories, inputs=lore_choice, outputs=stories_view).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
         setting_added.input(
             include_additions,
             inputs=[editing_setting, shown_additions, setting_added],
             outputs=[setting_note, setting_added_text],
-        ).then(setting_stories, inputs=lore_choice, outputs=stories_view)
+        ).then(setting_stories, inputs=lore_choice, outputs=stories_view).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
         attach_story_btn.click(
             attach_story,
             inputs=[editing_setting, attach_story_box],
             outputs=setting_form_outputs,
-        ).then(setting_stories, inputs=lore_choice, outputs=stories_view)
+        ).then(setting_stories, inputs=lore_choice, outputs=stories_view).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
         app.load(
             load_settings,
             inputs=lore_choice,
             outputs=[setting_list, setting_ids, lore_choice, *setting_form_outputs],
-        ).then(setting_stories, inputs=lore_choice, outputs=stories_view)
+        ).then(setting_stories, inputs=lore_choice, outputs=stories_view).then(
+            sync_setting_review, inputs=editing_setting, outputs=setting_review_key
+        )
+        timer.tick(
+            refresh_setting_review,
+            inputs=setting_review_key,
+            outputs=setting_review_key,
+        )
         # genres may have changed since the app was built (e.g. in another browser tab)
         app.load(
             load_genres,
@@ -3725,6 +3933,14 @@ def _review_lines(record: StepRecord, steps: Sequence[StepRecord]) -> list[str]:
         "rework it below: suggest edits, have the editor go over it, rewrite it on your "
         "message, or regenerate it."
     ]
+    if record.step.kind == "setting_lore":
+        lines.append(
+            "Review its entries and contradictions with earlier stories, then accept it in "
+            "the **Lore** tab."
+            if record.review_required
+            else "Review its entries and contradictions with earlier stories in the **Lore** "
+            "tab before accepting it."
+        )
     if changed := changed_since_draft(steps, record):
         lines.append(
             f"⚠️ {', '.join(changed)} changed after this draft was written: **Regenerate** "
@@ -4690,7 +4906,10 @@ def _words(text: str) -> str:
 def _additions_markdown(additions: Sequence[SettingAddition]) -> str:
     """What a setting's stories added to it, a section each."""
     if not additions:
-        return "*Nothing yet: a story set here adds to it once its Setting lore is written.*"
+        return (
+            "*Nothing yet: a story set here adds to it once its Setting lore is written and "
+            "accepted.*"
+        )
     return "\n\n".join(
         f"#### {label}" + ("" if a.included else " *(not read)*") + f"\n\n{a.text.strip()}"
         for label, a in zip(_addition_labels(additions), additions, strict=True)
@@ -4736,6 +4955,103 @@ def _story_choices(runs: Sequence[RunRecord]) -> list[tuple[str, str]]:
 def _setting_choices(settings: Sequence[Setting]) -> list[tuple[str, str]]:
     """The New story form's Setting choices, (name, id), after None."""
     return [("None", NO_SETTING), *((s.name, s.id) for s in settings)]
+
+
+def _setting_review_key(repo: Repository, setting_id: str | None) -> str:
+    """
+    The Lore tab review's key for `setting_id`, changing with its drafts and additions.
+
+    Only a changed key rebuilds the cards, so the review's unsaved ticks and wording survive
+    the workspace timer's refresh of unrelated state.
+    """
+    if not setting_id:
+        return ""
+    pending = repo.pending_setting_lore(setting_id)
+    additions = repo.setting_additions(setting_id)
+    state = (
+        [(p.run_id, p.step_index, p.text, p.accepted) for p in pending],
+        [(a.run_id, a.step_index, a.text, a.included, a.step_status) for a in additions],
+    )
+    digest = hashlib.sha256(repr(state).encode()).hexdigest()[:16]
+    return f"{setting_id}|{digest}"
+
+
+def _lore_review_decisions(
+    entries: Sequence[SettingLoreEntry],
+    conflicts: Sequence[str],
+    values: Sequence[Any],
+) -> tuple[list[EntryDecision], list[ConflictDecision]]:
+    """Map a review card's values, in input order, to entry and conflict decisions."""
+    expected = 2 * len(entries) + 4 * len(conflicts)
+    if len(values) != expected:
+        raise ValueError("The review form changed: reload the setting's review")
+    offset = 0
+    entry_decisions: list[EntryDecision] = []
+    for entry in entries:
+        keep, body = values[offset], values[offset + 1]
+        entry_decisions.append(EntryDecision(entry, bool(keep), str(body or "")))
+        offset += 2
+    decisions: list[ConflictDecision] = []
+    for conflict in conflicts:
+        resolution, new_lore, target_id, replacement = values[offset : offset + 4]
+        offset += 4
+        decisions.append(
+            ConflictDecision(
+                conflict,
+                str(resolution or ""),
+                str(new_lore or ""),
+                str(target_id or ""),
+                str(replacement or ""),
+            )
+        )
+    return entry_decisions, decisions
+
+
+def _target_replacement(old_texts: Mapping[str, str], chosen: str | None) -> str:
+    """The chosen earlier addition's current text, to start its replacement box."""
+    return old_texts.get(chosen or "", "")
+
+
+def _accept_lore_review(
+    repo: Repository,
+    jobs: JobManager,
+    *,
+    setting_id: str,
+    pending: PendingSettingLore,
+    entries: Sequence[SettingLoreEntry],
+    conflicts: Sequence[str],
+    earlier: dict[str, tuple[int, str]],
+    values: Sequence[Any],
+) -> str:
+    """Accept one Lore-tab review from its card's values; return the review key it changes to."""
+    try:
+        entry_decisions, conflict_decisions = _lore_review_decisions(entries, conflicts, values)
+        decided = decide_review(entry_decisions, conflict_decisions, earlier)
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    run = repo.get_run(pending.run_id)
+    if run is None or run.status != "awaiting_review" or jobs.is_active(run.id):
+        raise gr.Error("That story's Setting lore is no longer waiting for review")
+    for edit in decided.edits:
+        earlier_run = repo.get_run(edit.run_id)
+        if earlier_run is None or jobs.is_active(edit.run_id):
+            raise gr.Error("An earlier addition is busy; try again when its story is idle")
+    try:
+        repo.accept_setting_lore(
+            pending.run_id,
+            pending.step_index,
+            expected=pending.text,
+            output=decided.output,
+            edits=decided.edits,
+        )
+    except ValueError as e:
+        raise gr.Error(str(e)) from e
+    jobs.submit(pending.run_id)
+    gr.Info(
+        f"Accepted {pending.title}'s Setting lore"
+        + (f", revising {len(decided.edits)} earlier addition(s)" if decided.edits else "")
+    )
+    return _setting_review_key(repo, setting_id)
 
 
 def _stories_view(
