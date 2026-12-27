@@ -112,6 +112,17 @@ def is_refusal_error(error: ModelHTTPError) -> bool:
     return any(word in text for word in _REFUSAL_WORDS) or "restricted content" in text
 
 
+_REFUSAL_FAILURE = re.compile(
+    "|".join(re.escape(word) for word in (*_REFUSAL_WORDS, "restricted content")),
+    re.IGNORECASE,
+)
+
+
+def is_http_failure(error: str | None) -> bool:
+    """Whether an error is a `ModelHTTPError` (e.g. out of quota), not a refusal."""
+    return bool(error and "ModelHTTPError" in error and not _REFUSAL_FAILURE.search(error))
+
+
 def http_refusal_reason(error: ModelHTTPError) -> str:
     """An OpenRouter error refusing the request, as its finish reason in a note."""
     return f"HTTP {error.status_code}: {error.body or error.message}"

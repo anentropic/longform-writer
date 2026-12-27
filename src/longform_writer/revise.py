@@ -487,6 +487,7 @@ async def editor_pass(
         models = workspace.config.models
         redo = _redo_edits(repo, run_id, current)
         errors: list[str] = []
+        retryable_errors: list[bool] = []
         proposed = 0
 
         async def edit(record: StepRecord, chapter: str) -> None:
@@ -563,12 +564,14 @@ async def editor_pass(
                 if isinstance(e, ContentFilterError) or (
                     isinstance(e, ModelHTTPError) and is_refusal_error(e)
                 ):
+                    retryable_errors.append(False)
                     reason = http_refusal_reason(e) if isinstance(e, ModelHTTPError) else None
                     logger.warning("Editor pass on %s refused", record.step.label)
                     errors.append(
                         f"{record.step.label}: {refusal_problem(current.model_id, reason)}"
                     )
                 else:
+                    retryable_errors.append(isinstance(e, ModelHTTPError))
                     logger.warning("Editor pass on %s failed: %s", record.step.label, e)
                     errors.append(f"{record.step.label}: {type(e).__name__}: {e}")
         status: RoundStatus = "ready" if proposed else ("failed" if errors else "done")
@@ -580,6 +583,7 @@ async def editor_pass(
             usage=spent.usage,
             error=error,
             provider=spent.provider,
+            keep_accepting=bool(retryable_errors) and all(retryable_errors),
         )
         return status
 
@@ -656,6 +660,7 @@ async def _round_job(
         raise
     except Exception as e:
         logger.exception("Revision round %d of run %s failed", round_number, run_id)
+        retryable = isinstance(e, ModelHTTPError) and not is_refusal_error(e)
         repo.finish_round(
             run_id,
             round_number,
@@ -663,6 +668,7 @@ async def _round_job(
             usage=spent.usage,
             error=str(e) if isinstance(e, RevisionError) else f"{type(e).__name__}: {e}",
             provider=spent.provider,
+            keep_accepting=retryable,
         )
 
 
@@ -765,6 +771,7 @@ def start_redo(repo: Repository, run_id: str, round_number: int) -> int | None:
         min_p=source.min_p,
         redo_of=round_number,
         editor_style=source.editor_style,
+        keep_accepting=True,
     )
 
 
@@ -841,6 +848,33 @@ def text_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> s
     if earlier:
         return earlier[-1]
     return None if kept else record.output or ""
+
+
+def retry_round(repo: Repository, run_id: str, round_number: int) -> int:
+    """
+    Open a new round repeating a failed round's request, on its model and settings.
+
+    Returns the new round's number. The failed round stays in the history.
+    """
+    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    if source is None:
+        raise KeyError(f"{run_id} round {round_number}")
+    if source.status != "failed":
+        raise ValueError(f"Round {round_number} hasn't failed")
+    return repo.start_round(
+        run_id,
+        source.kind,
+        source.model_id,
+        request=source.request,
+        targets=source.targets,
+        reasoning=source.reasoning,
+        max_tokens=source.max_tokens,
+        temperature=source.temperature,
+        min_p=source.min_p,
+        redo_of=source.redo_of,
+        editor_style=source.editor_style,
+        keep_accepting=True,
+    )
 
 
 def reopen_round(repo: Repository, run_id: str, round_number: int) -> int:
@@ -973,7 +1007,10 @@ def accept_if_decided(repo: Repository, run_id: str) -> bool:
     Returns whether it was (the run then carries on). Called once a round is decided, and
     when one finishes (with nothing to decide, it's decided).
     """
-    if any(r.status in ("working", "ready") for r in repo.get_rounds(run_id)):
+    rounds = repo.get_rounds(run_id)
+    if any(r.status in ("working", "ready") for r in rounds):
+        return False
+    if rounds and rounds[-1].status == "failed":
         return False
     record = next((r for r in repo.get_steps(run_id) if r.status == "review"), None)
     if record is None or not record.accepting or record.pending is not None:
