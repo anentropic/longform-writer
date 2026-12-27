@@ -121,9 +121,23 @@ _REFUSAL_FAILURE = re.compile(
 )
 
 
+_MODEL_NAME = re.compile(r"model_name:\s*[^,)\n]*")
+
+
 def is_http_failure(error: str | None) -> bool:
-    """Whether an error is a `ModelHTTPError` (e.g. out of quota), not a refusal."""
-    return bool(error and "ModelHTTPError" in error and not _REFUSAL_FAILURE.search(error))
+    """
+    Whether an error is a `ModelHTTPError` (e.g. out of quota), not a refusal.
+
+    Only the exception's own text after `ModelHTTPError` counts: a chapter title or model
+    name earlier in a step's error may contain a refusal word without being one.
+    """
+    if not error:
+        return False
+    marker = error.find("ModelHTTPError")
+    if marker < 0:
+        return False
+    detail = _MODEL_NAME.sub("", error[marker + len("ModelHTTPError") :])
+    return not _REFUSAL_FAILURE.search(detail)
 
 
 def http_refusal_reason(error: ModelHTTPError) -> str:

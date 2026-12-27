@@ -263,6 +263,8 @@ def record(step: PlannedStep, output: str | None) -> StepRecord:
     [
         ("ModelHTTPError: status_code: 402, model_name: m, message: Out of quota", True),
         ("Chapter 1: ModelHTTPError: status_code: 503, model_name: m", True),
+        ("Chapter Four - Safety Net: ModelHTTPError: status_code: 402, model_name: m", True),
+        ("Chapter One - Refuse Heap: ModelHTTPError: status_code: 402, model_name: refused", True),
         ("RefusedError: Step 3 refused by m's safety filter", False),
         ("ModelHTTPError: status_code: 403, message: flagged by moderation", False),
         ("ModelHTTPError: status_code: 403, message: content_filter", False),
