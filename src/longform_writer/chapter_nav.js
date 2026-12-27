@@ -6,10 +6,14 @@ document.addEventListener("click", (event) => {
   if (!link || !story) return;
   event.preventDefault();
   const wanted = link.dataset.chapter;
+  const chapters = [...story.querySelectorAll("h2")].filter((h) =>
+    /^Chapter\s/.test(h.textContent.trim()),
+  );
   const target =
     wanted === "top"
       ? story
-      : [...story.querySelectorAll("h2")].find((h) => h.textContent.trim() === `Chapter ${wanted}`);
+      : (chapters.find((h) => h.textContent.trim() === `Chapter ${wanted}`) ??
+        chapters[Number(wanted) - 1]);
   const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
   target?.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" });
 });

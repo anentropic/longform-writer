@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 from markdown_it import MarkdownIt
 
+from longform_writer.chapters import record_label
 from longform_writer.domain import sampling_label
 from longform_writer.export import story_title
 
@@ -276,7 +277,7 @@ def _cover(
         f"{_markdown(run.story_prompt)}</details>"
     )
     toc = "".join(
-        f"<li>{_link(f'{location}/{r.step.chapter_number}', _e(r.step.label))}"
+        f"<li>{_link(f'{location}/{r.step.chapter_number}', _e(record_label(r)))}"
         f'<span class="reader-toc-note">{word_count(r.output)} words</span></li>'
         for r in chapters
     )
@@ -315,7 +316,7 @@ def _chapter(
         """A link to the chapter before or after, or a space keeping the pager's layout."""
         if not 0 <= i < len(chapters):
             return f'<span class="{cls}"></span>'
-        label = _e(chapters[i].step.label)
+        label = _e(record_label(chapters[i]))
         text = f"← {label}" if i < at else f"{label} →"
         return _link(f"{cover}/{chapters[i].step.chapter_number}", text, cls)
 
@@ -327,7 +328,7 @@ def _chapter(
         _nav(*_back(shelf), _link(cover, title))
         + '<article class="reader-chapter">'
         + f'<h1 class="reader-title">{_link(cover, title)}</h1>'
-        + f'<h2 class="reader-chapter-title">{_e(record.step.label)}</h2>'
+        + f'<h2 class="reader-chapter-title">{_e(record_label(record))}</h2>'
         + _params(chapter_params(run, record))
         + f'<div class="reader-prose">{_markdown(record.output or "")}</div>'
         + "</article>"

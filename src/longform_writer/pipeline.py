@@ -22,6 +22,7 @@ from pydantic_ai.exceptions import (
     UnexpectedModelBehavior,
 )
 
+from longform_writer.chapters import format_chapter, parse_chapter, parse_title, record_label
 from longform_writer.domain import (
     EditorSettings,
     Finalise,
@@ -38,8 +39,10 @@ from longform_writer.editor import (
     run_editor,
     step_edits,
 )
+from longform_writer.export import story_title
 from longform_writer.llm import make_model_settings, providers_of, session_id, writer_agent
 from longform_writer.prompts import (
+    CHAPTER_TITLE_PROMPT,
     EDITOR_DESLOP_PROMPT,
     EDITOR_PROMPT,
     REVISE_PROMPT,
@@ -118,9 +121,23 @@ _REFUSAL_FAILURE = re.compile(
 )
 
 
+_MODEL_NAME = re.compile(r"model_name:\s*[^,)\n]*")
+
+
 def is_http_failure(error: str | None) -> bool:
-    """Whether an error is a `ModelHTTPError` (e.g. out of quota), not a refusal."""
-    return bool(error and "ModelHTTPError" in error and not _REFUSAL_FAILURE.search(error))
+    """
+    Whether an error is a `ModelHTTPError` (e.g. out of quota), not a refusal.
+
+    Only the exception's own text after `ModelHTTPError` counts: a chapter title or model
+    name earlier in a step's error may contain a refusal word without being one.
+    """
+    if not error:
+        return False
+    marker = error.find("ModelHTTPError")
+    if marker < 0:
+        return False
+    detail = _MODEL_NAME.sub("", error[marker + len("ModelHTTPError") :])
+    return not _REFUSAL_FAILURE.search(detail)
 
 
 def http_refusal_reason(error: ModelHTTPError) -> str:
@@ -720,7 +737,12 @@ def build_history(
                 f"Cannot run step {upto}: earlier step {record.step.index} has no output"
             )
         prompt = _swapped(record.step.prompt, swaps)
-        history.extend(_turn(prompt, record.output))
+        output = (
+            format_chapter(record.chapter_title, record.output)
+            if record.step.kind == "chapter"
+            else record.output
+        )
+        history.extend(_turn(prompt, output))
         lineage = record.lineage
         start = _base_version(lineage)
         since = lineage if start is None else lineage[start + 1 :]
@@ -811,11 +833,20 @@ def revision_history(
     base = versions[start].output if start is not None else None
     if start is None or base is None:
         raise StepFailedError(f"Cannot revise step {record.step.index}: it has no output yet")
-    history.extend(_turn(step_prompt(steps, record.step, previous_story, lore), base))
+    base_version = versions[start]
+    base_output = (
+        format_chapter(base_version.chapter_title, base) if record.step.kind == "chapter" else base
+    )
+    history.extend(_turn(step_prompt(steps, record.step, previous_story, lore), base_output))
     for version in versions[start + 1 :]:
         if version.source == "feedback" and version.output is not None:
             assert version.prompt is not None
-            history.extend(_turn(version.prompt, version.output))
+            output = (
+                format_chapter(version.chapter_title, version.output)
+                if record.step.kind == "chapter"
+                else version.output
+            )
+            history.extend(_turn(version.prompt, output))
     return history
 
 
@@ -870,7 +901,8 @@ async def generate_run(
         raise
     except Exception as e:
         logger.exception("Run %s failed", run_id)
-        repo.set_status(run_id, "failed", error=f"{type(e).__name__}: {e}")
+        retryable = isinstance(e, ModelHTTPError) and not is_refusal_error(e)
+        repo.set_status(run_id, "failed", error=f"{type(e).__name__}: {e}", retryable=retryable)
         return
     repo.set_status(run_id, "completed")
 
@@ -970,7 +1002,7 @@ def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list
     if drafted is None:
         return []
     return [
-        r.step.label
+        record_label(r)
         for r in steps
         if r.step.index < record.step.index
         and r.status == "done"
@@ -989,7 +1021,14 @@ def promote(repo: Repository, run_id: str, record: StepRecord) -> None:
         if isinstance(parsed, str):
             raise StepFailedError(f"Step {record.step.index} ({record.step.label}): {parsed}")
         finalise = parsed
-    repo.promote_step(run_id, record.step.index, output=output, finalise=finalise)
+    chapter_title = record.versions[-1].chapter_title if record.versions else record.chapter_title
+    repo.promote_step(
+        run_id,
+        record.step.index,
+        output=output,
+        finalise=finalise,
+        chapter_title=chapter_title if record.step.kind == "chapter" else None,
+    )
 
 
 async def _write(
@@ -1022,14 +1061,20 @@ async def _write(
         ),
         check=lambda result: _text_problem(step, result),
     )
+    reply = clean_output(result.output)
+    title, prose = parse_chapter(reply) if step.kind == "chapter" else (None, reply)
+    if step.kind == "chapter" and title is None:
+        # a regenerate or rewrite whose reply omits the title line keeps the step's title
+        title = record.display_title
     repo.add_version(
         run.id,
         step.index,
         source="writer",
         model_id=step.model_id,
-        output=clean_output(result.output),
+        output=prose,
         usage=usage,
         provider=provider,
+        chapter_title=title,
     )
 
 
@@ -1057,6 +1102,7 @@ async def _edit(
         usage=usage,
         edits=edits,
         provider=provider,
+        chapter_title=record.display_title,
     )
 
 
@@ -1142,13 +1188,21 @@ async def _revise(
         ),
         check=lambda result: _text_problem(step, result),
     )
+    reply = clean_output(result.output)
+    if step.kind == "chapter":
+        title, prose = parse_chapter(reply)
+        if title is None:
+            title = pending.chapter_title
+    else:
+        title, prose = None, reply
     repo.fill_version(
         run.id,
         step.index,
         pending.version,
-        output=clean_output(result.output),
+        output=prose,
         usage=usage,
         provider=provider,
+        chapter_title=title,
     )
 
 
@@ -1163,10 +1217,11 @@ def _text_problem(step: PlannedStep, result: AgentRunResult[str]) -> str | None:
         # judged on its format rather than its length
         parsed = parse_finalise(output)
         return parsed if isinstance(parsed, str) else None
-    if len(output) < step.settings.min_response_chars:
+    body = parse_chapter(output)[1] if step.kind == "chapter" else output
+    if len(body) < step.settings.min_response_chars:
         return (
-            f"response too short ({len(output)} chars, "
-            f"need at least {step.settings.min_response_chars})" + _quote(output)
+            f"response too short ({len(body)} chars, "
+            f"need at least {step.settings.min_response_chars})" + _quote(body)
         )
     return None
 
@@ -1342,3 +1397,98 @@ async def call_with_http_retries[T](
             logger.warning("API error (%s), retrying in %.0fs", e, delay)
         await sleep(delay)
     raise AssertionError("unreachable")
+
+
+def untitled_chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
+    """Written (done) chapters that have no title yet, for backfilling."""
+    return [
+        record
+        for record in steps
+        if record.step.kind == "chapter"
+        and record.status == "done"
+        and record.output
+        and not record.chapter_title
+    ]
+
+
+def chapter_title_prompt(workspace: Workspace, run: RunRecord, record: StepRecord) -> str:
+    """The rendered title-only prompt for a written chapter, with the chapter's prose."""
+    return render_prompt(
+        workspace.prompts[CHAPTER_TITLE_PROMPT],
+        story_title=story_title(run),
+        chapter_number=record.step.chapter_number or 0,
+        chapter=(record.output or "").strip(),
+        genre_name=run.genre_context_name,
+    )
+
+
+async def backfill_titles(
+    repo: Repository,
+    workspace: Workspace,
+    run_id: str,
+    model_factory: ModelFactory,
+    *,
+    sleep: Sleep = asyncio.sleep,
+) -> dict[int, str]:
+    """
+    Ask each written untitled chapter's model for a title, saving each as metadata.
+
+    Chapters are independent: one failing doesn't stop the rest, and its note is recorded
+    on the step. Returns the failures by step index. Titles are saved without prose
+    versions, and these requests don't count as writer attempts.
+    """
+    run = repo.get_run(run_id)
+    if run is None:
+        raise KeyError(run_id)
+    failures: dict[int, str] = {}
+    for record in untitled_chapters(repo.get_steps(run_id)):
+        step = record.step
+        try:
+            model_id = record.text_model
+            settings = step.settings
+            if model_id != step.model_id:
+                settings = replace(settings, extras=dict(workspace.config.models.get(model_id, {})))
+            if workspace.config.effort_problem(model_id, settings.reasoning) is not None:
+                settings = replace(settings, reasoning=None)
+            model_settings = make_model_settings(
+                settings, session_id=session_id(run.id, "title", model_id)
+            )
+            prompt = chapter_title_prompt(workspace, run, record)
+            model = model_factory(model_id)
+
+            def check(result: AgentRunResult[str], step: PlannedStep = step) -> str | None:
+                if result.response.finish_reason == "length":
+                    return f"cut off at {token_limit(step.settings.max_tokens)}"
+                if parse_title(clean_output(result.output)) is None:
+                    return "empty title" + _quote(clean_output(result.output))
+                return None
+
+            result, usage, _provider = await _attempts(
+                repo,
+                run,
+                step,
+                sleep,
+                label="title attempt",
+                conversation="title",
+                model_id=model_id,
+                max_tokens=settings.max_tokens,
+                call=lambda prompt=prompt, model=model, model_settings=model_settings: (
+                    writer_agent.run(prompt, model=model, model_settings=model_settings)
+                ),
+                check=check,
+            )
+            title = parse_title(clean_output(result.output))
+            if title is None:
+                raise StepFailedError(f"Step {step.index} ({step.label}) gave no title")
+            repo.set_chapter_title(run.id, step.index, title, usage=usage)
+        except Exception as e:
+            if not isinstance(e, StepFailedError):
+                repo.record_failed_attempt(
+                    run.id,
+                    step.index,
+                    note=f"title attempt: {type(e).__name__}: {e}",
+                    count_attempt=False,
+                )
+            logger.warning("Title backfill for run %s step %d failed: %s", run.id, step.index, e)
+            failures[step.index] = f"{type(e).__name__}: {e}"
+    return failures

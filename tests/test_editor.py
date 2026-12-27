@@ -217,3 +217,14 @@ def test_a_cancelled_drafts_model_isnt_the_authors(workspace: Workspace) -> None
     ]
     record = replace(records(workspace)[2], versions=versions)
     assert record.text_model == "a/writer"
+
+
+def test_editor_message_names_titled_chapters_by_their_display_labels(
+    workspace: Workspace,
+) -> None:
+    steps = records(workspace)
+    chapters = [replace(r, chapter_title=f"Title {r.step.index}") for r in steps[2:]]
+    steps = [*steps[:2], *chapters]
+    message = editor_message(steps, steps[-1], "Draft.", make_editor(workspace))
+    assert "## Chapter Two - Title 4 (already edited, for context)" in message
+    assert message.endswith("# Chapter Three - Title 5: edit this chapter\n\nDraft.")

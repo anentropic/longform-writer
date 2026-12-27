@@ -426,3 +426,28 @@ def test_middleware_takes_utf8_logins(tmp_path: Path, login: str, status: int) -
     )
 
     assert result.stdout.strip() == str(status)
+
+
+class TestChapterTitles:
+    def test_titled_chapters_are_named_in_the_nav_toc_and_pages(
+        self, repo: Repository, workspace: Workspace, tmp_path: Path
+    ) -> None:
+        write_story(repo, workspace, "first", "The Last Witness")
+        index = next(r.step.index for r in repo.get_steps("first") if r.step.chapter_number == 1)
+        repo.set_chapter_title("first", index, "The Rain")
+
+        docs = tmp_path / "docs"
+        nav = write_markdown(repo, docs)
+
+        noir = nav[-1]["Noir"]
+        assert [next(iter(item)) for item in noir[1]["The Last Witness"][1:]] == [
+            "Chapter One - The Rain",
+            "Chapter 2",
+            "Chapter 3",
+        ]
+        cover = (docs / "the-last-witness-first" / "index.md").read_text()
+        assert "[Chapter One - The Rain](1.md)" in cover
+        chapter = (docs / "the-last-witness-first" / "1.md").read_text()
+        assert "title: Chapter One - The Rain" in chapter
+        assert "# Chapter One - The Rain" in chapter
+        assert "Chapter 1 of The Last Witness." in chapter  # the prose itself stays clean

@@ -37,6 +37,7 @@ from longform_writer.pipeline import (
     FEEDBACK_ACK,
     FEEDBACK_NOTE,
     StepFailedError,
+    backfill_titles,
     build_history,
     changed_since_draft,
     clean_output,
@@ -262,6 +263,8 @@ def record(step: PlannedStep, output: str | None) -> StepRecord:
     [
         ("ModelHTTPError: status_code: 402, model_name: m, message: Out of quota", True),
         ("Chapter 1: ModelHTTPError: status_code: 503, model_name: m", True),
+        ("Chapter Four - Safety Net: ModelHTTPError: status_code: 402, model_name: m", True),
+        ("Chapter One - Refuse Heap: ModelHTTPError: status_code: 402, model_name: refused", True),
         ("RefusedError: Step 3 refused by m's safety filter", False),
         ("ModelHTTPError: status_code: 403, message: flagged by moderation", False),
         ("ModelHTTPError: status_code: 403, message: content_filter", False),
@@ -1634,3 +1637,159 @@ class TestTelemetry:
         assert failed["response_json"] is None
         # an HTTP retry is the same attempt
         assert (retried["status"], retried["attempt"]) == ("ok", failed["attempt"])
+
+
+@pytest.mark.anyio
+async def test_a_chapters_title_is_metadata_and_replays_on_the_first_line(
+    repo: Repository, workspace: Workspace
+) -> None:
+    def reply(model: str, prompt: str) -> str:
+        if prompt.startswith("Write chapter 1"):
+            return "Title: The Rain\n\nRain fell on the empty street."
+        if prompt.startswith("Write chapter 2") or prompt.startswith("Finish"):
+            return f"Prose of {prompt.splitlines()[0]}."
+        return f"[{model}] {prompt}"
+
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, FakeLLM(reply=reply))
+    steps = repo.get_steps(run_id)
+    chapter1, chapter2 = steps[2], steps[3]
+    assert (chapter1.chapter_title, chapter1.output) == (
+        "The Rain",
+        "Rain fell on the empty street.",
+    )
+    assert (chapter2.chapter_title, chapter2.output) == (
+        None,
+        "Prose of Write chapter 2..",
+    )
+    history = build_history(steps, 5)
+    responses = []
+    for message in history:
+        if isinstance(message, ModelResponse):
+            part = message.parts[0]
+            assert isinstance(part, TextPart)
+            responses.append(part.content)
+    assert responses[2] == "Title: The Rain\n\nRain fell on the empty street."
+    assert responses[3] == "Prose of Write chapter 2.."
+    assert "Title: " not in (chapter2.output or "")
+
+
+@pytest.mark.anyio
+async def test_a_feedback_revision_keeps_its_old_title_or_takes_a_new_one(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    repo.add_version(
+        "run1",
+        3,
+        source="writer",
+        model_id="run/model",
+        output="Original prose.",
+        chapter_title="First",
+    )
+    repo.promote_step("run1", 3, output="Original prose.")
+    repo.add_feedback(
+        "run1", 3, model_id="run/model", feedback="Darker.", prompt="Revise it: Darker."
+    )
+    pending = repo.get_steps("run1")[2].pending_feedback
+    assert pending is not None and pending.chapter_title == "First"
+    repo.fill_version(
+        "run1", 3, pending.version, output="Revised prose with no title.", chapter_title="First"
+    )
+    chapter = repo.get_steps("run1")[2]
+    history = revision_history([chapter], chapter)
+    responses = []
+    for message in history:
+        if isinstance(message, ModelResponse):
+            part = message.parts[0]
+            assert isinstance(part, TextPart)
+            responses.append(part.content)
+    assert responses == [
+        "Title: First\n\nOriginal prose.",
+        "Title: First\n\nRevised prose with no title.",
+    ]
+
+
+@pytest.mark.anyio
+async def test_backfill_titles_skips_titled_chapters_uses_the_texts_model_and_continues(
+    repo: Repository, workspace: Workspace
+) -> None:
+    from longform_writer.llm import LoggedModel
+
+    create_run(repo, workspace)
+    await generate_run("run1", repo, FakeLLM())
+    steps = repo.get_steps("run1")
+    assert [r.chapter_title for r in steps[2:]] == [None, None, None]
+    # chapter 2's text was written by another model, and chapter 1's step now points at a
+    # third model for its next write: backfill asks each chapter's own writer's model
+    repo.add_version("run1", 4, source="writer", model_id="test/other", output="Other prose.")
+    repo.promote_step("run1", 4, output="Other prose.")
+    repo.set_step_settings("run1", [(3, "next/model", steps[2].step.settings)])
+    # chapter 3's actual writer fails, and backfill carries on with the others
+    repo.add_version("run1", 5, source="writer", model_id="broken/model", output="Broken prose.")
+    repo.promote_step("run1", 5, output="Broken prose.")
+    before = {r.step.index: (r.attempts, len(r.versions), r.output) for r in repo.get_steps("run1")}
+    calls: list[str] = []
+
+    def factory(model_id: str) -> LoggedModel:
+        calls.append(model_id)
+        if model_id == "broken/model":
+            raise RuntimeError("down")
+
+        def reply(_model: str, prompt: str) -> str:
+            return "Title: Backfilled"
+
+        return LoggedModel(FakeLLM(reply=reply)(model_id), record=repo.record_request)
+
+    failures = await backfill_titles(repo, workspace, "run1", factory)
+    assert list(failures) == [5] and "RuntimeError" in failures[5]
+    assert calls == ["run/model", "test/other", "broken/model"]
+    after = repo.get_steps("run1")
+    assert [r.chapter_title for r in after[2:]] == ["Backfilled", "Backfilled", None]
+    assert {r.step.index: (r.attempts, len(r.versions), r.output) for r in after} == before
+    rows = repo.get_requests("run1")
+    assert [(r["model_id"], r["conversation"], r["purpose"], r["step_index"]) for r in rows] == [
+        ("run/model", "title", "title attempt", 3),
+        ("test/other", "title", "title attempt", 4),
+    ]
+    # a second run skips the two now-titled chapters and asks only for chapter 3
+    calls.clear()
+    failures = await backfill_titles(repo, workspace, "run1", factory)
+    assert list(failures) == [5] and calls == ["broken/model"]
+
+
+def test_a_sequels_previous_story_titles_display_and_replay() -> None:
+    previous = PreviousStory(
+        "The Last Witness",
+        ("One.", "Two.", "Three."),
+        chapter_titles=("The Rain", None, "The End"),
+    )
+    assert previous.title_of(0) == "The Rain" and previous.title_of(1) is None
+    assert previous.title_of(9) is None
+    full = previous_story_block(previous)
+    assert "## Chapter One - The Rain\n\nOne." in full
+    assert "## Chapter 2\n\nTwo." in full
+    assert "## Chapter Three - The End\n\nThree." in full
+    assert previous_story_note(previous).endswith(
+        "It ended with this chapter, for continuity:\n\nTitle: The End\n\nThree."
+    )
+    old = PreviousStory("No Titles", ("One.",))
+    assert previous_story_block(old) == (
+        'The full text of the previous story, "No Titles":\n\n## Chapter 1\n\nOne.'
+    )
+
+
+@pytest.mark.anyio
+async def test_regenerating_without_a_title_line_keeps_the_chapters_title(
+    repo: Repository, workspace: Workspace
+) -> None:
+    run_id = create_run(repo, workspace)
+    await generate_run(run_id, repo, FakeLLM())
+    repo.set_chapter_title(run_id, 3, "The Rain")
+    repo.review_step(run_id, 3)
+    repo.regenerate_step(
+        run_id, 3, model_id="run/model", settings=repo.get_steps(run_id)[2].step.settings
+    )
+    await generate_run(run_id, repo, FakeLLM())
+    chapter = repo.get_steps(run_id)[2]
+    assert (chapter.status, chapter.versions[-1].chapter_title) == ("review", "The Rain")

@@ -9,6 +9,8 @@ from pydantic import ConfigDict, Field, field_validator, model_validator
 
 from longform_writer.prompts import (
     CHAPTER_PLACEHOLDERS,
+    CHAPTER_TITLE_PLACEHOLDERS,
+    CHAPTER_TITLE_PROMPT,
     COMMON_PLACEHOLDERS,
     EDITOR_DESLOP_PROMPT,
     EDITOR_PROMPT,
@@ -511,6 +513,11 @@ def validate_workspace(config: AppConfig, prompts: dict[str, str]) -> None:
         (EDITOR_DESLOP_PROMPT, COMMON_PLACEHOLDERS, "the deslop editor's instructions"),
         (REVISE_STORY_PROMPT, COMMON_PLACEHOLDERS, "the Revise chat's instructions"),
         (REVISE_PROMPT, REVISE_PLACEHOLDERS, "sent with feedback in interactive runs"),
+        (
+            CHAPTER_TITLE_PROMPT,
+            CHAPTER_TITLE_PLACEHOLDERS,
+            "used when backfilling chapter titles",
+        ),
     ):
         if prompt_name not in prompts:
             errors.append(

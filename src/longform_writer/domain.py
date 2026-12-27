@@ -192,6 +192,7 @@ class StepVersion:
     # a restore version brought back in review: the version it copies (see `lineage`)
     restored_from: int | None = None
     provider: str | None = None  # the one OpenRouter routed its request to
+    chapter_title: str | None = None  # a chapter version's title, separate from its prose
 
 
 @dataclass(frozen=True)
@@ -216,6 +217,15 @@ class StepRecord:
     editor: EditorSettings | None = None
     # in review: accepted once the editor's round on it is decided (Accept with an editor)
     accepting: bool = False
+    # the accepted chapter title (None: untitled); drafts have theirs on their version
+    chapter_title: str | None = None
+
+    @property
+    def display_title(self) -> str | None:
+        """The chapter title to present: the accepted one, or the latest draft in progress."""
+        if self.status == "done":
+            return self.chapter_title
+        return self.versions[-1].chapter_title if self.versions else self.chapter_title
 
     @property
     def pending(self) -> StepVersion | None:
@@ -362,6 +372,8 @@ class RevisionRound:
     redo_of: int | None = None
     # an editor pass's style (None: each chapter's editor's own)
     editor_style: EditorStyle | None = None
+    # failed with an HTTP error Retry can repeat (not a refusal or other failure)
+    retryable: bool = False
 
 
 @dataclass(frozen=True)
@@ -391,6 +403,12 @@ class PreviousStory:
     planning: tuple[tuple[str, str], ...] = ()
     # when `writer_sees_all` was changed mid-story (Step settings), and to what, in order
     changes: tuple[tuple[datetime, bool], ...] = ()
+    # each chapter's title, aligned with `chapters` (empty for older sequels, or untitled)
+    chapter_titles: tuple[str | None, ...] = ()
+
+    def title_of(self, index: int) -> str | None:
+        """The title of its chapter `index` (0-based), if it had one."""
+        return self.chapter_titles[index] if index < len(self.chapter_titles) else None
 
     def sees_all_at(self, when: datetime) -> bool:
         """`writer_sees_all` as it was at `when`: what a chapter written then saw."""
@@ -579,3 +597,5 @@ class RunRecord:
     teaser: str | None = None
     synopsis: str | None = None
     author_notes: str | None = None
+    # failed with an HTTP error Retry can repeat (not a refusal or other failure)
+    retryable: bool = False

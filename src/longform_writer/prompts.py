@@ -5,6 +5,8 @@ import re
 from string import Formatter
 from typing import TYPE_CHECKING
 
+from longform_writer.chapters import chapter_heading as _chapter_heading
+
 if TYPE_CHECKING:
     from collections.abc import Sequence
     from pathlib import Path
@@ -26,6 +28,8 @@ COMMON_PLACEHOLDERS = frozenset(
 CHAPTER_PLACEHOLDERS = COMMON_PLACEHOLDERS | {"chapter_number"}
 # revise.md, sent with the user's feedback in interactive runs
 REVISE_PLACEHOLDERS = frozenset({"feedback"})
+# chapter_title.md, sent when backfilling a written chapter's title
+CHAPTER_TITLE_PLACEHOLDERS = frozenset({"story_title", "chapter_number", "chapter", "genre_name"})
 
 # the chapter editor's and the Revise chat's instructions (rendered with COMMON_PLACEHOLDERS),
 # and the prompt sent with feedback in interactive runs
@@ -33,6 +37,7 @@ EDITOR_PROMPT = "editor"
 EDITOR_DESLOP_PROMPT = "editor_deslop"  # the deslop editor style's (its guidance: `editor`'s)
 REVISE_STORY_PROMPT = "revise_story"
 REVISE_PROMPT = "revise"
+CHAPTER_TITLE_PROMPT = "chapter_title"
 
 _EXCESS_BLANK_LINES = re.compile(r"\n{3,}")
 
@@ -99,7 +104,10 @@ def previous_story_block(previous: PreviousStory) -> str:
     ]
     if planning:
         planning.insert(0, f'From the planning of the previous story, "{previous.title}":')
-    chapters = (f"## Chapter {n}\n\n{text.strip()}" for n, text in enumerate(previous.chapters, 1))
+    chapters = (
+        f"## {_chapter_heading(n, previous.title_of(n - 1))}\n\n{text.strip()}"
+        for n, text in enumerate(previous.chapters, 1)
+    )
     text = "\n\n".join(
         [*planning, f'The full text of the previous story, "{previous.title}":', *chapters]
     )
@@ -115,8 +123,11 @@ def previous_story_note(previous: PreviousStory) -> str:
     )
     if not previous.chapters:
         return note
-    last = previous.chapters[-1].strip()
-    text = f"{note}\n\nIt ended with this chapter, for continuity:\n\n{last}"
+    last = previous.title_of(len(previous.chapters) - 1)
+    chapter = previous.chapters[-1].strip()
+    if last:
+        chapter = f"Title: {last}\n\n{chapter}"
+    text = f"{note}\n\nIt ended with this chapter, for continuity:\n\n{chapter}"
     return _EXCESS_BLANK_LINES.sub("\n\n", text).strip()
 
 

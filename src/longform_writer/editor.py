@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 from pydantic import Field
 from pydantic_ai import Agent, ModelRetry, RunContext
 
+from longform_writer.chapters import record_label
 from longform_writer.deslop import Scan, model_family, regressions, report, scan
 from longform_writer.domain import StepEdit
 from longform_writer.lore import terms_in
@@ -204,7 +205,7 @@ def editor_message(
     code, call it with `asyncio.to_thread`, as the scan takes a while on a long chapter.
     """
     parts = [
-        f"## {r.step.label}\n\n{r.output}"
+        f"## {record_label(r)}\n\n{r.output}"
         for r in steps
         if r.step.name in editor.context_steps and r.output
     ]
@@ -215,12 +216,12 @@ def editor_message(
     ]
     if editor.recent_chapters:
         parts.extend(
-            f"## {r.step.label} (already edited, for context)\n\n{r.output}"
+            f"## {record_label(r)} (already edited, for context)\n\n{r.output}"
             for r in earlier[-editor.recent_chapters :]
         )
     if used := terms_in(chapter, glossary):
         parts.append(glossary_block(used))
-    parts.append(f"# {record.step.label}: edit this chapter\n\n{chapter}")
+    parts.append(f"# {record_label(record)}: edit this chapter\n\n{chapter}")
     if editor.style == "deslop" and redo is None:
         scan = report(chapter, model_family(writer_model))
         parts.append(f"# {SCAN_HEADING}\n\n```text\n{scan}\n```")

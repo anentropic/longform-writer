@@ -191,11 +191,45 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_30(conn: sqlite3.Connection) -> None:
+    """Store chapters as a version 29 database did: without titles or retryable flags."""
+    drops = (
+        ("steps", "chapter_title"),
+        ("step_versions", "chapter_title"),
+        ("runs", "retryable"),
+        ("revision_rounds", "retryable"),
+    )
+    for table, column in drops:
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if column in columns:  # else undone already, to an older version
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+
+
 def _undo_schema_29(conn: sqlite3.Connection) -> None:
     """Store steps as a version 28 database did: without a persistent review mark."""
+    _undo_schema_30(conn)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(steps)")}
     if "review_required" in columns:  # else undone already, to an older version
         conn.execute("ALTER TABLE steps DROP COLUMN review_required")
+
+
+def test_upgrade_from_29_adds_chapter_titles_and_retryable(tmp_path: Path) -> None:
+    path = tmp_path / "v29.db"
+    Repository(path)
+    with sqlite3.connect(path) as conn:
+        _undo_schema_30(conn)
+        conn.execute("PRAGMA user_version = 29")
+        assert "chapter_title" not in {row[1] for row in conn.execute("PRAGMA table_info(steps)")}
+        assert "retryable" not in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+    Repository(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert "chapter_title" in {row[1] for row in conn.execute("PRAGMA table_info(steps)")}
+        assert "chapter_title" in {
+            row[1] for row in conn.execute("PRAGMA table_info(step_versions)")
+        }
+        assert "retryable" in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+        assert "retryable" in {row[1] for row in conn.execute("PRAGMA table_info(revision_rounds)")}
 
 
 def _undo_schema_28(conn: sqlite3.Connection) -> None:
@@ -1143,3 +1177,130 @@ class TestEditorPassesInReviewBecomeRounds:
         assert current.status == "failed" and current.error is not None
         chapter = migrated.get_steps("run1")[2]
         assert chapter.pending is None and not chapter.accepting
+
+
+class TestChapterTitles:
+    def test_title_survives_versions_promotion_edits_and_restore(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        create_run(repo, workspace)
+        repo.add_version(
+            "run1",
+            3,
+            source="writer",
+            model_id="run/model",
+            output="Prose.",
+            chapter_title="The Rain",
+        )
+        repo.promote_step("run1", 3, output="Prose.")
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.display_title) == ("The Rain", "The Rain")
+
+        # a manual prose edit keeps the title unless it says otherwise
+        repo.edit_step("run1", 3, output="Edited prose.")
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.versions[-1].chapter_title) == (
+            "The Rain",
+            "The Rain",
+        )
+        repo.edit_step("run1", 3, output="Another edit.", chapter_title="A New Title")
+        assert repo.get_steps("run1")[2].chapter_title == "A New Title"
+        repo.edit_step("run1", 3, output="Untitled now.", chapter_title=None)
+        assert repo.get_steps("run1")[2].chapter_title is None
+
+        # restoring a version in review shows its own title until Accept promotes it
+        repo.review_step("run1", 3)
+        repo.restore_version(
+            "run1", 3, 1, model_id="run/model", settings=repo.get_steps("run1")[2].step.settings
+        )
+        restored = repo.get_steps("run1")[2]
+        assert (restored.versions[-1].chapter_title, restored.display_title) == (
+            "The Rain",
+            "The Rain",
+        )
+        repo.promote_step("run1", 3, output=restored.output or "", chapter_title="The Rain")
+        assert repo.get_steps("run1")[2].chapter_title == "The Rain"
+
+    def test_set_chapter_title_is_metadata_without_a_version(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        create_run(repo, workspace)
+        repo.add_version("run1", 3, source="writer", model_id="run/model", output="Prose.")
+        repo.promote_step("run1", 3, output="Prose.")
+        repo.set_chapter_title("run1", 3, "  The   Rain  ")
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.versions[-1].chapter_title) == (
+            "The Rain",
+            "The Rain",
+        )
+        assert len(chapter.versions) == 1 and chapter.attempts == 1
+        repo.set_chapter_title("run1", 3, None)
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.versions[-1].chapter_title) == (None, None)
+        with pytest.raises(ValueError, match="isn't a completed step"):
+            repo.set_chapter_title("run1", 4, "Too soon")
+
+    def test_feedback_copies_the_current_title(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        create_run(repo, workspace)
+        repo.add_version(
+            "run1", 3, source="writer", model_id="run/model", output="Prose.", chapter_title="Rain"
+        )
+        repo.promote_step("run1", 3, output="Prose.")
+        repo.add_feedback(
+            "run1", 3, model_id="run/model", feedback="Darker.", prompt="Revise it: Darker."
+        )
+        chapter = repo.get_steps("run1")[2]
+        assert chapter.pending_feedback is not None
+        assert chapter.pending_feedback.chapter_title == "Rain"
+        repo.fill_version(
+            "run1", 3, chapter.pending_feedback.version, output="Revised.", chapter_title="Rain"
+        )
+        assert repo.get_steps("run1")[2].versions[-1].chapter_title == "Rain"
+
+    def test_copy_keeps_titles_and_fork_clears_steps_after_it(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        create_run(repo, workspace)
+        for index in (3, 4, 5):
+            repo.add_version(
+                "run1",
+                index,
+                source="writer",
+                model_id="run/model",
+                output=f"Chapter {index}.",
+                chapter_title=f"Title {index}",
+            )
+            repo.promote_step("run1", index, output=f"Chapter {index}.")
+        repo.copy_run("run1", "copy")
+        assert [r.chapter_title for r in repo.get_steps("copy")[2:]] == [
+            "Title 3",
+            "Title 4",
+            "Title 5",
+        ]
+        repo.fork_run("run1", "fork", 3)
+        assert [r.chapter_title for r in repo.get_steps("fork")[2:]] == ["Title 3", None, None]
+
+
+def test_previous_story_round_trips_chapter_titles(repo: Repository, workspace: Workspace) -> None:
+    create_run(repo, workspace)
+    previous = PreviousStory(
+        "The Last Witness", ("One.", "Two."), chapter_titles=("The Rain", None)
+    )
+    repo.create_run(
+        NewRun(
+            id="run2",
+            planner_model="run/model",
+            writer_model="run/model",
+            genre_name="Noir",
+            genre_context_name="Noir",
+            genre_guidance={},
+            story_prompt="A prompt.",
+            settings=workspace.config.run_defaults,
+            previous_story=previous,
+        ),
+        make_steps(workspace),
+    )
+    sequel = repo.get_run("run2")
+    assert sequel is not None and sequel.previous_story == previous
