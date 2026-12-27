@@ -1365,8 +1365,13 @@ class Repository:
         usage: Usage = _NO_USAGE,
         error: str | None = None,
         provider: str | None = None,
+        keep_accepting: bool = False,
     ) -> None:
-        """Record a round's outcome; a failed one isn't accepted on (see `_unaccept`)."""
+        """
+        Record a round's outcome; a failed one isn't accepted on (see `_unaccept`).
+
+        `keep_accepting`: a failed HTTP round may be retried, so leave the step accepting.
+        """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
@@ -1375,7 +1380,7 @@ class Repository:
                 WHERE run_id = ? AND round = ?""",
                 (status, reply, error, *usage, provider, run_id, round_number),
             )
-            if status == "failed":
+            if status == "failed" and not keep_accepting:
                 _unaccept(conn, run_id)
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
