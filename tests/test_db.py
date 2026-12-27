@@ -213,6 +213,25 @@ def _undo_schema_29(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE steps DROP COLUMN review_required")
 
 
+def test_upgrade_from_29_adds_chapter_titles_and_retryable(tmp_path: Path) -> None:
+    path = tmp_path / "v29.db"
+    Repository(path)
+    with sqlite3.connect(path) as conn:
+        _undo_schema_30(conn)
+        conn.execute("PRAGMA user_version = 29")
+        assert "chapter_title" not in {row[1] for row in conn.execute("PRAGMA table_info(steps)")}
+        assert "retryable" not in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+    Repository(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert "chapter_title" in {row[1] for row in conn.execute("PRAGMA table_info(steps)")}
+        assert "chapter_title" in {
+            row[1] for row in conn.execute("PRAGMA table_info(step_versions)")
+        }
+        assert "retryable" in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+        assert "retryable" in {row[1] for row in conn.execute("PRAGMA table_info(revision_rounds)")}
+
+
 def _undo_schema_28(conn: sqlite3.Connection) -> None:
     """Store rounds as a version 27 database did: without an editor pass's style."""
     _undo_schema_29(conn)
