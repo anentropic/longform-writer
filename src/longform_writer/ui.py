@@ -75,7 +75,6 @@ from longform_writer.pipeline import (
     chapter_max_tokens,
     editor_to_run,
     format_finalise,
-    is_http_failure,
     needs_writing,
     parse_finalise,
     plan_completion,
@@ -3648,10 +3647,10 @@ def _retry_kind(
     failed_round = (
         last is not None
         and last.status == "failed"
-        and is_http_failure(last.error)
+        and last.retryable
         and not _round_is_stale(last, steps)
     )
-    if run.status == "failed" and is_http_failure(run.error):
+    if run.status == "failed" and run.retryable:
         if failed_round and run.finished_at is not None and last.created_at > run.finished_at:
             return "round"
         return "run"

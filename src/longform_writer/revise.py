@@ -616,6 +616,7 @@ async def editor_pass(
                     errors.append(f"{record_label(record)}: {type(e).__name__}: {e}")
         status: RoundStatus = "ready" if proposed else ("failed" if errors else "done")
         error = "; ".join(errors) or None
+        retryable = bool(retryable_errors) and all(retryable_errors)
         repo.finish_round(
             run_id,
             round_number,
@@ -623,7 +624,8 @@ async def editor_pass(
             usage=spent.usage,
             error=error,
             provider=spent.provider,
-            keep_accepting=bool(retryable_errors) and all(retryable_errors),
+            keep_accepting=retryable,
+            retryable=retryable,
         )
         return status
 
@@ -709,6 +711,7 @@ async def _round_job(
             error=str(e) if isinstance(e, RevisionError) else f"{type(e).__name__}: {e}",
             provider=spent.provider,
             keep_accepting=retryable,
+            retryable=retryable,
         )
 
 

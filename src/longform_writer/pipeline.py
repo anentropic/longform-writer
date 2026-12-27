@@ -885,7 +885,8 @@ async def generate_run(
         raise
     except Exception as e:
         logger.exception("Run %s failed", run_id)
-        repo.set_status(run_id, "failed", error=f"{type(e).__name__}: {e}")
+        retryable = isinstance(e, ModelHTTPError) and not is_refusal_error(e)
+        repo.set_status(run_id, "failed", error=f"{type(e).__name__}: {e}", retryable=retryable)
         return
     repo.set_status(run_id, "completed")
 

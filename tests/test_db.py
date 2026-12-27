@@ -192,11 +192,17 @@ PRAGMA user_version = 1;
 
 
 def _undo_schema_29(conn: sqlite3.Connection) -> None:
-    """Store chapters as a version 28 database did: without their titles."""
-    for table in ("steps", "step_versions"):
+    """Store chapters as a version 28 database did: no titles or retryable flags."""
+    drops = (
+        ("steps", "chapter_title"),
+        ("step_versions", "chapter_title"),
+        ("runs", "retryable"),
+        ("revision_rounds", "retryable"),
+    )
+    for table, column in drops:
         columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
-        if "chapter_title" in columns:  # else undone already, to an older version
-            conn.execute(f"ALTER TABLE {table} DROP COLUMN chapter_title")
+        if column in columns:  # else undone already, to an older version
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
 
 
 def _undo_schema_28(conn: sqlite3.Connection) -> None:

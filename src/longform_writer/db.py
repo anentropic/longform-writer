@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS runs (
     settings_json TEXT NOT NULL,
     status TEXT NOT NULL,
     error TEXT,
+    retryable INTEGER NOT NULL DEFAULT 0,
     started_at TEXT,
     finished_at TEXT,
     title TEXT,
@@ -142,6 +143,7 @@ CREATE TABLE IF NOT EXISTS revision_rounds (
     reply TEXT,
     status TEXT NOT NULL,
     error TEXT,
+    retryable INTEGER NOT NULL DEFAULT 0,
     input_tokens INTEGER,
     output_tokens INTEGER,
     cache_read_tokens INTEGER,
@@ -561,6 +563,11 @@ _MIGRATIONS = {
     29: [
         "ALTER TABLE steps ADD COLUMN chapter_title TEXT",
         "ALTER TABLE step_versions ADD COLUMN chapter_title TEXT",
+        "ALTER TABLE runs ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE revision_rounds ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
+        "UPDATE runs SET retryable = 1 WHERE status = 'failed' AND error LIKE 'ModelHTTPError%'",
+        """UPDATE revision_rounds SET retryable = 1
+            WHERE status = 'failed' AND error LIKE 'ModelHTTPError%'""",
     ],
 }
 
@@ -876,16 +883,33 @@ class Repository:
             versions.setdefault(row["step_index"], []).append(_version_from_row(row))
         return [_step_from_row(row, versions.get(row["step_index"], [])) for row in rows]
 
-    def set_status(self, run_id: str, status: RunStatus, *, error: str | None = None) -> None:
+    def set_status(
+        self,
+        run_id: str,
+        status: RunStatus,
+        *,
+        error: str | None = None,
+        retryable: bool = False,
+    ) -> None:
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
-                """UPDATE runs SET status = ?, error = ?, updated_at = ?,
+                """UPDATE runs SET status = ?, error = ?, retryable = ?, updated_at = ?,
                     started_at = CASE WHEN ? = 'running' THEN COALESCE(started_at, ?)
                         ELSE started_at END,
                     finished_at = CASE WHEN ? THEN ? ELSE NULL END
                 WHERE id = ?""",
-                (status, error, now, status, now, status in _TERMINAL_STATUSES, now, run_id),
+                (
+                    status,
+                    error,
+                    int(retryable),
+                    now,
+                    status,
+                    now,
+                    status in _TERMINAL_STATUSES,
+                    now,
+                    run_id,
+                ),
             )
 
     def start_step(self, run_id: str, step_index: int) -> None:
@@ -1490,19 +1514,30 @@ class Repository:
         error: str | None = None,
         provider: str | None = None,
         keep_accepting: bool = False,
+        retryable: bool = False,
     ) -> None:
         """
         Record a round's outcome; a failed one isn't accepted on (see `_unaccept`).
 
         `keep_accepting`: a failed HTTP round may be retried, so leave the step accepting.
+        `retryable`: it failed with an HTTP error Retry can repeat.
         """
         now = _ts(_now())
         with self._connect() as conn:
             conn.execute(
-                """UPDATE revision_rounds SET status = ?, reply = ?, error = ?,
+                """UPDATE revision_rounds SET status = ?, reply = ?, error = ?, retryable = ?,
                     input_tokens = ?, output_tokens = ?, cache_read_tokens = ?, provider = ?
                 WHERE run_id = ? AND round = ?""",
-                (status, reply, error, *usage, provider, run_id, round_number),
+                (
+                    status,
+                    reply,
+                    error,
+                    int(retryable and status == "failed"),
+                    *usage,
+                    provider,
+                    run_id,
+                    round_number,
+                ),
             )
             if status == "failed" and not keep_accepting:
                 _unaccept(conn, run_id)
@@ -2120,6 +2155,7 @@ def _run_from_row(row: sqlite3.Row) -> RunRecord:
         edited_at=_parse_ts(row["edited_at"]),
         written_at=_parse_ts(row["written_at"]),
         custom_title=row["custom_title"],
+        retryable=bool(row["retryable"]),
     )
 
 
@@ -2149,6 +2185,7 @@ def _round_from_row(row: sqlite3.Row, edits: list[RevisionEdit]) -> RevisionRoun
         min_p=row["min_p"],
         redo_of=row["redo_of"],
         editor_style=cast("EditorStyle | None", row["editor_style"]),
+        retryable=bool(row["retryable"]),
     )
 
 

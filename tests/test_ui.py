@@ -20,12 +20,7 @@ from longform_writer.db import Repository
 from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory, StepEdit
 from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
-from longform_writer.pipeline import (
-    build_history,
-    is_http_failure,
-    plan_steps,
-    sees_full_previous_story,
-)
+from longform_writer.pipeline import build_history, plan_steps, sees_full_previous_story
 from longform_writer.publish import Published, PublishError
 from longform_writer.reader import page_html
 from longform_writer.ui import (
@@ -3396,11 +3391,13 @@ class TestRevise:
                 number,
                 status="failed",
                 error="ModelHTTPError: status_code: 402, model_name: rev/model",
+                retryable=True,
             )
             repo.set_status(
                 "run1",
                 "failed",
                 error="ModelHTTPError: status_code: 402, model_name: run/model",
+                retryable=True,
             )
 
             handler(app, "retry_request")("run1")
@@ -3420,6 +3417,7 @@ class TestRevise:
                 "run1",
                 "failed",
                 error="ModelHTTPError: status_code: 402, model_name: run/model",
+                retryable=True,
             )
             with sqlite3.connect(repo.path) as conn:
                 conn.execute(
@@ -3432,6 +3430,7 @@ class TestRevise:
                 number,
                 status="failed",
                 error="ModelHTTPError: status_code: 402, model_name: rev/model",
+                retryable=True,
             )
 
             handler(app, "retry_request")("run1")
@@ -4192,7 +4191,9 @@ def test_retry_kind_prefers_the_latest_failed_request(
     steps = repo.get_steps("run1")
     repo.set_status("run1", "completed")
     number = repo.start_round("run1", "chat", "rev/model", request="Fix.")
-    repo.finish_round("run1", number, status="failed", error="ModelHTTPError: status_code: 402")
+    repo.finish_round(
+        "run1", number, status="failed", error="ModelHTTPError: status_code: 402", retryable=True
+    )
     run = repo.get_run("run1")
     assert run is not None
     assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) == "round"
@@ -4205,7 +4206,7 @@ def test_retry_kind_prefers_the_latest_failed_request(
     assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) is None
 
     # a run that failed over HTTP after the old round retries the run instead
-    repo.set_status("run1", "failed", error="ModelHTTPError: status_code: 500")
+    repo.set_status("run1", "failed", error="ModelHTTPError: status_code: 500", retryable=True)
     run = repo.get_run("run1")
     assert run is not None
     assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) == "run"
@@ -4219,13 +4220,41 @@ def test_retry_kind_ignores_refusals_and_cancelled_runs(
     repo.set_status("run1", "failed", error="RefusedError: refused by model's safety filter")
     run = repo.get_run("run1")
     assert run is not None
-    assert not is_http_failure(run.error)
+    assert not run.retryable
     assert _retry_kind(run, steps, [], active=False) is None
     repo.set_status("run1", "failed", error="cancelled")
     run = repo.get_run("run1")
     assert run is not None
     assert _retry_kind(run, steps, [], active=False) is None
-    repo.set_status("run1", "failed", error="ModelHTTPError: status_code: 402")
+    repo.set_status("run1", "failed", error="ModelHTTPError: status_code: 402", retryable=True)
     run = repo.get_run("run1")
     assert run is not None and _retry_kind(run, steps, [], active=False) == "run"
     assert _retry_kind(run, steps, [], active=True) is None
+
+
+def test_retry_uses_the_recorded_failure_kind_not_error_text(
+    repo: Repository, workspace: Workspace
+) -> None:
+    create_run(repo, workspace)
+    steps = repo.get_steps("run1")
+    repo.set_status("run1", "completed")
+    number = repo.start_round("run1", "chat", "rev/model", request="Fix.")
+    repo.finish_round(
+        "run1",
+        number,
+        status="failed",
+        error="Chapter Four - Safety Net: ModelHTTPError: status_code: 402",
+        retryable=True,
+    )
+    run = repo.get_run("run1")
+    assert run is not None
+    assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) == "round"
+    number = repo.start_round("run1", "chat", "rev/model", request="Fix.")
+    repo.finish_round(
+        "run1",
+        number,
+        status="failed",
+        error="Chapter Four - Refuse Heap: refused by model: ModelHTTPError: status_code: 402",
+        retryable=False,
+    )
+    assert _retry_kind(run, steps, repo.get_rounds("run1"), active=False) is None

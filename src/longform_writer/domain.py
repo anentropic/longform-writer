@@ -370,6 +370,8 @@ class RevisionRound:
     redo_of: int | None = None
     # an editor pass's style (None: each chapter's editor's own)
     editor_style: EditorStyle | None = None
+    # failed with an HTTP error Retry can repeat (not a refusal or other failure)
+    retryable: bool = False
 
 
 @dataclass(frozen=True)
@@ -570,3 +572,5 @@ class RunRecord:
     teaser: str | None = None
     synopsis: str | None = None
     author_notes: str | None = None
+    # failed with an HTTP error Retry can repeat (not a refusal or other failure)
+    retryable: bool = False
