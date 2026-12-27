@@ -3306,6 +3306,33 @@ class TestRevise:
         finally:
             jobs.shutdown()
 
+    def test_a_partly_finished_editor_pass_can_still_be_retried(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        attempts = 0
+
+        def edits(_message: str) -> Edits:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ModelHTTPError(402, "ed/model")
+            return []
+
+        app, jobs = self.finished_app(repo, workspace, FakeLLM(edits=edits))
+        try:
+            repo.review_step("run1", 4)
+            send(app, EDITOR, [3, 4], "", "ed/model")
+            jobs.wait("run1", timeout=10)
+            rounds = repo.get_rounds("run1")
+            assert rounds[0].status == "failed" and "ModelHTTPError" in (rounds[0].error or "")
+            # the editor left Chapter 2 in review an unchanged editor version
+            versions = repo.get_steps("run1")[3].versions
+            assert versions[-1].source == "editor"
+            assert versions[-1].output == versions[-2].output
+            assert rendered(app)["retry"].visible
+        finally:
+            jobs.shutdown()
+
     def test_retry_a_failed_rewrite(self, repo: Repository, workspace: Workspace) -> None:
         attempts = 0
 
