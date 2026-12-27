@@ -361,6 +361,27 @@ class TestSettingLoreReview:
         assert "- The Order of the Bell:\n  - Founded after the flood (ch. 2)\n" in formatted
         assert review_lore(formatted) == review
 
+    def test_other_blocks_and_next_line_bold_topics_are_kept(self) -> None:
+        text = (
+            "**Places**\n\n> Disputed: the sea is sweet.\n\n- The tower.\n\n"
+            "**People**\nThe harbour master.\n\n"
+            "**Contradictions**\n\nIntro paragraph.\n\n"
+            "- The sea is salt.\n- The bell is bronze."
+        )
+        review = review_lore(text)
+        assert review.entries == (
+            SettingLoreEntry("Places", "> Disputed: the sea is sweet."),
+            SettingLoreEntry("Places", "The tower."),
+            SettingLoreEntry("People", "The harbour master."),
+        )
+        assert review.conflicts == (
+            "Intro paragraph.",
+            "The sea is salt.",
+            "The bell is bronze.",
+        )
+        formatted = format_lore(list(review.entries), list(review.conflicts))
+        assert review_lore(formatted) == review
+
     def test_decide_review_curates_and_resolves_every_way(self) -> None:
         entries = [
             EntryDecision(SettingLoreEntry("Places", "The tower."), True, " The old tower. "),
@@ -954,6 +975,34 @@ class TestLoreReviewTab:
         assert (again.run_id, again.text, again.accepted) == ("outside", ADDED, False)
         repo.accept_setting_lore("outside", pending.step_index, expected=pending.text, output=ADDED)
         assert [a.run_id for a in repo.setting_additions(setting.id)] == ["outside"]
+
+    @pytest.mark.anyio
+    async def test_deleting_a_setting_clears_review_required_for_its_stories(
+        self, repo: Repository, setting_workspace: Workspace
+    ) -> None:
+        setting = Setting("World", canon="The sea is sweet.")
+        repo.save_setting(setting)
+        await generate_run(new_run(repo, setting_workspace, "outside", None), repo, setting_llm())
+        manager = JobManager(repo, setting_llm(), max_concurrent=1)
+        try:
+            app = build_app(setting_workspace, repo, manager)
+            handler(app, "attach_story")(setting.id, "outside")
+            manager.wait("outside", timeout=10)
+            step = repo.get_steps("outside")[-1]
+            assert (step.status, step.review_required) == ("review", True)
+            handler(app, "delete_setting")(setting.id, setting.id)
+            assert repo.get_setting(setting.id) is None
+            cleared = repo.get_steps("outside")[-1]
+            assert (cleared.status, cleared.review_required) == ("review", False)
+            # the Write tab can now accept it, so the story can finish without a setting
+            handler(app, "accept_review")("outside")
+            manager.wait("outside", timeout=10)
+        finally:
+            manager.shutdown()
+        run = repo.get_run("outside")
+        assert run is not None and run.status == "completed"
+        done = repo.get_steps("outside")[-1]
+        assert (done.status, done.output, done.review_required) == ("done", ADDED, False)
 
     @pytest.mark.anyio
     async def test_attached_story_lore_steps_review_one_at_a_time(

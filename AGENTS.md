@@ -173,11 +173,12 @@ Private Python application (not a published library). Docs live in README.md onl
   `ui._accept_lore_review`) curates entries, resolves contradictions, and may revise earlier
   additions; `repo.accept_setting_lore` is the atomic guard (open rounds, pending revisions,
   stale drafts/additions, idle runs) and saves new manual versions. The Write tab refuses to
-  accept a `review_required` `setting_lore` directly. Both lore steps' prompts, and
+  accept a `review_required` `setting_lore` directly; deleting its setting
+  (`repo.delete_setting`) clears the mark for its stories. Both lore steps' prompts, and
   `prompts/lore_brief.md` (the plan's, before any chapter: `ui._contradictions`), end with a
   bold **Contradictions** section that `lore.contradictions` parses for the Write tab's
-  Contradictions with the lore accordion and its button (`use_contradictions`): keep them in
-  sync
+  Contradictions with the lore accordion and its button (`use_contradictions`), and
+  `setting_review` parses for the Lore tab's review: keep them in sync
 - The `type: story_lore` step (after the chapters; kind `story_lore`, `pipeline.story_lore`)
   records what the chapters established about the world. `ui._sequel_background` puts it in a
   sequel's background under `prompts.STORY_LORE_HEADING`, and `prompts/story_lore.md` has the
