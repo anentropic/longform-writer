@@ -20,7 +20,12 @@ from longform_writer.db import Repository
 from longform_writer.domain import Finalise, Genre, NewRun, PreviousStory, StepEdit
 from longform_writer.editor import REDO_ONLY
 from longform_writer.jobs import JobManager
-from longform_writer.pipeline import build_history, plan_steps, sees_full_previous_story
+from longform_writer.pipeline import (
+    build_history,
+    is_http_failure,
+    plan_steps,
+    sees_full_previous_story,
+)
 from longform_writer.publish import Published, PublishError
 from longform_writer.reader import page_html
 from longform_writer.ui import (
@@ -41,7 +46,6 @@ from longform_writer.ui import (
     _comment_box,
     _fingerprint,
     _guidance_slots,
-    _is_http_failure,
     _redo_box,
     _retry_kind,
     _round_title,
@@ -4215,7 +4219,7 @@ def test_retry_kind_ignores_refusals_and_cancelled_runs(
     repo.set_status("run1", "failed", error="RefusedError: refused by model's safety filter")
     run = repo.get_run("run1")
     assert run is not None
-    assert not _is_http_failure(run.error)
+    assert not is_http_failure(run.error)
     assert _retry_kind(run, steps, [], active=False) is None
     repo.set_status("run1", "failed", error="cancelled")
     run = repo.get_run("run1")
