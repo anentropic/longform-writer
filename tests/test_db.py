@@ -191,8 +191,16 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_29(conn: sqlite3.Connection) -> None:
+    """Store steps as a version 28 database did: without a persistent review mark."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(steps)")}
+    if "review_required" in columns:  # else undone already, to an older version
+        conn.execute("ALTER TABLE steps DROP COLUMN review_required")
+
+
 def _undo_schema_28(conn: sqlite3.Connection) -> None:
     """Store rounds as a version 27 database did: without an editor pass's style."""
+    _undo_schema_29(conn)
     columns = {row[1] for row in conn.execute("PRAGMA table_info(revision_rounds)")}
     if "editor_style" in columns:  # else undone already, to an older version
         conn.execute("ALTER TABLE revision_rounds DROP COLUMN editor_style")

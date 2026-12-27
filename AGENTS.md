@@ -164,10 +164,20 @@ Private Python application (not a published library). Docs live in README.md onl
   sets a copy's `adds_to_setting` off. The Lore tab's Add story (`attach_story`) sets a
   finished run without lore in one (`repo.attach_to_setting`, its `Lore.attached` set, so
   the Summary says only the lore steps read it) and plans and runs its `setting_lore` step
-  through `plan_completion`. Both lore steps' prompts, and `prompts/lore_brief.md` (the
-  plan's, before any chapter: `ui._contradictions`), end with a bold **Contradictions**
-  section that `lore.contradictions` parses for the Write tab's Contradictions with the lore
-  accordion and its button (`use_contradictions`): keep them in sync
+  through `plan_completion`. `load_setting(..., allow_empty=True)` admits only a setting
+  with no folder, canon or additions; `with_attached_lore` puts the full lore on the first
+  lore step, or `NO_SETTING_LORE_YET` on `setting_lore` alone. The appended `setting_lore` is
+  marked `steps.review_required` (`repo.set_review_required`), so `_process_step` pauses it
+  in review whatever the run's mode (even after Cancel review + Continue). The Lore tab's
+  review (`repo.pending_setting_lore`, `setting_review.review_lore`/`decide_review`,
+  `ui._accept_lore_review`) curates entries, resolves contradictions, and may revise earlier
+  additions; `repo.accept_setting_lore` is the atomic guard (open rounds, pending revisions,
+  stale drafts/additions, idle runs) and saves new manual versions. The Write tab refuses to
+  accept a `review_required` `setting_lore` directly. Both lore steps' prompts, and
+  `prompts/lore_brief.md` (the plan's, before any chapter: `ui._contradictions`), end with a
+  bold **Contradictions** section that `lore.contradictions` parses for the Write tab's
+  Contradictions with the lore accordion and its button (`use_contradictions`): keep them in
+  sync
 - The `type: story_lore` step (after the chapters; kind `story_lore`, `pipeline.story_lore`)
   records what the chapters established about the world. `ui._sequel_background` puts it in a
   sequel's background under `prompts.STORY_LORE_HEADING`, and `prompts/story_lore.md` has the
