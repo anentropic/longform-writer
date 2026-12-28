@@ -109,6 +109,7 @@ from longform_writer.revise import (
     copy_story,
     default_targets,
     edit_fit,
+    edit_summary,
     editor_pass,
     parts_label,
     reopen_round,
@@ -2901,10 +2902,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if not text_changed and not title_changed:
                     gr.Info("No changes to save")
                     return loaded
-                if not text_changed and record.status == "done":
-                    repo.set_chapter_title(run.id, record.step.index, wanted_title)
-                    gr.Info(f"Saved the title of {label}")
-                    return loaded._replace(chapter_title=wanted_title)
+                # a title alone is a version too (kept in its history, as a round's retitle is)
                 parsed = parse_finalise(output) if record.step.kind == "title" else None
                 if isinstance(parsed, str) and record.status == "done":
                     raise gr.Error(f"Can't save {label}: {parsed}")
@@ -4046,7 +4044,8 @@ def _round_messages(r: RevisionRound, steps: Sequence[StepRecord]) -> list[dict[
     """A round in the chat: its request, then its reply, with its edits and what became of them."""
     labels = {s.step.index: record_label(s) for s in steps}
     edits = "\n".join(
-        f"- #{e.number} {labels.get(e.step_index, '?')}: {e.edit.reason} {_EDIT_ICONS[e.status]}"
+        f"- #{e.number} {edit_summary(labels.get(e.step_index, '?'), e.edit)} "
+        f"{_EDIT_ICONS[e.status]}"
         for e in r.edits
     )
     messages: list[dict[str, Any]] = []
@@ -4163,13 +4162,15 @@ def _round_html(r: RevisionRound, steps: Sequence[StepRecord]) -> str:
         text = (text_as_of(record, r.created_at) if record else None) or ""
         comment = f" · “{html.escape(e.comment)}”" if e.comment else ""
         parts.append(
-            f"<p>#{e.number} {html.escape(e.edit.reason)} · "
+            f"<p>#{e.number} {_TITLE_MARK if e.edit.title else ''}"
+            f"{html.escape(e.edit.reason)} · "
             f"{_EDIT_STATUS_LABELS[e.status]}{comment}</p>{edit_diff_html(text, e.edit)}"
         )
     return "".join(parts)
 
 
 _TOKENS = re.compile(r"\s+|\S+")
+_TITLE_MARK = "New title: "  # starts a chapter title edit's label
 _DIFF_CONTEXT = 150
 
 
@@ -4179,8 +4180,12 @@ def edit_diff_html(text: str, edit: StepEdit) -> str:
 
     Words the edit removes are highlighted in the before (`<del class="diff-del">`), words it
     adds in the after (`<ins class="diff-ins">`); a cut shows `[cut]` in the after. Context
-    is `<span class="diff-context">` (styled in style.css); everything is escaped.
+    is `<span class="diff-context">` (styled in style.css); everything is escaped. A title
+    edit's before is the title it replaces (`(untitled)` if none), with no context.
     """
+    if edit.title:
+        edit = replace(edit, find=edit.find or "(untitled)")
+        text = edit.find
     start = text.find(edit.find)
     lead = trail = ""
     if start >= 0:
@@ -4285,13 +4290,15 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
             problem = fit.get(proposed.number)
             with gr.Group():
                 _edit_card(
-                    f"#{proposed.number} {proposed.edit.reason}"
+                    f"#{proposed.number} {_TITLE_MARK if proposed.edit.title else ''}"
+                    f"{proposed.edit.reason}"
                     + (f" ⚠️ no longer fits: edit {problem}" if problem else ""),
                     proposed.number,
                     ticked,
                     redo,
                     applying=problem is None,
-                    diff=edit_diff_html(record.output or "" if record else "", proposed.edit),
+                    # the text it applies to: the latest version, for the step in review
+                    diff=edit_diff_html(record.latest_text or "" if record else "", proposed.edit),
                 )
 
 

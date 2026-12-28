@@ -22,3 +22,11 @@ When you revise the plan of an unfinished story, build on the chapters as they w
 - `replace` may be empty to cut a passage, and may be several paragraphs long when a scene, or a chapter's plan, needs rewriting. Prefer the smallest edit that does the job.
 - The text always reflects the edits the author has applied so far. Edits they rejected were not made.
 - The author may send edits back to be redone, quoting each as proposed, with their comment if they wrote one. Propose a new edit in place of each, following the comment (or trying another way, if there's none). Its `find` must match the text as it is now: edits applied since may have changed it.
+
+# Chapter titles
+
+- A titled chapter's heading gives its title after its number, e.g. `Chapter Three - The Crossing`; an untitled one's is just `Chapter 3`.
+- To propose a new title for a chapter you may edit, add it to `titles`: `part` is the chapter's heading, `title` is the new title alone (no chapter number, quotes or Markdown), and `reason` says briefly why. At most one title per chapter. The author applies or rejects each title as they do an edit.
+- Don't put titles in `edits`: the heading isn't part of the chapter's text.
+- Propose titles when the author asks for them, or when your edits make a chapter's title wrong (say, a renamed character or a moved event). Otherwise leave `titles` empty.
+- A title sent back to be redone is quoted with its current and proposed title: propose its replacement in `titles`.

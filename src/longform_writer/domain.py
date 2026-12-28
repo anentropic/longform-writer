@@ -147,6 +147,8 @@ class StepEdit:
     find: str
     replace: str
     reason: str
+    # a chapter title edit: `find` is the title it replaces ('' if untitled), not prose
+    title: bool = False
 
 
 @dataclass(frozen=True)
@@ -245,6 +247,24 @@ class StepRecord:
         """Its latest version's text (a pending one's is still to come), else its output."""
         texts = [v.output for v in self.versions if v.output is not None]
         return texts[-1] if texts else self.output
+
+    @property
+    def text_changes(self) -> list[StepVersion]:
+        """
+        Its versions but those that only retitled it (the same text as before, a new title).
+
+        A retitle doesn't make the steps written from it stale: their text still follows.
+        """
+        changes: list[StepVersion] = []
+        last: StepVersion | None = None
+        for v in self.versions:
+            if v.output is None:
+                changes.append(v)
+                continue
+            if not (last and v.output == last.output and v.chapter_title != last.chapter_title):
+                changes.append(v)
+            last = v
+        return changes
 
     @property
     def lineage(self) -> list[StepVersion]:

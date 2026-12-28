@@ -31,6 +31,7 @@ from pydantic_ai.exceptions import ContentFilterError, ModelHTTPError, Unexpecte
 
 from longform_writer.chapters import (
     TITLE_DECORATION,
+    normalize_title,
     record_label,
     word_number_value,
 )
@@ -80,6 +81,7 @@ if TYPE_CHECKING:
         RunRecord,
         RunStatus,
         StepRecord,
+        StepVersion,
     )
     from longform_writer.llm import ModelFactory
 
@@ -106,27 +108,51 @@ class PartEdit(Edit):
     )
 
 
+class TitleEdit(CheckedModel):
+    part: str = Field(description="The heading of the chapter this retitles, e.g. `Chapter 3`")
+    title: str = Field(
+        description="The chapter's new title alone: no chapter number, quotes or Markdown"
+    )
+    reason: str = Field(description="Briefly, why this title suits the chapter better")
+
+
 class ReviseReply(CheckedModel):
     message: str = Field(description="What you say to the author")
     edits: list[PartEdit] = Field(
         description="Edits you propose; empty when you're only discussing the story"
     )
+    titles: list[TitleEdit] = Field(
+        default_factory=list[TitleEdit],
+        description="New chapter titles you propose, at most one per chapter; usually empty",
+    )
 
 
-# deps: the current text of each part the reply may edit, by its heading (the step's label),
-# which the validator checks edits against
+@dataclass(frozen=True)
+class ReviseParts:
+    """What a chat reply may edit, which the validator checks its edits against."""
+
+    # the current text of each part, by its heading (the step's label)
+    texts: Mapping[str, str]
+    # the chapters among them, by heading: their current title (None: untitled)
+    titles: Mapping[str, str | None]
+
+
 revise_agent = Agent(
-    output_type=ReviseReply, deps_type=dict[str, str], name="longform-reviser", retries=2
+    output_type=ReviseReply, deps_type=ReviseParts, name="longform-reviser", retries=2
 )
 
 
 @revise_agent.output_validator
-def _check_reply(ctx: RunContext[dict[str, str]], reply: ReviseReply) -> ReviseReply:
-    if problems := reply_problems(ctx.deps, reply.edits):
+def _check_reply(ctx: RunContext[ReviseParts], reply: ReviseReply) -> ReviseReply:
+    problems = reply_problems(ctx.deps.texts, reply.edits) + title_problems(
+        ctx.deps.titles, reply.titles
+    )
+    if problems:
         raise ModelRetry(
             "Some edits can't be applied. Each edit must name a part you may edit, and its "
             "`find` must be copied exactly from that part, occur in it only once, and not "
-            "overlap another edit's. Fix these and send your full reply again:\n"
+            "overlap another edit's. Each title must name a chapter you may edit, once, and "
+            "be a new title. Fix these and send your full reply again:\n"
             + "\n".join(f"- {p}" for p in problems)
         )
     return reply
@@ -195,6 +221,100 @@ def reply_problems(parts: Mapping[str, str], edits: Sequence[PartEdit]) -> list[
         found = check_edits(parts[part], [edits[i] for i in indices], where=part)
         problems.update({indices[i]: f"in {part} {p}" for i, p in found.items()})
     return [f"edit {index + 1} {problems[index]}" for index in sorted(problems)]
+
+
+def title_problems(chapters: Mapping[str, str | None], titles: Sequence[TitleEdit]) -> list[str]:
+    """
+    Why each of a reply's new titles can't be proposed, numbered by its place in the reply.
+
+    `chapters` are the chapters it may retitle, by heading, with their current titles.
+    """
+    problems: list[str] = []
+    retitled: set[str] = set()
+    for index, proposed in enumerate(titles, 1):
+        part = resolve_part(chapters, proposed.part)
+        title = normalize_title(proposed.title)
+        if part is None:
+            allowed = ", ".join(chapters) or "none"
+            why = f"retitles {proposed.part!r}, not a chapter you may edit (you may: {allowed})"
+        elif title is None:
+            why = "is empty"
+        elif _numbered(title, part_chapter(part)):
+            why = f"starts with its chapter number ({title!r}): give the title alone"
+        elif title == chapters[part]:
+            why = f"is already the title of {part}"
+        elif part in retitled:
+            why = f"retitles {part} again: propose one title per chapter"
+        else:
+            retitled.add(part)
+            continue
+        problems.append(f"title {index} {why}")
+    return problems
+
+
+# a number, then a separator and a space, starting a title: e.g. `Chapter Three - ` or `3: `
+_NUMBERED_TITLE = re.compile(r"^((?:chapter\s+)?[\w-]+)\s*[-–—:.]\s+\S", re.I)
+
+
+def _numbered(title: str, number: int | None) -> bool:
+    """
+    Whether a title starts with its chapter's `number`, e.g. `Chapter Three - Storm`.
+
+    Only its own number: `1984: Again` or `9:15 to Yuma` is a title.
+    """
+    match = _NUMBERED_TITLE.match(title)
+    return number is not None and match is not None and _chapter_ref(match[1]) == number
+
+
+def title_edit(current: str | None, proposed: TitleEdit) -> StepEdit:
+    """A proposed title as an edit of the chapter's `current` title (None: untitled)."""
+    return StepEdit(
+        find=current or "",
+        replace=normalize_title(proposed.title) or "",
+        reason=proposed.reason,
+        title=True,
+    )
+
+
+def check_step_edits(
+    text: str, title: str | None, edits: Sequence[StepEdit], *, where: str = "the chapter"
+) -> dict[int, str]:
+    """
+    Edits that can't be applied to a step, by index, as `check_edits`, title edits included.
+
+    A title edit must replace the chapter's title as it is now (`title`), and only one may.
+    """
+    prose = [(i, e) for i, e in enumerate(edits) if not e.title]
+    found = check_edits(text, [e for _, e in prose], where=where)
+    problems = {prose[j][0]: problem for j, problem in found.items()}
+    retitled = False
+    for index, edit in enumerate(edits):
+        if not edit.title:
+            continue
+        if edit.find != (title or ""):
+            problems[index] = f"(title {edit.find or '(none)'!r}): the title has changed since"
+        elif retitled:
+            problems[index] = "(title): another edit retitles it"
+        else:
+            retitled = True
+    return problems
+
+
+def apply_step_edits(
+    text: str, title: str | None, edits: Sequence[StepEdit]
+) -> tuple[str, str | None]:
+    """A step's text and title with edits `check_step_edits` accepted applied."""
+    for edit in edits:
+        if edit.title:
+            title = normalize_title(edit.replace)
+    return apply_edits(text, [e for e in edits if not e.title]), title
+
+
+def edit_summary(label: str, edit: StepEdit) -> str:
+    """An edit in a line, e.g. `Chapter 3: tighter` or `Chapter 3: new title “X”: why`."""
+    if edit.title:
+        return f"{label}: new title “{edit.replace}”: {edit.reason}"
+    return f"{label}: {edit.reason}"
 
 
 def chapters_of(steps: Sequence[StepRecord]) -> dict[int, StepRecord]:
@@ -326,13 +446,16 @@ def chat_history(
         if done.kind != "chat" or done.status != "done":
             continue
         if done.reply:
+            # chapters headed with their titles as they were then, as the turn was sent
+            then = [record_as_of(r, done.created_at) for r in steps]
+            labels_then = {r.step.index: record_label(r) for r in then}
             proposed = "".join(
-                f"\n{e.number}. {labels.get(e.step_index, '?')}: {e.edit.reason}"
+                f"\n{e.number}. {edit_summary(labels_then.get(e.step_index, '?'), e.edit)}"
                 for e in done.edits
             )
             reply = done.reply + (f"\n\nProposed edits:{proposed}" if proposed else "")
             note = decision_note(list(last.values()), reconsidered, labels)
-            request = note + targets_note(done, steps) + (done.request or "")
+            request = note + targets_note(done, then) + (done.request or "")
             history.append(ModelRequest(parts=[UserPromptPart(content=request)]))
             history.append(ModelResponse(parts=[TextPart(content=reply)]))
             last, last_round, reconsidered = {e.number: e for e in done.edits}, done.round, []
@@ -344,6 +467,21 @@ def chat_history(
                 else:
                     reconsidered.append(e)
     return history, decision_note(list(last.values()), reconsidered, labels)
+
+
+def record_as_of(record: StepRecord, when: datetime) -> StepRecord:
+    """
+    A chapter's record as of `when`, for its label then: its versions so far, and its title.
+
+    Its status and output stay current. Other steps are returned as they are.
+    """
+    if record.step.kind != "chapter":
+        return record
+    return replace(
+        record,
+        chapter_title=title_as_of(record, when),
+        versions=[v for v in record.versions if v.created_at <= when],
+    )
 
 
 def _reopened_origins(rounds: Sequence[RevisionRound]) -> dict[tuple[int, int], tuple[int, int]]:
@@ -386,7 +524,7 @@ def decision_note(
     ]
     notes = [f"(Of your last edits: {'; '.join(parts)}.)"] if parts else []
     if named := [
-        f"{(labels or {}).get(e.step_index, '?')}: {e.edit.reason} ({groups[e.status]})"
+        f"{edit_summary((labels or {}).get(e.step_index, '?'), e.edit)} ({groups[e.status]})"
         for e in reconsidered
         if e.status in groups
     ]:
@@ -453,7 +591,14 @@ async def revise_story(
                         model=model,
                         message_history=history,
                         instructions=instructions,
-                        deps={label: r.latest_text or "" for label, r in editable.items()},
+                        deps=ReviseParts(
+                            texts={label: r.latest_text or "" for label, r in editable.items()},
+                            titles={
+                                label: r.display_title
+                                for label, r in editable.items()
+                                if r.step.kind == "chapter"
+                            },
+                        ),
                         model_settings=settings,
                     ),
                     run.settings,
@@ -487,8 +632,13 @@ async def revise_story(
             part = resolve_part(editable, e.part)
             assert part is not None  # the validator saw to it
             edits.append((editable[part].step.index, StepEdit(e.find, e.replace, e.reason)))
+        for t in reply.titles:
+            part = resolve_part(editable, t.part)
+            assert part is not None  # the validator saw to it
+            record = editable[part]
+            edits.append((record.step.index, title_edit(record.display_title, t)))
         repo.add_round_edits(run_id, round_number, edits)
-        status: RoundStatus = "ready" if reply.edits else "done"
+        status: RoundStatus = "ready" if edits else "done"
         repo.finish_round(
             run_id,
             round_number,
@@ -737,6 +887,7 @@ def apply_decisions(
     _check_exclusive(ticked, redo)
     steps = repo.get_steps(run_id)
     outputs = {r.step.index: r.latest_text or "" for r in steps}
+    titles = {r.step.index: r.display_title for r in steps}
     statuses: dict[int, EditStatus] = {}
     by_step: dict[int, list[RevisionEdit]] = {}
     for proposed in current.edits:
@@ -747,14 +898,18 @@ def apply_decisions(
         else:
             statuses[proposed.number] = "rejected"
     updates: list[tuple[int, str, list[StepEdit]]] = []
+    retitled: dict[int, str | None] = {}
     for step_index, proposals in by_step.items():
         text = outputs.get(step_index, "")
-        problems = check_edits(text, [p.edit for p in proposals])
+        problems = check_step_edits(text, titles.get(step_index), [p.edit for p in proposals])
         good = [p.edit for i, p in enumerate(proposals) if i not in problems]
         for i, proposal in enumerate(proposals):
             statuses[proposal.number] = "stale" if i in problems else "applied"
         if good:
-            updates.append((step_index, apply_edits(text, good), good))
+            text, title = apply_step_edits(text, titles.get(step_index), good)
+            updates.append((step_index, text, good))
+            if any(e.title for e in good):
+                retitled[step_index] = title
     if current.kind == "editor":  # so Accept doesn't run the editor over it again
         changed = {index for index, _, _ in updates}
         updates += [
@@ -771,6 +926,7 @@ def apply_decisions(
         statuses=statuses,
         updates=updates,
         comments={n: c.strip() for n, c in redo.items() if c.strip()},
+        titles=retitled,
     )
     return statuses
 
@@ -866,12 +1022,15 @@ def edit_fit(current: RevisionRound, steps: Sequence[StepRecord]) -> dict[int, s
     Checked per chapter in proposal order, like `apply_decisions` will.
     """
     outputs = {r.step.index: r.latest_text or "" for r in steps}
+    titles = {r.step.index: r.display_title for r in steps}
     by_step: dict[int, list[RevisionEdit]] = {}
     for proposed in current.edits:
         by_step.setdefault(proposed.step_index, []).append(proposed)
     fit: dict[int, str | None] = {}
     for step_index, proposals in by_step.items():
-        problems = check_edits(outputs.get(step_index, ""), [p.edit for p in proposals])
+        problems = check_step_edits(
+            outputs.get(step_index, ""), titles.get(step_index), [p.edit for p in proposals]
+        )
         fit.update({p.number: problems.get(i) for i, p in enumerate(proposals)})
     return dict(sorted(fit.items()))
 
@@ -884,13 +1043,22 @@ def text_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> s
     whose versions all came later gives None: it was revised before the text it replaced
     was kept (schema 6), so its text from then is lost.
     """
+    if (version := _version_as_of(record, when, before=before)) is not None:
+        return version.output
+    return None if any(v.output is not None for v in record.versions) else record.output or ""
+
+
+def _version_as_of(record: StepRecord, when: datetime, *, before: bool) -> StepVersion | None:
+    """A step's latest version with text by `when` (just before it, with `before`), if any."""
     kept = [v for v in record.versions if v.output is not None]
-    earlier = [
-        v.output for v in kept if v.created_at < when or (not before and v.created_at == when)
-    ]
-    if earlier:
-        return earlier[-1]
-    return None if kept else record.output or ""
+    earlier = [v for v in kept if v.created_at < when or (not before and v.created_at == when)]
+    return earlier[-1] if earlier else None
+
+
+def title_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> str | None:
+    """A chapter's title at `when`, from the version `text_as_of` reads (else its own)."""
+    version = _version_as_of(record, when, before=before)
+    return version.chapter_title if version is not None else record.chapter_title
 
 
 def retry_round(repo: Repository, run_id: str, round_number: int) -> int:
@@ -978,12 +1146,19 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
             f"Can't restore: the text of {', '.join(lost)} from before round {round_number} "
             "wasn't kept (it was revised before version history kept original text)"
         )
+    # every title change since is a version (backfill fills in the untitled ones as well)
+    titles = {
+        r.step.index: title_as_of(r, applied_at, before=True)
+        for r in steps
+        if r.step.kind == "chapter"
+    }
     updates = [
         (r.step.index, text)
         for r in steps
-        if (text := then[r.step.index]) is not None and text != r.output
+        if (text := then[r.step.index]) is not None
+        and (text != r.output or titles.get(r.step.index, r.chapter_title) != r.chapter_title)
     ]
-    repo.restore_steps(run_id, round_number, updates)
+    repo.restore_steps(run_id, round_number, updates, titles)
     return len(updates)
 
 
@@ -1004,7 +1179,7 @@ def stale_after_chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
             v.created_at > record.finished_at
             for r in steps
             if r.step.kind == "chapter"
-            for v in r.versions
+            for v in r.text_changes
         )
     ]
 

@@ -209,7 +209,16 @@ Private Python application (not a published library). Docs live in README.md onl
   (`_editable`): its edits apply to its latest version (`StepRecord.latest_text`), which
   `apply_round`/`restore_steps` don't make its output (`_set_done_output`): Accept does. Chat
   edits name their step by label (`PartEdit.part`), and each user turn starts with
-  `targets_note`; `story_context` shows the step in review only to a round that may edit it.
+  `targets_note`; a chat reply's `titles` (`TitleEdit`) propose chapter titles, stored as
+  title edits (`StepEdit.title`: `find` the title replaced, '' if untitled), checked and
+  applied with prose edits by `check_step_edits`/`apply_step_edits` (and `apply_round`'s
+  `titles`). Every title change is a version (backfill's `set_chapter_title` fills in the
+  untitled ones), so `restore_before_round` restores titles by `title_as_of`. A retitle (a
+  round's, or the Edit tab's title-only save) is a version with the same text: staleness
+  checks (`changed_since_draft`, `stale_after_chapters`) read `StepRecord.text_changes`,
+  which leaves those out. `chat_history` labels replayed turns with chapters' titles as
+  they were then (`record_as_of`). `story_context` shows the step in review only to a
+  round that may edit it.
   Mid-run, edits to the plan shape the chapters still to come; review (and Continue) waits
   while a round is open, and `changed_since_draft` flags a step (in review, or done in the
   Steps tab) drafted before an earlier step's accepted text changed. Rounds run via

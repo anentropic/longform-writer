@@ -191,8 +191,47 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_31(conn: sqlite3.Connection) -> None:
+    """Store proposed edits as a version 30 database did: none of them a chapter title's."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(revision_edits)")}
+    if "title" in columns:  # else undone already, to an older version
+        conn.execute("ALTER TABLE revision_edits DROP COLUMN title")
+
+
+def test_upgrade_from_30_adds_title_edits(tmp_path: Path, workspace: Workspace) -> None:
+    path = tmp_path / "v30.db"
+    repo = Repository(path)
+    create_run(repo, workspace)
+    number = repo.start_round("run1", "chat", "rev/model", request="Tighter.")
+    repo.add_round_edits("run1", number, [(3, StepEdit("a", "b", "R."))])
+    # chapter 1 backfilled as schema 30 did, on its latest version only; chapter 2 written
+    # titled, then its title removed by hand
+    for version in (1, 2):
+        repo.add_version("run1", 3, source="writer", model_id="m", output=f"v{version}.")
+    repo.promote_step("run1", 3, output="v2.")
+    repo.add_version("run1", 4, source="writer", model_id="m", output="a.", chapter_title="A")
+    repo.add_version("run1", 4, source="manual", model_id="you", output="a.", chapter_title=None)
+    repo.promote_step("run1", 4, output="a.", chapter_title=None)
+    with sqlite3.connect(path) as conn:
+        _undo_schema_31(conn)
+        conn.execute("UPDATE steps SET chapter_title = 'Rain' WHERE step_index = 3")
+        conn.execute(
+            "UPDATE step_versions SET chapter_title = 'Rain' WHERE step_index = 3 AND version = 2"
+        )
+        conn.execute("PRAGMA user_version = 30")
+    repo = Repository(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    (edit,) = repo.get_rounds("run1")[-1].edits
+    assert edit.edit == StepEdit("a", "b", "R.", title=False)
+    steps = repo.get_steps("run1")
+    assert [v.chapter_title for v in steps[2].versions] == ["Rain", "Rain"]
+    assert [v.chapter_title for v in steps[3].versions] == ["A", None]
+
+
 def _undo_schema_30(conn: sqlite3.Connection) -> None:
     """Store chapters as a version 29 database did: without titles or retryable flags."""
+    _undo_schema_31(conn)
     drops = (
         ("steps", "chapter_title"),
         ("step_versions", "chapter_title"),
