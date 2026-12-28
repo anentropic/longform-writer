@@ -1374,6 +1374,24 @@ class TestChapterTitleEdits:
         chapter = repo.get_steps("run1")[2]
         assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
 
+    def test_restoring_past_a_later_retitle_keeps_a_backfilled_title(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace, title=None)
+        first = repo.start_round("run1", "chat", "rev/model", request="Fix.", targets=[3])
+        repo.add_round_edits("run1", first, [(3, StepEdit("One", "Uno", "Spanish."))])
+        repo.finish_round("run1", first, status="ready")
+        apply_decisions(repo, "run1", first, {1})
+        repo.set_chapter_title("run1", 3, "Rain")  # backfilled, with no version
+        later = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits("run1", later, [(3, StepEdit("Rain", "Storm", "R.", title=True))])
+        repo.finish_round("run1", later, status="ready")
+        apply_decisions(repo, "run1", later, {1})
+
+        assert restore_before_round(repo, "run1", first) == 1
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
+
     def test_restoring_a_title_only_round_puts_the_title_back(
         self, repo: Repository, workspace: Workspace
     ) -> None:

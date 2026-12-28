@@ -1138,19 +1138,16 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
             "wasn't kept (it was revised before version history kept original text)"
         )
     # titles go back only where this round or a later one retitled the chapter: one set
-    # without a version since (backfill, the Edit tab) isn't on the versions to go back to
-    retitled = {
-        e.step_index
-        for r in rounds
-        if r.applied_at is not None and r.applied_at >= applied_at
-        for e in r.edits
-        if e.edit.title and e.status == "applied"
-    }
-    titles = {
-        r.step.index: title_as_of(r, applied_at, before=True)
-        for r in steps
-        if r.step.index in retitled
-    }
+    # without a version since (backfill) isn't on the versions to go back to. The first such
+    # retitle's `find` is the title it replaced ('' untitled), whatever set that title
+    titles: dict[int, str | None] = {}
+    for later in sorted(
+        (r for r in rounds if r.applied_at is not None and r.applied_at >= applied_at),
+        key=lambda r: (r.applied_at, r.round),
+    ):
+        for e in later.edits:
+            if e.edit.title and e.status == "applied" and e.step_index not in titles:
+                titles[e.step_index] = e.edit.find or None
     updates = [
         (r.step.index, text)
         for r in steps
