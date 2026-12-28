@@ -1392,6 +1392,24 @@ class TestChapterTitleEdits:
         chapter = repo.get_steps("run1")[2]
         assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
 
+    def test_restoring_past_a_later_retitle_brings_back_the_title_from_then(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace)
+        first = repo.start_round("run1", "chat", "rev/model", request="Fix.", targets=[3])
+        repo.add_round_edits("run1", first, [(3, StepEdit("One", "Uno", "Spanish."))])
+        repo.finish_round("run1", first, status="ready")
+        apply_decisions(repo, "run1", first, {1})
+        repo.edit_step("run1", 3, output="Uno two.", chapter_title="Drizzle")  # the Edit tab
+        later = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits("run1", later, [(3, StepEdit("Drizzle", "Storm", "R.", title=True))])
+        repo.finish_round("run1", later, status="ready")
+        apply_decisions(repo, "run1", later, {1})
+
+        assert restore_before_round(repo, "run1", first) == 1
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
+
     def test_restoring_a_title_only_round_puts_the_title_back(
         self, repo: Repository, workspace: Workspace
     ) -> None:

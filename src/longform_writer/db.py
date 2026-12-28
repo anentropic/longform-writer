@@ -1384,7 +1384,8 @@ class Repository:
         """
         Save a completed chapter's title without creating a prose version (backfill).
 
-        The latest version gets the title too, so Restore and history keep it with the text.
+        The latest version gets the title too, and so does every untitled one: a title found
+        for it later is the one it always had, so restoring an earlier version keeps it.
         `usage` adds a title request's tokens to the step (failed attempts are recorded
         already; the successful one has no version to carry it).
         """
@@ -1400,9 +1401,9 @@ class Repository:
                 raise ValueError(f"Step {step_index} isn't a completed step")
             conn.execute(
                 """UPDATE step_versions SET chapter_title = ?
-                WHERE run_id = ? AND step_index = ? AND version = (
+                WHERE run_id = ? AND step_index = ? AND (chapter_title IS NULL OR version = (
                     SELECT MAX(version) FROM step_versions
-                    WHERE run_id = ? AND step_index = ?)""",
+                    WHERE run_id = ? AND step_index = ?))""",
                 (title, run_id, step_index, run_id, step_index),
             )
             if usage.input_tokens or usage.output_tokens or usage.cache_read_tokens:

@@ -1126,8 +1126,7 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
     is lost. Returns how many steps changed. Changes nothing if any step's text from then is
     lost (see `text_as_of`).
     """
-    rounds = repo.get_rounds(run_id)
-    source = next((r for r in rounds if r.round == round_number), None)
+    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
     if (
         source is None
         or source.applied_at is None
@@ -1147,17 +1146,12 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
             f"Can't restore: the text of {', '.join(lost)} from before round {round_number} "
             "wasn't kept (it was revised before version history kept original text)"
         )
-    # titles go back only where this round or a later one retitled the chapter: one set
-    # without a version since (backfill) isn't on the versions to go back to. The first such
-    # retitle's `find` is the title it replaced ('' untitled), whatever set that title
-    titles: dict[int, str | None] = {}
-    for later in sorted(
-        (r for r in rounds if r.applied_at is not None and r.applied_at >= applied_at),
-        key=lambda r: (r.applied_at, r.round),
-    ):
-        for e in later.edits:
-            if e.edit.title and e.status == "applied" and e.step_index not in titles:
-                titles[e.step_index] = e.edit.find or None
+    # every title change since is a version (backfill fills in the untitled ones as well)
+    titles = {
+        r.step.index: title_as_of(r, applied_at, before=True)
+        for r in steps
+        if r.step.kind == "chapter"
+    }
     updates = [
         (r.step.index, text)
         for r in steps
