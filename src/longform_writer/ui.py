@@ -2902,10 +2902,7 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 if not text_changed and not title_changed:
                     gr.Info("No changes to save")
                     return loaded
-                if not text_changed and record.status == "done":
-                    repo.set_chapter_title(run.id, record.step.index, wanted_title)
-                    gr.Info(f"Saved the title of {label}")
-                    return loaded._replace(chapter_title=wanted_title)
+                # a title alone is a version too (kept in its history, as a round's retitle is)
                 parsed = parse_finalise(output) if record.step.kind == "title" else None
                 if isinstance(parsed, str) and record.status == "done":
                     raise gr.Error(f"Can't save {label}: {parsed}")
@@ -4161,12 +4158,8 @@ def _round_html(r: RevisionRound, steps: Sequence[StepRecord]) -> str:
             current_step = e.step_index
             label = record_label(record) if record else "?"
             parts.append(f"<h4>{html.escape(label)}</h4>")
-        # no context if the chapter's text from then wasn't kept (a title edit has none)
-        text = (
-            e.edit.find
-            if e.edit.title
-            else (text_as_of(record, r.created_at) if record else None) or ""
-        )
+        # no context if the chapter's text from then wasn't kept
+        text = (text_as_of(record, r.created_at) if record else None) or ""
         comment = f" · “{html.escape(e.comment)}”" if e.comment else ""
         parts.append(
             f"<p>#{e.number} {_TITLE_MARK if e.edit.title else ''}"
@@ -4304,7 +4297,8 @@ def _edit_cards(repo: Repository, key: str, ticked: gr.State, redo: gr.State) ->
                     ticked,
                     redo,
                     applying=problem is None,
-                    diff=edit_diff_html(record.output or "" if record else "", proposed.edit),
+                    # the text it applies to: the latest version, for the step in review
+                    diff=edit_diff_html(record.latest_text or "" if record else "", proposed.edit),
                 )
 
 

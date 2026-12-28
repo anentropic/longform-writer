@@ -1350,9 +1350,10 @@ class TestChapterTitleEdits:
         assert chapter.versions[-1].chapter_title == "Storm"
         assert [e.title for e in chapter.versions[-1].edits] == [False, True]
 
-        # the next turn's history names the title it proposed
+        # the next turn's history names the title it proposed, under the heading it had then
         history, _note = chat_history(repo.get_rounds("run1"), repo.get_steps("run1"))
-        assert "2. Chapter One - Storm: new title “Storm”: Truer." in str(history[-1])
+        assert "2. Chapter One - Rain: new title “Storm”: Truer." in str(history[-1])
+        assert "(You may edit: Chapter One - Rain.)" in str(history[-2])
 
         # and restoring to before the round puts the old title back
         assert restore_before_round(repo, "run1", number) == 1
@@ -1446,7 +1447,8 @@ class TestChapterTitleEdits:
                 title("Chapter 2", " ** "),
                 title("Chapter One", "Rain"),
                 title("1", "Gale"),
-                title("Chapter Two", "Sun"),
+                title("Chapter Two", "Chapter Two - Sun"),
+                title("2", "2: Sun"),
             ],
         ) == [
             "title 2 retitles 'Final plan', not a chapter you may edit "
@@ -1454,7 +1456,26 @@ class TestChapterTitleEdits:
             "title 3 is empty",
             "title 4 is already the title of Chapter One - Rain",
             "title 5 retitles Chapter One - Rain again: propose one title per chapter",
+            "title 6 starts with a chapter number ('Chapter Two - Sun'): give the title alone",
+            "title 7 starts with a chapter number ('2: Sun'): give the title alone",
         ]
+
+    async def test_a_retitle_alone_doesnt_make_later_steps_stale(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        run_id = await finished(repo, workspace, title_llm())
+        steps = repo.get_steps(run_id)
+        assert not finalise_is_stale(steps)
+        assert not changed_since_draft(steps, steps[4])
+        number = repo.start_round(run_id, "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits(run_id, number, [(3, StepEdit("", "Rain", "R.", title=True))])
+        repo.finish_round(run_id, number, status="ready")
+        assert apply_decisions(repo, run_id, number, {1}) == {1: "applied"}
+
+        steps = repo.get_steps(run_id)
+        assert steps[2].chapter_title == "Rain"
+        assert not finalise_is_stale(steps)
+        assert not changed_since_draft(steps, steps[4])
 
     def test_a_title_edit_is_stale_once_the_title_changes(
         self, repo: Repository, workspace: Workspace

@@ -4091,16 +4091,21 @@ def test_edit_a_chapters_title_by_hand(
     saved = save("run1", loaded, prose, "", "", "", "", "The Rain")
     assert saved.chapter_title == "The Rain"
     chapter = repo.get_steps("run1")[2]
-    assert (chapter.chapter_title, len(chapter.versions)) == ("The Rain", 1)
+    # a version with the same text, so the earlier title is kept in its history
+    assert (chapter.chapter_title, chapter.output) == ("The Rain", prose)
+    assert [(v.source, v.chapter_title) for v in chapter.versions] == [
+        ("writer", None),
+        ("manual", "The Rain"),
+    ]
     assert ("Chapter One - The Rain", 3) in rendered(app)["edit_step"]["choices"]
 
     # opening it shows the title; saving it unchanged does nothing
     loaded = load("run1", 3)[-1]
     assert loaded.chapter_title == "The Rain" and load("run1", 3)[6].value == "The Rain"
     assert save("run1", loaded, prose, "", "", "", "", "The Rain") == loaded
-    assert len(repo.get_steps("run1")[2].versions) == 1
+    assert len(repo.get_steps("run1")[2].versions) == 2
 
-    # change it, then remove it, both without adding prose versions
+    # change it, then remove it: versions, but not text changes
     loaded = load("run1", 3)[-1]
     assert save("run1", loaded, prose, "", "", "", "", "A New Title").chapter_title == (
         "A New Title"
@@ -4108,15 +4113,15 @@ def test_edit_a_chapters_title_by_hand(
     loaded = load("run1", 3)[-1]
     save("run1", loaded, prose, "", "", "", "", "")
     chapter = repo.get_steps("run1")[2]
-    assert (chapter.chapter_title, len(chapter.versions)) == (None, 1)
+    assert (chapter.chapter_title, len(chapter.versions)) == (None, 4)
+    assert [v.source for v in chapter.text_changes] == ["writer"]
 
     # a prose edit carries the title field with it (and the title can change with it)
     loaded = load("run1", 3)[-1]
     save("run1", loaded, "My own prose.", "", "", "", "", "Kept Title")
     chapter = repo.get_steps("run1")[2]
     assert (chapter.output, chapter.chapter_title) == ("My own prose.", "Kept Title")
-    assert [(v.source, v.chapter_title, v.output) for v in chapter.versions] == [
-        ("writer", None, "[run/model] Write chapter 1."),
+    assert [(v.source, v.chapter_title, v.output) for v in chapter.versions[-1:]] == [
         ("manual", "Kept Title", "My own prose."),
     ]
 

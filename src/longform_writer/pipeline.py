@@ -1006,7 +1006,7 @@ def changed_since_draft(steps: Sequence[StepRecord], record: StepRecord) -> list
         for r in steps
         if r.step.index < record.step.index
         and r.status == "done"
-        and any(v.created_at > drafted for v in r.versions)
+        and any(v.created_at > drafted for v in r.text_changes)
     ]
 
 

@@ -81,6 +81,7 @@ if TYPE_CHECKING:
         RunRecord,
         RunStatus,
         StepRecord,
+        StepVersion,
     )
     from longform_writer.llm import ModelFactory
 
@@ -238,6 +239,8 @@ def title_problems(chapters: Mapping[str, str | None], titles: Sequence[TitleEdi
             why = f"retitles {proposed.part!r}, not a chapter you may edit (you may: {allowed})"
         elif title is None:
             why = "is empty"
+        elif _NUMBERED_TITLE.match(title):
+            why = f"starts with a chapter number ({title!r}): give the title alone"
         elif title == chapters[part]:
             why = f"is already the title of {part}"
         elif part in retitled:
@@ -247,6 +250,10 @@ def title_problems(chapters: Mapping[str, str | None], titles: Sequence[TitleEdi
             continue
         problems.append(f"title {index} {why}")
     return problems
+
+
+# a title given with its chapter's number, e.g. `Chapter Three - Storm` or `3: Storm`
+_NUMBERED_TITLE = re.compile(r"^(?:chapter\s+[\w-]+|\d+)\s*[-–—:.]\s*\S", re.I)
 
 
 def title_edit(current: str | None, proposed: TitleEdit) -> StepEdit:
@@ -429,13 +436,16 @@ def chat_history(
         if done.kind != "chat" or done.status != "done":
             continue
         if done.reply:
+            # chapters headed with their titles as they were then, as the turn was sent
+            then = [record_as_of(r, done.created_at) for r in steps]
+            labels_then = {r.step.index: record_label(r) for r in then}
             proposed = "".join(
-                f"\n{e.number}. {edit_summary(labels.get(e.step_index, '?'), e.edit)}"
+                f"\n{e.number}. {edit_summary(labels_then.get(e.step_index, '?'), e.edit)}"
                 for e in done.edits
             )
             reply = done.reply + (f"\n\nProposed edits:{proposed}" if proposed else "")
             note = decision_note(list(last.values()), reconsidered, labels)
-            request = note + targets_note(done, steps) + (done.request or "")
+            request = note + targets_note(done, then) + (done.request or "")
             history.append(ModelRequest(parts=[UserPromptPart(content=request)]))
             history.append(ModelResponse(parts=[TextPart(content=reply)]))
             last, last_round, reconsidered = {e.number: e for e in done.edits}, done.round, []
@@ -447,6 +457,21 @@ def chat_history(
                 else:
                     reconsidered.append(e)
     return history, decision_note(list(last.values()), reconsidered, labels)
+
+
+def record_as_of(record: StepRecord, when: datetime) -> StepRecord:
+    """
+    A chapter's record as of `when`, for its label then: its versions so far, and its title.
+
+    Its status and output stay current. Other steps are returned as they are.
+    """
+    if record.step.kind != "chapter":
+        return record
+    return replace(
+        record,
+        chapter_title=title_as_of(record, when),
+        versions=[v for v in record.versions if v.created_at <= when],
+    )
 
 
 def _reopened_origins(rounds: Sequence[RevisionRound]) -> dict[tuple[int, int], tuple[int, int]]:
@@ -1008,20 +1033,22 @@ def text_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> s
     whose versions all came later gives None: it was revised before the text it replaced
     was kept (schema 6), so its text from then is lost.
     """
+    if (version := _version_as_of(record, when, before=before)) is not None:
+        return version.output
+    return None if any(v.output is not None for v in record.versions) else record.output or ""
+
+
+def _version_as_of(record: StepRecord, when: datetime, *, before: bool) -> StepVersion | None:
+    """A step's latest version with text by `when` (just before it, with `before`), if any."""
     kept = [v for v in record.versions if v.output is not None]
-    earlier = [
-        v.output for v in kept if v.created_at < when or (not before and v.created_at == when)
-    ]
-    if earlier:
-        return earlier[-1]
-    return None if kept else record.output or ""
+    earlier = [v for v in kept if v.created_at < when or (not before and v.created_at == when)]
+    return earlier[-1] if earlier else None
 
 
 def title_as_of(record: StepRecord, when: datetime, *, before: bool = False) -> str | None:
     """A chapter's title at `when`, from the version `text_as_of` reads (else its own)."""
-    kept = [v for v in record.versions if v.output is not None]
-    earlier = [v for v in kept if v.created_at < when or (not before and v.created_at == when)]
-    return earlier[-1].chapter_title if earlier else record.chapter_title
+    version = _version_as_of(record, when, before=before)
+    return version.chapter_title if version is not None else record.chapter_title
 
 
 def retry_round(repo: Repository, run_id: str, round_number: int) -> int:
@@ -1151,7 +1178,7 @@ def stale_after_chapters(steps: Sequence[StepRecord]) -> list[StepRecord]:
             v.created_at > record.finished_at
             for r in steps
             if r.step.kind == "chapter"
-            for v in r.versions
+            for v in r.text_changes
         )
     ]
 
