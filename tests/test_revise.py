@@ -1359,6 +1359,34 @@ class TestChapterTitleEdits:
         chapter = repo.get_steps("run1")[2]
         assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
 
+    def test_restoring_a_prose_round_keeps_a_title_set_since(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace, title=None)
+        number = repo.start_round("run1", "chat", "rev/model", request="Fix.", targets=[3])
+        repo.add_round_edits("run1", number, [(3, StepEdit("One", "Uno", "Spanish."))])
+        repo.finish_round("run1", number, status="ready")
+        apply_decisions(repo, "run1", number, {1})
+        repo.set_chapter_title("run1", 3, "Rain")  # backfilled since, with no version
+
+        assert restore_before_round(repo, "run1", number) == 1
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
+
+    def test_restoring_a_title_only_round_puts_the_title_back(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace)
+        number = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits("run1", number, [(3, StepEdit("Rain", "Storm", "R.", title=True))])
+        repo.finish_round("run1", number, status="ready")
+        apply_decisions(repo, "run1", number, {1})
+        assert repo.get_steps("run1")[2].chapter_title == "Storm"
+
+        assert restore_before_round(repo, "run1", number) == 1
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
+
     async def test_a_title_alone_changes_only_the_title(
         self, repo: Repository, workspace: Workspace
     ) -> None:

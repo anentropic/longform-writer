@@ -1089,7 +1089,8 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
     is lost. Returns how many steps changed. Changes nothing if any step's text from then is
     lost (see `text_as_of`).
     """
-    source = next((r for r in repo.get_rounds(run_id) if r.round == round_number), None)
+    rounds = repo.get_rounds(run_id)
+    source = next((r for r in rounds if r.round == round_number), None)
     if (
         source is None
         or source.applied_at is None
@@ -1109,10 +1110,19 @@ def restore_before_round(repo: Repository, run_id: str, round_number: int) -> in
             f"Can't restore: the text of {', '.join(lost)} from before round {round_number} "
             "wasn't kept (it was revised before version history kept original text)"
         )
+    # titles go back only where this round or a later one retitled the chapter: one set
+    # without a version since (backfill, the Edit tab) isn't on the versions to go back to
+    retitled = {
+        e.step_index
+        for r in rounds
+        if r.applied_at is not None and r.applied_at >= applied_at
+        for e in r.edits
+        if e.edit.title and e.status == "applied"
+    }
     titles = {
         r.step.index: title_as_of(r, applied_at, before=True)
         for r in steps
-        if r.step.kind == "chapter"
+        if r.step.index in retitled
     }
     updates = [
         (r.step.index, text)
