@@ -574,7 +574,25 @@ _MIGRATIONS = {
         "ALTER TABLE revision_rounds ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
     ],
     # a proposed edit may retitle a chapter (`StepEdit.title`)
-    31: ["ALTER TABLE revision_edits ADD COLUMN title INTEGER NOT NULL DEFAULT 0"],
+    31: [
+        "ALTER TABLE revision_edits ADD COLUMN title INTEGER NOT NULL DEFAULT 0",
+        # a backfilled title was saved on a chapter's latest version only: give it to its
+        # untitled ones too, as `set_chapter_title` now does, so Restore keeps it. Only where
+        # no version has a title (a writer's or one typed in, whose history this would blur)
+        """UPDATE step_versions SET chapter_title = (
+            SELECT s.chapter_title FROM steps s
+            WHERE s.run_id = step_versions.run_id AND s.step_index = step_versions.step_index)
+        WHERE chapter_title IS NULL AND EXISTS (
+            SELECT 1 FROM steps s
+            WHERE s.run_id = step_versions.run_id AND s.step_index = step_versions.step_index
+                AND s.kind = 'chapter' AND s.chapter_title IS NOT NULL)
+        AND NOT EXISTS (
+            SELECT 1 FROM step_versions v
+            WHERE v.run_id = step_versions.run_id AND v.step_index = step_versions.step_index
+                AND v.chapter_title IS NOT NULL
+                AND v.version <> (SELECT MAX(version) FROM step_versions w
+                    WHERE w.run_id = v.run_id AND w.step_index = v.step_index))""",
+    ],
 }
 
 # a step's latest draft text (mirrors `StepRecord.latest_text` for versions with text)
