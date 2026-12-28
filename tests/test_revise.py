@@ -1467,6 +1467,7 @@ class TestChapterTitleEdits:
                 title("1", "Gale"),
                 title("Chapter Two", "Chapter Two - Sun"),
                 title("2", "2: Sun"),
+                title("Chapter One", "Chapter One"),
             ],
         ) == [
             "title 2 retitles 'Final plan', not a chapter you may edit "
@@ -1474,9 +1475,18 @@ class TestChapterTitleEdits:
             "title 3 is empty",
             "title 4 is already the title of Chapter One - Rain",
             "title 5 retitles Chapter One - Rain again: propose one title per chapter",
-            "title 6 starts with a chapter number ('Chapter Two - Sun'): give the title alone",
-            "title 7 starts with a chapter number ('2: Sun'): give the title alone",
+            "title 6 starts with its chapter number ('Chapter Two - Sun'): give the title alone",
+            "title 7 starts with its chapter number ('2: Sun'): give the title alone",
+            "title 8 retitles Chapter One - Rain again: propose one title per chapter",
         ]
+        # a title that starts with another number is a title
+        for text in (
+            "9:15 to Yuma",
+            "1984: Again",
+            "3.14 Ways to Fall",
+            "1: The Start",
+        ):
+            assert title_problems({"Chapter 2": None}, [title("Chapter 2", text)]) == []
 
     async def test_a_retitle_alone_doesnt_make_later_steps_stale(
         self, repo: Repository, workspace: Workspace

@@ -239,8 +239,8 @@ def title_problems(chapters: Mapping[str, str | None], titles: Sequence[TitleEdi
             why = f"retitles {proposed.part!r}, not a chapter you may edit (you may: {allowed})"
         elif title is None:
             why = "is empty"
-        elif _NUMBERED_TITLE.match(title):
-            why = f"starts with a chapter number ({title!r}): give the title alone"
+        elif _numbered(title, part_chapter(part)):
+            why = f"starts with its chapter number ({title!r}): give the title alone"
         elif title == chapters[part]:
             why = f"is already the title of {part}"
         elif part in retitled:
@@ -252,8 +252,18 @@ def title_problems(chapters: Mapping[str, str | None], titles: Sequence[TitleEdi
     return problems
 
 
-# a title given with its chapter's number, e.g. `Chapter Three - Storm` or `3: Storm`
-_NUMBERED_TITLE = re.compile(r"^(?:chapter\s+[\w-]+|\d+)\s*[-–—:.]\s*\S", re.I)
+# a number, then a separator and a space, starting a title: e.g. `Chapter Three - ` or `3: `
+_NUMBERED_TITLE = re.compile(r"^((?:chapter\s+)?[\w-]+)\s*[-–—:.]\s+\S", re.I)
+
+
+def _numbered(title: str, number: int | None) -> bool:
+    """
+    Whether a title starts with its chapter's `number`, e.g. `Chapter Three - Storm`.
+
+    Only its own number: `1984: Again` or `9:15 to Yuma` is a title.
+    """
+    match = _NUMBERED_TITLE.match(title)
+    return number is not None and match is not None and _chapter_ref(match[1]) == number
 
 
 def title_edit(current: str | None, proposed: TitleEdit) -> StepEdit:
