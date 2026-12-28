@@ -365,7 +365,7 @@ async def test_versions_in_metadata_and_revisions(repo: Repository, workspace: W
         (2, "editor", "ed/model"),
     ]
     assert chapter1["versions"][1]["edits"] == [
-        {"find": "chapter", "replace": "CHAPTER", "reason": "Shout."}
+        {"find": "chapter", "replace": "CHAPTER", "reason": "Shout.", "title": False}
     ]
     assert chapter1["versions"][1]["output"] == "[run/model] Write CHAPTER 1."
     json.dumps(meta)  # serialisable
@@ -432,6 +432,7 @@ async def test_revision_rounds_in_metadata(repo: Repository, workspace: Workspac
             "find": "Write",
             "replace": "Wrote",
             "reason": "Tense.",
+            "title": False,
         }
     ]
 

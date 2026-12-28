@@ -191,8 +191,32 @@ PRAGMA user_version = 1;
 """
 
 
+def _undo_schema_31(conn: sqlite3.Connection) -> None:
+    """Store proposed edits as a version 30 database did: none of them a chapter title's."""
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(revision_edits)")}
+    if "title" in columns:  # else undone already, to an older version
+        conn.execute("ALTER TABLE revision_edits DROP COLUMN title")
+
+
+def test_upgrade_from_30_adds_title_edits(tmp_path: Path, workspace: Workspace) -> None:
+    path = tmp_path / "v30.db"
+    repo = Repository(path)
+    create_run(repo, workspace)
+    number = repo.start_round("run1", "chat", "rev/model", request="Tighter.")
+    repo.add_round_edits("run1", number, [(3, StepEdit("a", "b", "R."))])
+    with sqlite3.connect(path) as conn:
+        _undo_schema_31(conn)
+        conn.execute("PRAGMA user_version = 30")
+    repo = Repository(path)
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+    (edit,) = repo.get_rounds("run1")[-1].edits
+    assert edit.edit == StepEdit("a", "b", "R.", title=False)
+
+
 def _undo_schema_30(conn: sqlite3.Connection) -> None:
     """Store chapters as a version 29 database did: without titles or retryable flags."""
+    _undo_schema_31(conn)
     drops = (
         ("steps", "chapter_title"),
         ("step_versions", "chapter_title"),

@@ -147,6 +147,8 @@ class StepEdit:
     find: str
     replace: str
     reason: str
+    # a chapter title edit: `find` is the title it replaces ('' if untitled), not prose
+    title: bool = False
 
 
 @dataclass(frozen=True)

@@ -3640,6 +3640,14 @@ class TestEditDiffHtml:
         assert html.count("…") == 4  # both ends of both passages
         assert '<span class="diff-context">…word' in html
 
+    def test_a_title_edit_shows_the_titles_alone(self) -> None:
+        html = edit_diff_html(self.TEXT, StepEdit("Rain", "Storm", "", title=True))
+        assert "diff-context" not in html and "hall" not in html
+        assert '<del class="diff-del">Rain</del>' in html
+        assert '<ins class="diff-ins">Storm</ins>' in html
+        untitled = edit_diff_html("", StepEdit("", "Storm", "", title=True))
+        assert '<del class="diff-del">(untitled)</del>' in untitled
+
 
 def test_fingerprint_changes_when_a_job_starts_or_stops(
     repo: Repository, workspace: Workspace

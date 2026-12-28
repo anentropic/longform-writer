@@ -54,7 +54,7 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 31
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -173,6 +173,7 @@ CREATE TABLE IF NOT EXISTS revision_edits (
     reason TEXT NOT NULL,
     status TEXT NOT NULL DEFAULT 'proposed',
     comment TEXT,
+    title INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, round, number),
     FOREIGN KEY (run_id, round) REFERENCES revision_rounds(run_id, round) ON DELETE CASCADE
 );
@@ -572,6 +573,8 @@ _MIGRATIONS = {
         "ALTER TABLE runs ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
         "ALTER TABLE revision_rounds ADD COLUMN retryable INTEGER NOT NULL DEFAULT 0",
     ],
+    # a proposed edit may retitle a chapter (`StepEdit.title`)
+    31: ["ALTER TABLE revision_edits ADD COLUMN title INTEGER NOT NULL DEFAULT 0"],
 }
 
 # a step's latest draft text (mirrors `StepRecord.latest_text` for versions with text)
@@ -1485,10 +1488,10 @@ class Repository:
             ).fetchone()
             conn.executemany(
                 """INSERT INTO revision_edits (run_id, round, number, step_index, find, replace,
-                    reason)
-                VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    reason, title)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 [
-                    (run_id, round_number, count + n, index, e.find, e.replace, e.reason)
+                    (run_id, round_number, count + n, index, e.find, e.replace, e.reason, e.title)
                     for n, (index, e) in enumerate(edits, 1)
                 ],
             )
@@ -1548,7 +1551,12 @@ class Repository:
                 RevisionEdit(
                     number=row["number"],
                     step_index=row["step_index"],
-                    edit=StepEdit(find=row["find"], replace=row["replace"], reason=row["reason"]),
+                    edit=StepEdit(
+                        find=row["find"],
+                        replace=row["replace"],
+                        reason=row["reason"],
+                        title=bool(row["title"]),
+                    ),
                     status=cast("EditStatus", row["status"]),
                     comment=row["comment"],
                 )
@@ -1565,15 +1573,18 @@ class Repository:
         statuses: Mapping[int, EditStatus],
         updates: Sequence[tuple[int, str, Sequence[StepEdit]]],
         comments: Mapping[int, str] | None = None,
+        titles: Mapping[int, str | None] | None = None,
     ) -> None:
         """
         Record the decision on a round's edits and apply the accepted ones, all at once.
 
         `statuses` maps edit numbers to their outcome; `updates` gives each changed step as
         (step index, new text, edits applied), saved as a version that becomes a done step's
-        output (a step in review's is its latest, for Accept). `comments` are the author's,
-        on edits sent back to be redone, by number.
+        output (a step in review's is its latest, for Accept). `titles` gives the chapters a
+        title edit retitled, by step index (the rest keep theirs). `comments` are the
+        author's, on edits sent back to be redone, by number.
         """
+        retitled = titles or {}
         now = _ts(_now())
         notes = comments or {}
         with self._connect() as conn:
@@ -1584,7 +1595,11 @@ class Repository:
             )
             for step_index, output, edits in updates:
                 _keep_baseline(conn, run_id, step_index)
-                title = _current_title(conn, run_id, step_index)
+                title = (
+                    normalize_title(retitled[step_index] or "")
+                    if step_index in retitled
+                    else _current_title(conn, run_id, step_index)
+                )
                 _insert_version(
                     conn,
                     run_id,
@@ -1610,14 +1625,27 @@ class Repository:
             conn.execute("UPDATE runs SET updated_at = ? WHERE id = ?", (now, run_id))
 
     def restore_steps(
-        self, run_id: str, round_number: int, updates: Sequence[tuple[int, str]]
+        self,
+        run_id: str,
+        round_number: int,
+        updates: Sequence[tuple[int, str]],
+        titles: Mapping[int, str | None] | None = None,
     ) -> None:
-        """Put steps back to earlier text, as (step index, text): new `restore` versions."""
+        """
+        Put steps back to earlier text, as (step index, text): new `restore` versions.
+
+        `titles` puts chapters' titles back too, by step index (the rest keep theirs).
+        """
         now = _ts(_now())
+        earlier = titles or {}
         with self._connect() as conn:
             for step_index, output in updates:
                 _keep_baseline(conn, run_id, step_index)
-                title = _current_title(conn, run_id, step_index)
+                title = (
+                    earlier[step_index]
+                    if step_index in earlier
+                    else _current_title(conn, run_id, step_index)
+                )
                 _insert_version(
                     conn,
                     run_id,
@@ -2478,7 +2506,7 @@ def _lore_from_json(value: str | None) -> Lore | None:
 def _version_from_row(row: sqlite3.Row) -> StepVersion:
     created_at = _parse_ts(row["created_at"])
     assert created_at is not None
-    edits = cast("list[dict[str, str]]", json.loads(row["edits"]))
+    edits = cast("list[dict[str, Any]]", json.loads(row["edits"]))
     return StepVersion(
         version=row["version"],
         source=cast("VersionSource", row["source"]),

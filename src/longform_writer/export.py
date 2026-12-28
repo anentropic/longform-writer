@@ -331,11 +331,18 @@ def _pending_text(version: StepVersion) -> str:
 
 
 def edits_markdown(edits: Sequence[StepEdit]) -> str:
-    return "\n".join(
+    return "\n".join(_edit_markdown(number, edit) for number, edit in enumerate(edits, 1))
+
+
+def _edit_markdown(number: int, edit: StepEdit) -> str:
+    """An edit as a numbered item: its reason, then the text (or title) before and after."""
+    if edit.title:
+        before = f"~~{_flat(edit.find)}~~" if edit.find else "*(untitled)*"
+        return f"{number}. New title: {edit.reason}\n   - {before}\n   - {_flat(edit.replace)}"
+    return (
         f"{number}. {edit.reason}\n"
         f"   - ~~{_flat(edit.find)}~~\n"
         f"   - {_flat(edit.replace) or '*(cut)*'}"
-        for number, edit in enumerate(edits, 1)
     )
 
 

@@ -12,7 +12,7 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from longform_writer.config import load_workspace
 from longform_writer.domain import RevisionEdit, StepEdit
 from longform_writer.editor import REDO_ONLY, SCAN_HEADING
-from longform_writer.export import story_title
+from longform_writer.export import edits_markdown, story_title
 from longform_writer.llm import LoggedModel
 from longform_writer.pipeline import (
     changed_since_draft,
@@ -23,6 +23,7 @@ from longform_writer.pipeline import (
 from longform_writer.revise import (
     REVISE_MAX_TOKENS,
     PartEdit,
+    TitleEdit,
     accept_if_decided,
     apply_decisions,
     apply_to_copy,
@@ -43,6 +44,7 @@ from longform_writer.revise import (
     story_context,
     target_choices,
     text_as_of,
+    title_problems,
 )
 
 from .conftest import (
@@ -1308,3 +1310,192 @@ def test_retry_round_copies_a_failed_rounds_request_and_settings(
     repo.finish_round("run1", retried, status="done")
     with pytest.raises(ValueError, match="hasn't failed"):
         retry_round(repo, "run1", retried)
+
+
+class TestChapterTitleEdits:
+    @staticmethod
+    def titled(repo: Repository, workspace: Workspace, title: str | None = "Rain") -> None:
+        """Run1 with chapter 1 (step 3) written as 'One two.', titled `title`."""
+        create_run(repo, workspace)
+        repo.add_version(
+            "run1", 3, source="writer", model_id="run/model", output="One two.", chapter_title=title
+        )
+        repo.promote_step("run1", 3, output="One two.")
+
+    async def test_the_chat_proposes_a_title_that_applying_sets(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace)
+        reply: Reply = {
+            "message": "A sharper title.",
+            "edits": [
+                {"part": "Chapter One - Rain", "find": "One", "replace": "Uno", "reason": "R."}
+            ],
+            "titles": [{"part": "Chapter 1", "title": "**Storm**", "reason": "Truer."}],
+        }
+        llm = FakeLLM(revise=lambda _m: reply)
+        number = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        await revise_story(repo, workspace, "run1", number, llm)
+
+        current = repo.get_rounds("run1")[-1]
+        assert current.status == "ready"
+        assert [(e.number, e.step_index, e.edit) for e in current.edits] == [
+            (1, 3, StepEdit("One", "Uno", "R.")),
+            (2, 3, StepEdit("Rain", "Storm", "Truer.", title=True)),
+        ]
+        assert edit_fit(current, repo.get_steps("run1")) == {1: None, 2: None}
+        assert apply_decisions(repo, "run1", number, {1, 2}) == {1: "applied", 2: "applied"}
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Storm", "Uno two.")
+        assert chapter.versions[-1].chapter_title == "Storm"
+        assert [e.title for e in chapter.versions[-1].edits] == [False, True]
+
+        # the next turn's history names the title it proposed
+        history, _note = chat_history(repo.get_rounds("run1"), repo.get_steps("run1"))
+        assert "2. Chapter One - Storm: new title “Storm”: Truer." in str(history[-1])
+
+        # and restoring to before the round puts the old title back
+        assert restore_before_round(repo, "run1", number) == 1
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
+
+    async def test_a_title_alone_changes_only_the_title(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace, title=None)
+        reply: Reply = {
+            "message": "Titled.",
+            "edits": [],
+            "titles": [{"part": "Chapter 1", "title": "Rain", "reason": "It rains."}],
+        }
+        number = repo.start_round("run1", "chat", "rev/model", request="Title it.", targets=[3])
+        await revise_story(repo, workspace, "run1", number, FakeLLM(revise=lambda _m: reply))
+        (edit,) = repo.get_rounds("run1")[-1].edits
+        assert edit.edit == StepEdit("", "Rain", "It rains.", title=True)  # it was untitled
+
+        # a copy keeps it a title edit
+        apply_to_copy(repo, "run1", number, {1}, "copy1")
+        assert repo.get_steps("copy1")[2].chapter_title == "Rain"
+        assert repo.get_rounds("copy1")[-1].edits[0].edit.title
+
+        assert apply_decisions(repo, "run1", number, {1}) == {1: "applied"}
+        chapter = repo.get_steps("run1")[2]
+        assert (chapter.chapter_title, chapter.output) == ("Rain", "One two.")
+
+    async def test_a_bad_title_is_sent_back_to_the_model(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace)
+        replies: list[Reply] = [
+            {
+                "message": "Retitled.",
+                "edits": [],
+                "titles": [{"part": "Final plan", "title": "Storm", "reason": "R."}],
+            },
+            {
+                "message": "Retitled.",
+                "edits": [],
+                "titles": [{"part": "Chapter 1", "title": "Storm", "reason": "R."}],
+            },
+        ]
+        llm = FakeLLM(revise=lambda _m: replies.pop(0))
+        number = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        await revise_story(repo, workspace, "run1", number, llm)
+        assert [e.edit.replace for e in repo.get_rounds("run1")[-1].edits] == ["Storm"]
+        assert not replies
+
+    def test_title_problems_name_each_bad_title(self) -> None:
+        chapters = {"Chapter One - Rain": "Rain", "Chapter 2": None}
+
+        def title(part: str, text: str) -> TitleEdit:
+            return TitleEdit(part=part, title=text, reason="R.")
+
+        assert title_problems(
+            chapters,
+            [
+                title("Chapter 1", "Storm"),
+                title("Final plan", "Plan"),
+                title("Chapter 2", " ** "),
+                title("Chapter One", "Rain"),
+                title("1", "Gale"),
+                title("Chapter Two", "Sun"),
+            ],
+        ) == [
+            "title 2 retitles 'Final plan', not a chapter you may edit "
+            "(you may: Chapter One - Rain, Chapter 2)",
+            "title 3 is empty",
+            "title 4 is already the title of Chapter One - Rain",
+            "title 5 retitles Chapter One - Rain again: propose one title per chapter",
+        ]
+
+    def test_a_title_edit_is_stale_once_the_title_changes(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace)
+        number = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits("run1", number, [(3, StepEdit("Rain", "Storm", "R.", title=True))])
+        repo.finish_round("run1", number, status="ready")
+        repo.set_chapter_title("run1", 3, "Drizzle")  # retitled by hand meanwhile
+
+        fit = edit_fit(repo.get_rounds("run1")[-1], repo.get_steps("run1"))
+        assert fit == {1: "(title 'Rain'): the title has changed since"}
+        assert apply_decisions(repo, "run1", number, {1}) == {1: "stale"}
+        assert repo.get_steps("run1")[2].chapter_title == "Drizzle"
+
+    def test_only_one_title_edit_per_chapter_applies(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        self.titled(repo, workspace)
+        number = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits(
+            "run1",
+            number,
+            [
+                (3, StepEdit("Rain", "Storm", "R.", title=True)),
+                (3, StepEdit("Rain", "Gale", "R.", title=True)),
+            ],
+        )
+        repo.finish_round("run1", number, status="ready")
+        assert apply_decisions(repo, "run1", number, {1, 2}) == {1: "applied", 2: "stale"}
+        assert repo.get_steps("run1")[2].chapter_title == "Storm"
+
+    def test_a_title_edit_on_the_step_in_review_is_promoted_by_accept(
+        self, repo: Repository, workspace: Workspace
+    ) -> None:
+        create_run(repo, workspace)
+        repo.add_version(
+            "run1", 3, source="writer", model_id="run/model", output="One.", chapter_title="Rain"
+        )
+        repo.set_step_status("run1", 3, "review")
+        record = repo.get_steps("run1")[2]
+        assert record.status == "review" and record.display_title == "Rain"
+        number = repo.start_round("run1", "chat", "rev/model", request="Retitle.", targets=[3])
+        repo.add_round_edits("run1", number, [(3, StepEdit("Rain", "Storm", "R.", title=True))])
+        repo.finish_round("run1", number, status="ready")
+        assert apply_decisions(repo, "run1", number, {1}) == {1: "applied"}
+        record = repo.get_steps("run1")[2]
+        assert (record.status, record.chapter_title, record.display_title) == (
+            "review",
+            None,
+            "Storm",
+        )
+        promote(repo, "run1", record)
+        assert repo.get_steps("run1")[2].chapter_title == "Storm"
+
+    def test_a_redone_title_quotes_both_titles(self) -> None:
+        edits = [
+            RevisionEdit(1, 3, StepEdit("Rain", "Storm", "Truer.", title=True), "redo", "Shorter"),
+            RevisionEdit(2, 4, StepEdit("", "Sun", "Untitled.", title=True), "redo"),
+        ]
+        request = redo_request(edits, {3: "Chapter One - Rain", 4: "Chapter 2"})
+        assert "### 1. Chapter One - Rain: new title: Truer.\n\nMy comment: Shorter" in request
+        assert "Title:\n> Rain\n\nProposed title:\n> Storm" in request
+        assert "Title:\n(untitled)\n\nProposed title:\n> Sun" in request
+
+    def test_title_edits_read_as_titles_in_exports(self) -> None:
+        assert edits_markdown(
+            [StepEdit("Rain", "Storm", "Truer.", title=True), StepEdit("", "Sun", "R.", title=True)]
+        ) == (
+            "1. New title: Truer.\n   - ~~Rain~~\n   - Storm\n"
+            "2. New title: R.\n   - *(untitled)*\n   - Sun"
+        )

@@ -251,13 +251,20 @@ def redo_request(edits: Sequence[tuple[str, StepEdit, str | None]]) -> str:
     """
     items: list[str] = []
     for i, (label, edit, comment) in enumerate(edits, 1):
-        parts = [f"### {i}. {label}: {edit.reason}"]
+        kind = "new title: " if edit.title else ""
+        parts = [f"### {i}. {label}: {kind}{edit.reason}"]
         if comment:
             parts.append(f"My comment: {comment}")
-        parts += [
-            f"Passage:\n{_quoted(edit.find)}",
-            f"Proposed:\n{_quoted(edit.replace) if edit.replace else '(cut)'}",
-        ]
+        if edit.title:  # a chapter title edit (only the Revise chat proposes them)
+            parts += [
+                f"Title:\n{_quoted(edit.find) if edit.find else '(untitled)'}",
+                f"Proposed title:\n{_quoted(edit.replace)}",
+            ]
+        else:
+            parts += [
+                f"Passage:\n{_quoted(edit.find)}",
+                f"Proposed:\n{_quoted(edit.replace) if edit.replace else '(cut)'}",
+            ]
         items.append("\n\n".join(parts))
     return (
         "Please redo these proposed edits. Each quotes the passage it changed and the "
