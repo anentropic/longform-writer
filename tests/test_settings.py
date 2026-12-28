@@ -397,6 +397,23 @@ class TestSettingLoreReview:
         only_paragraph = "**Contradictions**\n\nThe sea is both salt and sweet."
         assert review_lore(only_paragraph).conflicts == ("The sea is both salt and sweet.",)
 
+    def test_blockquoted_contradictions_are_listed_once(self) -> None:
+        text = (
+            "**Places**\n\n- The tower.\n\n"
+            "**Contradictions**\n\n> The sea is salt vs sweet.\n>\n> A second line.\n\n"
+            "> ### A quoted heading\n>\n> Still quoted."
+        )
+        review = review_lore(text)
+        assert review.conflicts == (
+            "> The sea is salt vs sweet.\n>\n> A second line.",
+            "> ### A quoted heading\n>\n> Still quoted.",
+        )
+        formatted = format_lore(list(review.entries), list(review.conflicts))
+        round_tripped = review_lore(formatted)
+        assert len(round_tripped.conflicts) == 2
+        assert "The sea is salt vs sweet." in round_tripped.conflicts[0]
+        assert "Still quoted." in round_tripped.conflicts[1]
+
     def test_decide_review_curates_and_resolves_every_way(self) -> None:
         entries = [
             EntryDecision(SettingLoreEntry("Places", "The tower."), True, " The old tower. "),

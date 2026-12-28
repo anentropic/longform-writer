@@ -238,10 +238,10 @@ def _bullets(section: str) -> list[str]:
             items, i = _list_items(tokens, i, lines)
             bullets.extend(items)
             continue
-        if token.type == "heading_open":
+        if token.level == 0 and token.type == "heading_open":
             i += 3  # a group heading, not a conflict
             continue
-        if token.type == "paragraph_open":
+        if token.level == 0 and token.type == "paragraph_open":
             text = _raw_text(lines, token)
             first, _, rest = text.partition("\n")
             if _BOLD_TOPIC.match(first.strip()) is not None:
