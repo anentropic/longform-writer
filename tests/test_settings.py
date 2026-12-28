@@ -382,6 +382,21 @@ class TestSettingLoreReview:
         formatted = format_lore(list(review.entries), list(review.conflicts))
         assert review_lore(formatted) == review
 
+    def test_contradiction_group_labels_are_skipped(self) -> None:
+        text = (
+            "**Places**\n\n- The tower.\n\n"
+            "**Contradictions**\n\n**Chapter 2**\n\n- The sea is salt vs sweet.\n\n"
+            "### Chapter 5\n\n- The bell is bronze vs iron.\n\n"
+            "**Chapter 9**\nA note about the label."
+        )
+        assert review_lore(text).conflicts == (
+            "The sea is salt vs sweet.",
+            "The bell is bronze vs iron.",
+            "A note about the label.",
+        )
+        only_paragraph = "**Contradictions**\n\nThe sea is both salt and sweet."
+        assert review_lore(only_paragraph).conflicts == ("The sea is both salt and sweet.",)
+
     def test_decide_review_curates_and_resolves_every_way(self) -> None:
         entries = [
             EntryDecision(SettingLoreEntry("Places", "The tower."), True, " The old tower. "),
@@ -990,10 +1005,12 @@ class TestLoreReviewTab:
             manager.wait("outside", timeout=10)
             step = repo.get_steps("outside")[-1]
             assert (step.status, step.review_required) == ("review", True)
+            assert "**Lore** tab" in rendered(app, "outside")["work_header"]
             handler(app, "delete_setting")(setting.id, setting.id)
             assert repo.get_setting(setting.id) is None
             cleared = repo.get_steps("outside")[-1]
             assert (cleared.status, cleared.review_required) == ("review", False)
+            assert "**Lore** tab" not in rendered(app, "outside")["work_header"]
             # the Write tab can now accept it, so the story can finish without a setting
             handler(app, "accept_review")("outside")
             manager.wait("outside", timeout=10)

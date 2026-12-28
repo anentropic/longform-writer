@@ -238,6 +238,18 @@ def _bullets(section: str) -> list[str]:
             items, i = _list_items(tokens, i, lines)
             bullets.extend(items)
             continue
+        if token.type == "heading_open":
+            i += 3  # a group heading, not a conflict
+            continue
+        if token.type == "paragraph_open":
+            text = _raw_text(lines, token)
+            first, _, rest = text.partition("\n")
+            if _BOLD_TOPIC.match(first.strip()) is not None:
+                text = rest.strip()  # a group label, with its text after it if any
+            if text:
+                bullets.append(text)
+            i += 3
+            continue
         if _is_block(token):
             text = _raw_text(lines, token)
             if text:
