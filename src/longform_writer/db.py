@@ -562,8 +562,8 @@ _MIGRATIONS = {
     ],
     # an editor pass's style (NULL: each chapter's editor's own)
     28: ["ALTER TABLE revision_rounds ADD COLUMN editor_style TEXT"],
-    # a step that pauses for review even in a one-shot run, until accepted (an attached
-    # story's Setting lore, curated in the Lore tab before it becomes an addition)
+    # a step that pauses for review in every run mode, every time (an attached story's
+    # Setting lore, curated in the Lore tab before it becomes an addition)
     29: ["ALTER TABLE steps ADD COLUMN review_required INTEGER NOT NULL DEFAULT 0"],
     # chapter titles apart from prose, and retryable HTTP failures
     30: [
@@ -1794,8 +1794,21 @@ class Repository:
             )
 
     def delete_setting(self, setting_id: str) -> None:
-        """Delete the setting. Its stories keep the lore they were written with."""
+        """
+        Delete the setting. Its stories keep the lore they were written with.
+
+        A story added to it no longer needs its Setting lore curated in the Lore tab, so
+        its review mark is cleared: a draft still in review, or one written again later,
+        can be accepted in the Write tab.
+        """
         with self._connect() as conn:
+            conn.execute(
+                """UPDATE steps SET review_required = 0
+                WHERE kind = 'setting_lore' AND run_id IN (
+                    SELECT run_id FROM run_lore WHERE setting_id = ?
+                )""",
+                (setting_id,),
+            )
             conn.execute("DELETE FROM lore_settings WHERE id = ?", (setting_id,))
 
     def setting_additions(self, setting_id: str) -> list[SettingAddition]:

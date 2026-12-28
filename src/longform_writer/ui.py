@@ -1497,6 +1497,8 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             new_focus = f"{run.id}:{review.step.index if review else '-'}"
             restorable = review or _single(steps, chosen)
             retry = _retry_kind(run, steps, rounds, active=active)
+            setting_id = run.lore.setting_id if run.lore is not None else None
+            setting_exists = bool(setting_id and repo.get_setting(setting_id) is not None)
             return [
                 current,
                 table,
@@ -1517,7 +1519,9 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
                 ),
                 gr.Button(visible=not active),
                 gr.Button(visible=False),
-                _work_header(run, review, steps, open_round, idle=idle),
+                _work_header(
+                    run, review, steps, open_round, idle=idle, setting_exists=setting_exists
+                ),
                 _work_messages(review, rounds, steps),
                 gr.Row(visible=review is not None),
                 gr.Button(interactive=can_accept),
@@ -3230,9 +3234,10 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             return gr.Button(visible=False), gr.Button(visible=True)
 
         def delete_setting(editing: str | None, new_story_setting: str | None) -> list[Any]:
-            if editing and (gone := repo.get_setting(editing)) is not None:
-                repo.delete_setting(editing)
-                gr.Info(f"Deleted {gone.name}")
+            with review_lock:
+                if editing and (gone := repo.get_setting(editing)) is not None:
+                    repo.delete_setting(editing)
+                    gr.Info(f"Deleted {gone.name}")
             return [
                 *setting_dropdowns(repo.list_settings(), new_story_setting),
                 *setting_form(None),
@@ -3269,12 +3274,12 @@ def build_app(workspace: Workspace, repo: Repository, jobs: JobManager) -> gr.Bl
             it to the setting. A new setting with no lore yet takes its first lore from the
             first story added.
             """
-            setting = repo.get_setting(editing) if editing else None
-            if setting is None:
-                raise gr.Error("Choose a setting in the list to add the story to")
             if not run_id:
                 raise gr.Error("Choose a story to add")
             with review_lock:
+                setting = repo.get_setting(editing) if editing else None
+                if setting is None:
+                    raise gr.Error("Choose a setting in the list to add the story to")
                 run = repo.get_run(run_id)
                 if run is None:
                     raise gr.Error("That story no longer exists")
@@ -3872,11 +3877,12 @@ def _work_header(
     open_round: RevisionRound | None,
     *,
     idle: bool,
+    setting_exists: bool = True,
 ) -> str:
     """What the Write tab's working on: the step in review, or the story; and what's waiting."""
     lines: list[str] = []
     if review is not None:
-        lines.extend(_review_lines(review, steps))
+        lines.extend(_review_lines(review, steps, setting_exists=setting_exists))
     elif not idle:
         lines.append(
             f"*Reworking the story is available once nothing is being written; it's {run.status}.*"
@@ -3923,7 +3929,9 @@ def _work_header(
     return "\n\n".join(lines)
 
 
-def _review_lines(record: StepRecord, steps: Sequence[StepRecord]) -> list[str]:
+def _review_lines(
+    record: StepRecord, steps: Sequence[StepRecord], *, setting_exists: bool = True
+) -> list[str]:
     if record.pending_feedback is not None:
         return [f"### Revising *{record_label(record)}* on your feedback…"]
     if record.rewrite:
@@ -3934,13 +3942,16 @@ def _review_lines(record: StepRecord, steps: Sequence[StepRecord]) -> list[str]:
         "message, or regenerate it."
     ]
     if record.step.kind == "setting_lore":
-        lines.append(
-            "Review its entries and contradictions with earlier stories, then accept it in "
-            "the **Lore** tab."
-            if record.review_required
-            else "Review its entries and contradictions with earlier stories in the **Lore** "
-            "tab before accepting it."
-        )
+        if record.review_required:
+            lines.append(
+                "Review its entries and contradictions with earlier stories, then accept it "
+                "in the **Lore** tab."
+            )
+        elif setting_exists:
+            lines.append(
+                "Review its entries and contradictions with earlier stories in the **Lore** "
+                "tab before accepting it."
+            )
     if changed := changed_since_draft(steps, record):
         lines.append(
             f"⚠️ {', '.join(changed)} changed after this draft was written: **Regenerate** "

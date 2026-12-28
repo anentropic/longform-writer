@@ -203,20 +203,21 @@ def _entries(body: str) -> list[SettingLoreEntry]:
             i += 3  # the heading's inline content and close
             continue
         if token.type == "paragraph_open":
-            content = tokens[i + 1].content.strip()
-            if (bold := _BOLD_TOPIC.match(content)) is not None:
+            text = _raw_text(lines, token)
+            first, _, rest = text.partition("\n")
+            if (bold := _BOLD_TOPIC.match(first.strip())) is not None:
                 topic = bold.group(1).strip()
-            else:
-                text = _raw_text(lines, token)
-                if text:
-                    entries.append(SettingLoreEntry(topic, text))
+                if rest := rest.strip():
+                    entries.append(SettingLoreEntry(topic, rest))
+            elif text:
+                entries.append(SettingLoreEntry(topic, text))
             i += 3  # the paragraph's inline content and close
             continue
         if token.type in ("bullet_list_open", "ordered_list_open"):
             items, i = _list_items(tokens, i, lines)
             entries.extend(SettingLoreEntry(topic, text) for text in items)
             continue
-        if token.type in ("fence", "code_block"):
+        if _is_block(token):
             text = _raw_text(lines, token)
             if text:
                 entries.append(SettingLoreEntry(topic, text))
@@ -237,8 +238,29 @@ def _bullets(section: str) -> list[str]:
             items, i = _list_items(tokens, i, lines)
             bullets.extend(items)
             continue
+        if token.level == 0 and token.type == "heading_open":
+            i += 3  # a group heading, not a conflict
+            continue
+        if token.level == 0 and token.type == "paragraph_open":
+            text = _raw_text(lines, token)
+            first, _, rest = text.partition("\n")
+            if _BOLD_TOPIC.match(first.strip()) is not None:
+                text = rest.strip()  # a group label, with its text after it if any
+            if text:
+                bullets.append(text)
+            i += 3
+            continue
+        if _is_block(token):
+            text = _raw_text(lines, token)
+            if text:
+                bullets.append(text)
         i += 1
-    return bullets or [section.strip()]
+    return bullets
+
+
+def _is_block(token: Token) -> bool:
+    """Whether a top-level token is a block not parsed elsewhere (hr is not text)."""
+    return token.level == 0 and token.type != "hr" and not token.type.endswith("_close")
 
 
 def _list_items(tokens: Sequence[Token], start: int, lines: Sequence[str]) -> tuple[list[str], int]:
